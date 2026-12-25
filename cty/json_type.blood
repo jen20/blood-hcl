@@ -1,0 +1,325 @@
+/// Types as JSON.
+namespace cty
+
+/// A type that a loop writes. `next` is the place of the first part that is not
+/// written.
+@derive(Copy)
+priv struct OpenTypeJson { ty: view Type, next: u64 }
+
+/// The type as JSON, as go-cty writes it. A type without parts is its name, such
+/// as `"string"` or `"dynamic"`. The others are an array of the kind and the
+/// parts, such as `["list","string"]`. [[Type.from_json]] reads it.
+///
+/// A capsule type has no JSON, so it gives an error, also in another type.
+pub fn Type.to_json(t: Type) -> str fails { JsonError } {
+    let out = ""
+    write_type_json(mut out, t)?
+    out
+}
+
+priv fn write_type_json(mut out: str, t: Type) fails { JsonError } {
+    let open: Vec<OpenTypeJson> = []
+    let at: view Type = t
+    while true {
+        out.push(type_json_start(at)?)
+        open.push(OpenTypeJson { ty: at, next: 0 })
+        while open.len() > 0 {
+            let last = open.len() - 1
+            let i = open[last].next
+            if i < part_count(open[last].ty) { break }
+            write_type_json_end(mut out, open[last].ty)
+            let _ = open.try_pop()
+        }
+        if open.len() == 0 { return }
+        let last = open.len() - 1
+        let i = open[last].next
+        open[last].next = i + 1
+        let around = open[last]
+        if i > 0 { out.push(",") }
+        if around.ty is .Object { names, .. } {
+            write_json_string(mut out, names[i])
+            out.push(":")
+        }
+        at = part_type_at(around.ty, i)
+    }
+}
+
+/// The number of types directly in a type.
+priv fn part_count(t: Type) -> u64 {
+    match t {
+        .List(_) | .Map(_) | .Set(_) => 1,
+        .Tuple(types) => types.len(),
+        .Object { types, .. } => types.len(),
+        _ => 0,
+    }
+}
+
+/// Lends a type directly in a type, which must have it.
+priv fn part_type_at(t: Type, i: u64) -> view Type from { t } {
+    match t {
+        .List(e) => e,
+        .Map(e) => e,
+        .Set(e) => e,
+        .Tuple(types) => types[i],
+        .Object { types, .. } => types[i],
+        _ => t,
+    }
+}
+
+priv fn type_json_start(t: Type) -> str fails { JsonError } {
+    match t {
+        .String => "\"string\"",
+        .Number => "\"number\"",
+        .Bool => "\"bool\"",
+        .Dynamic => "\"dynamic\"",
+        .List(_) => "[\"list\",",
+        .Map(_) => "[\"map\",",
+        .Set(_) => "[\"set\",",
+        .Tuple(_) => "[\"tuple\",[",
+        .Object { .. } => "[\"object\",{",
+        .Capsule(name) => fail JsonError { message: "type not allowed: $name" },
+    }
+}
+
+priv fn write_type_json_end(mut out: str, t: Type) {
+    match t {
+        .List(_) | .Map(_) | .Set(_) => out.push("]"),
+        .Tuple(_) => out.push("]]"),
+        .Object { optional, .. } => {
+            out.push("}")
+            for i in 0..optional.len() {
+                out.push(if i == 0 { ",[" } else { "," })
+                write_json_string(mut out, optional[i])
+            }
+            out.push(if optional.len() > 0 { "]]" } else { "]" })
+        },
+        _ => (),
+    }
+}
+
+/// Reads a type that [[Type.to_json]] wrote. An optional attribute that is not an
+/// attribute of the type gives an error.
+pub fn Type.from_json(text: [u8]) -> Type fails { JsonError } {
+    let tree = scan_json(text)
+    if tree.failure is .Some(f) { fail JsonError { message: f.message.clone() } }
+    let table = new_table()
+    let id = read_type(text, tree, mut table, 0, true)?
+    if has_more(text, tree) {
+        fail JsonError { message: if tree.tokens[0].kind == .Text { "extraneous data after type description" } else { EXTRA_IN_TYPE } }
+    }
+    type_with_id(table, id)
+}
+
+priv const EXTRA_IN_TYPE: str = "unexpected extra data in type description"
+
+@derive(Copy)
+priv enum TypeJsonStep { Visit(u64), Close(u64) }
+
+/// Reads the type that a token starts, and gives its number. Without `optional`,
+/// the type has no optional attributes.
+priv fn read_type(text: [u8], tree: JsonTree, mut table: TypeTable, root: u64, optional: bool) -> u64 fails { JsonError } {
+    let steps: Vec<TypeJsonStep> = [TypeJsonStep.Visit(root)]
+    let done: Vec<u64> = []
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        match step {
+            .Visit(i) => {
+                let token = tree.tokens[i]
+                if token.kind == .Text { done.push(type_id(mut table, simple_type(json_string(text, token))?)); continue }
+                if token.kind == .Object { fail JsonError { message: "invalid complex type description" } }
+                if token.kind != .Array { fail JsonError { message: "invalid type description" } }
+                steps.push(TypeJsonStep.Close(i))
+                let parts = type_part_tokens(text, tree, i)?
+                parts.reverse()
+                for p in parts { steps.push(TypeJsonStep.Visit(p)) }
+            },
+            .Close(i) => {
+                let node = read_type_node(text, tree, i, mut done, optional)?
+                done.push(type_id(mut table, move node))
+            },
+        }
+    }
+    done.pop() ?? 0
+}
+
+priv fn simple_type(name: str) -> Node fails { JsonError } {
+    if name == "string" { return Node.String }
+    if name == "number" { return Node.Number }
+    if name == "bool" { return Node.Bool }
+    if name == "dynamic" { return Node.Dynamic }
+    fail JsonError { message: "invalid primitive type name ${quoted(name)}" }
+}
+
+/// The tokens of the types in the description of a type that is an array.
+priv fn type_part_tokens(text: [u8], tree: JsonTree, i: u64) -> Vec<u64> fails { JsonError } {
+    let end = tree.tokens[i].next
+    if i + 1 == end || tree.tokens[i + 1].kind != .Text { fail JsonError { message: "invalid complex type kind name" } }
+    let kind = json_string(text, tree.tokens[i + 1])
+    let is_simple = kind == "list" || kind == "map" || kind == "set"
+    if !is_simple && kind != "tuple" && kind != "object" { fail JsonError { message: "invalid complex type kind name" } }
+    let at = i + 2
+    if at == end { fail JsonError { message: "invalid character ']' looking for beginning of value" } }
+    if is_simple { return [at] }
+    let part = tree.tokens[at]
+    let want: JsonKind = if kind == "tuple" { .Array } else { .Object }
+    // As in Go, null stands for no parts.
+    if part.kind != want && part.kind != .Null {
+        fail JsonError { message: if kind == "tuple" { "an array with the element types is required" } else { "an object with the attribute types is required" } }
+    }
+    let parts: Vec<u64> = []
+    let next = at + 1
+    while next < part.next {
+        if want == .Object { next = next + 1 }
+        parts.push(next)
+        next = tree.tokens[next].next
+    }
+    parts
+}
+
+/// Makes the type from its description, whose parts are the last in `done`.
+priv fn read_type_node(text: [u8], tree: JsonTree, i: u64, mut done: Vec<u64>, optional: bool) -> Node fails { JsonError } {
+    let end = tree.tokens[i].next
+    let kind = json_string(text, tree.tokens[i + 1])
+    let at = i + 2
+    let after = tree.tokens[at].next
+    let is_object = kind == "object"
+    let more = if is_object && after < end { tree.tokens[after].next } else { after }
+    let node: Node = if kind == "tuple" || is_object {
+        let names = if is_object { member_names(text, tree, at) } else { [] }
+        let n = names.len()
+        if !is_object {
+            let next = at + 1
+            while next < after { n = n + 1; next = tree.tokens[next].next }
+        }
+        let types = pop_ids(mut done, n)
+        types.reverse()
+        if is_object {
+            let marked = if after < end { optional_names(text, tree, after)? } else { [] }
+            object_node(move names, types, move marked, optional)?
+        } else { .Tuple(move types) }
+    } else {
+        let e = done.pop() ?? 0
+        if kind == "list" { .List(e) } else if kind == "map" { .Map(e) } else { .Set(e) }
+    }
+    if more < end { fail JsonError { message: EXTRA_IN_TYPE } }
+    node
+}
+
+/// The names of the members of an object, as they are in the text.
+priv fn member_names(text: [u8], tree: JsonTree, i: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    let next = i + 1
+    while next < tree.tokens[i].next {
+        names.push(json_string(text, tree.tokens[next]))
+        next = tree.tokens[next + 1].next
+    }
+    names
+}
+
+priv fn optional_names(text: [u8], tree: JsonTree, i: u64) -> Vec<str> fails { JsonError } {
+    let list = tree.tokens[i]
+    if list.kind == .Null { return [] }
+    let names: Vec<str> = []
+    if list.kind != .Array { fail JsonError { message: "an array with the names of the optional attributes is required" } }
+    let next = i + 1
+    while next < list.next {
+        let token = tree.tokens[next]
+        // As in Go, null is the empty name.
+        if token.kind != .Text && token.kind != .Null { fail JsonError { message: "the name of an optional attribute must be a string" } }
+        names.push(if token.kind == .Text { json_string(text, token) } else { "" })
+        next = token.next
+    }
+    names
+}
+
+priv fn object_node(move names: Vec<str>, types: [u64], move marked: Vec<str>, optional: bool) -> Node fails { JsonError } {
+    let pairs = Vec.with_capacity<(str, u64)>(names.len())
+    for name in move names { pairs.push((move name, types[pairs.len()])) }
+    let (sorted, ids) = sorted_members<u64>(move pairs)
+    let flags = Vec.with_capacity<(str, bool)>(marked.len())
+    for name in move marked { flags.push((move name, true)) }
+    let (list, _) = sorted_members<bool>(move flags)
+    for name in list {
+        if find_normal_name(sorted, name).is_none() { fail JsonError { message: "the optional attribute ${quoted(name)} is not an attribute of the type" } }
+    }
+    .Object { names: move sorted, types: move ids, optional: if optional { move list } else { [] } }
+}
+
+/// The names in NFC and in the order of their bytes, and what belongs to them.
+/// The last of the members with the same name stays.
+priv fn sorted_members<T>(move pairs: Vec<(str, T)>) -> (Vec<str>, Vec<T>) {
+    let names = Vec.with_capacity<str>(pairs.len())
+    let rest = Vec.with_capacity<T>(pairs.len())
+    let sorted = sorted_by_name<T>(move pairs)
+    for pair in move sorted {
+        let (name, x) = move pair
+        names.push(move name)
+        rest.push(move x)
+    }
+    (move names, move rest)
+}
+
+/// The type that the structure of a JSON text implies.
+///
+/// A string, number or bool gives the type of the same name, null gives the
+/// dynamic type, an array gives a tuple type, and an object gives an object type.
+/// If a name occurs more than once in an object, its values must have the same
+/// type.
+pub fn Type.implied_by_json(text: [u8]) -> Type fails { JsonError } {
+    let tree = scan_json(text)
+    let table = new_table()
+    let id = implied_type(text, tree, mut table)?
+    type_with_id(table, id)
+}
+
+/// The number of the type that the structure of a whole text implies.
+priv fn implied_type(text: [u8], tree: JsonTree, mut table: TypeTable) -> u64 fails { JsonError } {
+    if tree.failure is .Some(f) { fail JsonError { message: f.message.clone() } }
+    // From the last token to the first one, so that the types of the parts of an
+    // array or object are there before it. The first part is then the last one in
+    // `done`. The name of a member also has a type here, and nothing uses it.
+    let done: Vec<u64> = []
+    let i = tree.tokens.len()
+    while i > 0 {
+        i = i - 1
+        let token = tree.tokens[i]
+        let node: Node = match token.kind {
+            .Null => .Dynamic,
+            .True | .False => .Bool,
+            .Number => .Number,
+            .Text => .String,
+            .Array => {
+                let n: u64 = 0
+                let next = i + 1
+                while next < token.next { n = n + 1; next = tree.tokens[next].next }
+                .Tuple(pop_ids(mut done, n))
+            },
+            .Object => {
+                let names = member_names(text, tree, i)
+                let types = Vec.with_capacity<u64>(names.len())
+                for _ in names {
+                    let _ = done.pop() ?? 0
+                    types.push(done.pop() ?? 0)
+                }
+                check_repeats(names, types)?
+                object_node(move names, types, [], false)?
+            },
+        }
+        done.push(type_id(mut table, move node))
+    }
+    if has_more(text, tree) { fail JsonError { message: "extraneous data after JSON object" } }
+    done.pop() ?? 0
+}
+
+/// Makes sure that members with the same name have the same type.
+priv fn check_repeats(names: [str], types: [u64]) fails { JsonError } {
+    if names.len() < 2 { return }
+    let found: Map<str, u64> = Map.new()
+    for i in 0..names.len() {
+        if found.get_view(names[i]) is .Some(ty) {
+            if ty != types[i] { fail JsonError { message: "duplicate ${quoted(names[i])} property in JSON object" } }
+            continue
+        }
+        found.insert(names[i].clone(), types[i])
+    }
+}

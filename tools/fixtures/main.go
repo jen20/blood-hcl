@@ -6,7 +6,8 @@
 // With the flag -nfc it writes the tables for Unicode characters and the test
 // data for normalization instead. It downloads the test data from unicode.org.
 //
-// With the flag -only NAME it writes only the file with that name.
+// With the flag -only NAME it writes only the file with that name. This flag also
+// works together with -hcl.
 //
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
@@ -47,7 +48,7 @@ func main() {
 		return
 	}
 	if *syntax {
-		if err := hclFixtures(dir); err != nil {
+		if err := hclFixtures(dir, *only); err != nil {
 			log.Fatal(err)
 		}
 		return

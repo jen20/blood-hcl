@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"math/rand"
 	"slices"
@@ -247,10 +248,16 @@ func givenValue(rnd *rand.Rand, t cty.Type) cty.Value {
 // variant gives a value of the same type, with other values in some places. So the
 // elements of a list or a map can have one type before the defaults, and several
 // types after them.
+//
+// cty.Transform visits the attributes of an object in the random order of a Go
+// map. So the choice for a part comes from its path, and not from its turn.
 func variant(rnd *rand.Rand, v cty.Value) cty.Value {
+	seed := rnd.Int63()
 	return guarded(func() cty.Value {
 		changed, err := cty.Transform(v, func(path cty.Path, part cty.Value) (cty.Value, error) {
-			switch rnd.Intn(8) {
+			choice := fnv.New64a()
+			_, _ = fmt.Fprintf(choice, "%d %#v", seed, path)
+			switch choice.Sum64() >> 32 % 8 {
 			case 0, 1:
 				return cty.NullVal(part.Type()), nil
 			case 2:

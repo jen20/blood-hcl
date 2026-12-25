@@ -25,6 +25,10 @@
       {
         packages.blood = blood;
 
+        # Go, only to generate the results from go-cty that the tests compare
+        # with: `nix develop .#fixtures -c go -C tools/fixtures run . ../../cty/testdata`
+        devShells.fixtures = pkgs.mkShell { buildInputs = [ pkgs.go pkgs.gofumpt pkgs.golangci-lint ]; };
+
         devShells.default = pkgs.mkShell {
           buildInputs = [
             # Blood compiler and tools

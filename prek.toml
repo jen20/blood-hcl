@@ -41,12 +41,13 @@ hooks = [
 
 # Go. gofumpt rewrites the staged files, and the commit fails if it changed
 # any. The other hooks check the whole module, so they take no file names.
+# Only tools/fixtures has Go code, and its Nix shell supplies the Go tools.
 [[repos]]
 repo = "local"
 hooks = [
-  { id = "gofumpt", name = "gofumpt", language = "system", entry = "gofumpt -w", types = ["go"] },
-  { id = "go-mod-tidy", name = "go mod tidy", language = "system", entry = "go mod tidy -diff", files = '(^|/)go\.(mod|sum)$|\.go$', pass_filenames = false },
-  { id = "golangci-lint", name = "golangci-lint", language = "system", entry = "golangci-lint run ./...", types = ["go"], pass_filenames = false },
+  { id = "gofumpt", name = "gofumpt", language = "system", entry = "nix develop .#fixtures -c gofumpt -w", types = ["go"] },
+  { id = "go-mod-tidy", name = "go mod tidy", language = "system", entry = "nix develop .#fixtures -c go -C tools/fixtures mod tidy -diff", files = '(^|/)go\.(mod|sum)$|\.go$', pass_filenames = false },
+  { id = "golangci-lint", name = "golangci-lint", language = "system", entry = "nix develop .#fixtures -c sh -c 'cd tools/fixtures && golangci-lint run ./...'", types = ["go"], pass_filenames = false },
 ]
 
 # Bash scripts.

@@ -261,7 +261,13 @@ func randomCall(rnd *rand.Rand, functions, names []string, depth int) string {
 		if depth > 0 && rnd.Intn(3) > 0 {
 			return randomCall(rnd, functions, names, depth-1)
 		}
+		if rnd.Intn(4) == 0 {
+			return randomCollection(rnd, names, 1)
+		}
 		return randomExpression(rnd, names, rnd.Intn(2))
+	}
+	if depth > 0 && rnd.Intn(6) == 0 {
+		return []string{"[for x in l : ", "[for k, x in o : ", "[", "[for it in ls : "}[rnd.Intn(4)] + inner() + "]" + []string{"", "", "[*]"}[rnd.Intn(3)]
 	}
 	args := []string{}
 	for range rnd.Intn(4) {
@@ -299,6 +305,9 @@ func hclCalls(w *bufio.Writer) error {
 		"with(1, it + 1)", "with(1, it + n)", "with(1, half + it)", "with(1, nope)", "with(1, with(2, it) + it)", "with(add(1, 1), with(it, it + it))", "with(nope, it)", "with(1, itt)", "with(mn, it + 1)", "with(1, word(it))", "with(1, double(it))", "with(2, try(it.a, it))", "with(nul, 1)", "with(tn...)",
 		"double(2)", "double(s)", "double(two)", "double(nul)", "double(un)", "double(u)", "double(mn)", "double()", "double(1, 2)", "double(nope)", "quad(2)", "quad(s)", "quad(un)", "quad(mn)", "pick(t, 1, s)", "pick(f, l, l)", "pick(ub, 1, 2)", "pick(t, nul, 1)", "pick(t, mo, mo)", "pick(t, lo, 1)", "more(1)", "more(1, 2, s)", "more(1, null)", "more()", "more(l...)", "more(1, ml...)", "more(1, un)", "more(1, u)", "spread(ls...)", "spread()", "spread(s, 1)", "spread(l)", "broken(1)", "broken(un)", "broken(u)", "outer(1)", "global(1)", "global(s)", "hidden(1)", "hidden(un)", "hidden(mn)", "caller()", "late(1)", "late(o1)", "late(un)", "late(o)", "try(outer(1), 1)", "can(caller())", "outer(1) + outer(2)", "with(1, outer(it))", "double(1).a", "global(global(global(1)))",
 		"nope(1) && f", "f && nope(1)", "f ? nope() : 1", "f ? fail() : 1", "l[add(0, 1)]", "l[add(0, s)]", "l[fail()]", "o[word(a)]", "n(1)", "add(n, n).a.b + s",
+		"pack([1, s], {a = 1})", "add([1, 2]...)", "add([]...)", "join({a = 1}...)", "[add(1, 2), nope(1), fail()]", "{a = add(1, 2), (join(s)) = 1}", "{join(s) = 1}", "{word(a) = word(b)}", "{(nope()) = 1}", "word([a])", "word({a = 1})", "[add(1, 2)", "add([1, 2)", "add({a = 1)", "add([1 2], 3)", "{a = add(1\n, 2)\nb = 1}", "[for x in l : x](1)",
+		"[for x in l : add(x, 1)]", "[for x in l : double(x)]", "[for x in l : broken(x)]", "[for x in l : try(nope, x)]", "[for x in l : try(x.a, nope)]", "[for x in l : with(x, it + x)]", "[for it in l : with(1, it)]", "[for it in l : with(1, [for it in ls : it])]", "with(1, [for x in l : it + x])", "with(1, [for it in l : it])", "with(1, [for x in l : itt])", "[for n in l : caller()]", "[for base in l : global(base)]", "[for x in l : pack(x, [for y in ls : pack(x, y)])]", "[for x in l : word(x)]", "[for x in pack(1, 2) : x if can(x + 1)]", "{for x in ls : join(x, x) => double(1)}", "{for x in ls : fail() => x}", "[for x in l : add(x...)]", "add([for x in l : x + 1]...)", "[for x in fail() : x]", "[for x in l : nope(x)]", "[for x in l : caller() + y]", "[for x in l : late(x)]", "try([for x in l : x.a], 1)", "can([for x in l : add(x, s)])",
+		"pack(1, 2)[*]", "pack(lo...)[*].a", "same(lo)[*].a", "same(lo).*.a", "same(lo)[*].z", "lo[*][word(a)]", "lo[*][join(s)]", "l[*][fail()]", "try(lo[*].z, lo[*].a)", "try(nope[*], l[*])", "can(lo[*].z)", "with(lo, it[*].a)", "late(lo)[*]", "pack(l[*]...)", "add(l[*]...)", "fail()[*]", "fail()[*].a", "word(a[*])", "with(1, l[*] == [it])", "lo[*][with(1, it)]", "[for x in lo : same(x)[*].a]", "u[*][add(1, s)]", "ul[*][double(s)]",
 	}
 	rnd := rand.New(rand.NewSource(13))
 	for range 2500 {

@@ -117,3 +117,6 @@ priv fn name_span(call: CallNode, whole: Span) -> Span { Span { start: whole.sta
 
 /// The source from the name to the opening parenthesis.
 priv fn call_start(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: after_byte(call.open) } }
+
+/// See [[moved_node]].
+priv fn moved_call(c: CallNode, n: u64) -> CallNode from {} { CallNode { arguments: [i.saturating_sub(n) for i in c.arguments], name: c.name.clone(), expands: c.expands, name_end: c.name_end, open: c.open, close: c.close } }

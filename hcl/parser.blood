@@ -22,6 +22,11 @@ priv struct Parser {
     diagnostics: Diagnostics,
     /// The nodes of the current expression.
     nodes: Vec<Node>,
+    /// The nodes in the open tuples and objects, with those of the inner one
+    /// last. An object has a key and then its value.
+    items: Vec<u64>,
+    /// The open `for` expressions.
+    fors: Vec<ForParts>,
     /// The number of diagnostics before the current expression.
     expression_from: u64,
     /// Whether the current expression has a [[NodeKind.SyntaxError]].
@@ -59,7 +64,7 @@ pub fn parse_expression(src: [u8], filename: str, start: Pos) -> Outcome<Express
 
 priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } {
     let Outcome { value: tokens, diagnostics } = lex(src, filename, start)
-    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], expression_from: 0, syntax_errors: false, calls: [] }
+    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], items: [], fors: [], expression_from: 0, syntax_errors: false, calls: [] }
 }
 
 /// The next token that is not a comment, and the index of the token after it.

@@ -1,0 +1,176 @@
+/// The evaluation of splats.
+namespace hcl
+
+/// An open splat.
+priv struct SplatLoop {
+    /// The list, set or tuple with the elements, without its own marks.
+    source: cty.Value,
+    marks: cty.Marks,
+    goal: SplatGoal,
+    /// The place of the next element, or of the next type of an element.
+    next: u64 = 0,
+    /// The results for the elements up to now.
+    values: Vec<cty.Value> = [],
+    problems: u64,
+    /// Whether the result for an element has an error.
+    failed: bool = false,
+    /// Whether the source is one unknown value that can be null. The result
+    /// then has one element or none.
+    maybe_empty: bool,
+    /// The number of items in `Evaluator.items` before this splat.
+    items_before: u64,
+}
+
+/// Why the evaluation goes through the elements. All goals but the first one
+/// need only the type of the result, so the elements are then unknown values.
+@derive(Copy)
+priv enum SplatGoal {
+    Values,
+    /// The source is unknown.
+    TypeOfUnknown,
+    /// The source is an empty list or set.
+    TypeOfEmpty,
+    /// An element has an error. This gives the same errors again, so they do
+    /// not count.
+    TypeAfterError,
+}
+
+priv fn is_list_or_set(ty: cty.Type) -> bool { ty is .List(_) | .Set(_) }
+
+/// The nodes of a splat.
+@derive(Copy)
+priv struct SplatNodes { source: u64, each: u64, marker: Span }
+
+priv fn splat_nodes(e: Expression, node: u64) -> SplatNodes {
+    let .Splat { source, each, marker, .. } = e.nodes[node].kind else { return SplatNodes { source: node, each: node, marker: e.nodes[node].span } }
+    SplatNodes { source, each, marker }
+}
+
+/// Reads the result of the source, and starts with the first element.
+priv fn start_splat_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, mut steps: Vec<EvalStep>) {
+    let Found { value, problems } = pop_result(mut ev)
+    let any = cty.Value.unknown(.Dynamic)
+    if problems != 0 { ev.results.push(Found { value: any, problems }); return }
+    let is_sequence = is_list_or_set(value.type_of()) || value.type_of() is .Tuple(_)
+    if value.is_null() {
+        if !is_sequence { ev.results.push(Found { value: cty.Value.tuple([]).with_marks(value.marks()), problems }); return }
+        let nodes = splat_nodes(e, node)
+        let span = e.nodes[nodes.source].span
+        let own = problem_in(mut ev, e, scope, nodes.source, Problem { summary: "Splat of null value", detail: "A splat needs elements, but this value is null." }, span, .Some(span.to(nodes.marker)))
+        ev.results.push(Found { value: any, problems: own })
+        return
+    }
+    if value.type_of() is .Dynamic { ev.results.push(Found { value: any.with_marks(value.marks()), problems }); return }
+    let (bare, marks) = value.unmark()
+    // Another value is a tuple with one element.
+    let maybe_empty = !is_sequence && !bare.is_known() && !bare.is_definitely_not_null()
+    if maybe_empty && ev.quiet > 0 {
+        // Only the type of the result matters now, and it is not known.
+        ev.results.push(Found { value: any.with_marks(move marks), problems })
+        return
+    }
+    let source = if is_sequence { move bare } else { cty.Value.tuple([bare.with_marks(marks.clone())]) }
+    let goal: SplatGoal = if source.is_known() { .Values } else { .TypeOfUnknown }
+    ev.splats.push(SplatLoop { source: move source, marks: move marks, goal, problems, maybe_empty, items_before: ev.items.len() })
+    next_in_splat(mut ev, e, node, mut steps)
+}
+
+/// Reads the result for an element, and goes on with the next one.
+priv fn step_splat(mut ev: Evaluator, e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+    let Found { value, problems } = pop_result(mut ev)
+    let last = ev.splats.len() - 1
+    // An expression with a syntax error does not use its element.
+    ev.items.truncate(ev.splats[last].items_before)
+    if !(ev.splats[last].goal is .TypeAfterError) {
+        ev.splats[last].problems = join_problems(mut ev.problems, ev.splats[last].problems, problems)
+        if problems != 0 { ev.splats[last].failed = true }
+    }
+    ev.splats[last].values.push(move value)
+    next_in_splat(mut ev, e, node, mut steps)
+}
+
+/// Starts the next element. After the last one, this ends the splat, or starts
+/// again to find the type of the result.
+priv fn next_in_splat(mut ev: Evaluator, e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+    let last = ev.splats.len() - 1
+    if ev.splats[last].goal is .Values {
+        if next_splat_item(ev.splats[last]) is .Some(item) { evaluate_each(mut ev, e, node, item, mut steps); return }
+        let is_list = is_list_or_set(ev.splats[last].source.type_of())
+        if ev.splats[last].failed && !ev.splats[last].maybe_empty {
+            ev.splats[last].goal = .TypeAfterError
+            ev.quiet = ev.quiet + 1
+        } else if is_list && ev.splats[last].values.len() == 0 { ev.splats[last].goal = .TypeOfEmpty } else {
+            let .Some(s) = ev.splats.try_pop() else { return }
+            let found = finish_values(mut ev, e, node, move s, is_list)
+            ev.results.push(move found)
+            return
+        }
+        ev.splats[last].next = 0
+        ev.splats[last].values = []
+    }
+    if next_splat_item(ev.splats[last]) is .Some(item) { evaluate_each(mut ev, e, node, item, mut steps); return }
+    let .Some(s) = ev.splats.try_pop() else { return }
+    if s.goal is .TypeAfterError { ev.quiet = ev.quiet - 1 }
+    ev.results.push(finish_type(move s))
+}
+
+/// The value for the next evaluation of the expression for each element.
+priv fn next_splat_item(s: SplatLoop) -> Option<cty.Value> from {} {
+    if s.goal is .Values {
+        let .Ok(v) = (try s.source.value_at(s.next)) else { return .None }
+        return .Some(v.to_value())
+    }
+    let ty = s.source.type_of()
+    if ty is .Tuple(types) { return if s.next < types.len() { .Some(cty.Value.unknown(types[s.next].clone())) } else { .None } }
+    if s.next > 0 { return .None }
+    let .Some(element) = ty.element_type() else { return .None }
+    .Some(cty.Value.unknown(element.to_owned()))
+}
+
+priv fn evaluate_each(mut ev: Evaluator, e: Expression, node: u64, move item: cty.Value, mut steps: Vec<EvalStep>) {
+    let last = ev.splats.len() - 1
+    ev.splats[last].next = ev.splats[last].next + 1
+    ev.items.push(move item)
+    steps.push(EvalStep.Splat { node })
+    steps.push(EvalStep.Prepare(splat_nodes(e, node).each))
+}
+
+/// The result of a splat with known elements.
+priv fn finish_values(mut ev: Evaluator, e: Expression, node: u64, move s: SplatLoop, is_list: bool) -> Found from {} {
+    let SplatLoop { values, marks, problems, maybe_empty, .. } = move s
+    if maybe_empty { return Found { value: cty.Value.unknown(.Dynamic).with_marks(move marks), problems } }
+    if !is_list { return Found { value: cty.Value.tuple(move values).with_marks(move marks), problems } }
+    let .Ok(list) = (try cty.Value.list(move values)) else {
+        // A splat in a splat can give tuples with different lengths.
+        let d = Diagnostic {
+            severity: .Error, summary: "Invalid nested splat expressions", subject: .Some(node_range(e, splat_nodes(e, node).each)), context: .Some(node_range(e, node)),
+            detail: "The elements of the result have different types, so they cannot be in a list. A \"for\" expression can give a tuple of them.",
+        }
+        return Found { value: cty.Value.unknown(.Dynamic), problems: add_problem(mut ev.problems, problems, move d) }
+    }
+    Found { value: list.with_marks(move marks), problems }
+}
+
+/// The result of a splat if only its type is known.
+priv fn finish_type(move s: SplatLoop) -> Found from {} {
+    let SplatLoop { source, values, marks, problems, goal, .. } = move s
+    let types = Vec.with_capacity<cty.Type>(values.len())
+    for v in values { types.push(v.type_of().to_owned()) }
+    if !is_list_or_set(source.type_of()) {
+        let v = cty.Value.unknown(.Tuple(move types))
+        if goal is .TypeOfUnknown { v = v.clone().refine_not_null() ?? v }
+        return Found { value: v.with_marks(move marks), problems }
+    }
+    let element = types.pop() ?? cty.Type.Dynamic
+    if goal is .TypeOfEmpty { return Found { value: (cty.Value.list_of(move element, []) ?? cty.Value.unknown(.Dynamic)).with_marks(move marks), problems } }
+    let v = cty.Value.unknown(.List(move element))
+    if goal is .TypeOfUnknown { v = with_length_of(v.clone(), source) ?? v }
+    Found { value: v.with_marks(move marks), problems }
+}
+
+/// Gives an unknown list the length of the unknown list or set that it comes
+/// from.
+priv fn with_length_of(move v: cty.Value, source: cty.Value) -> cty.Value from {} fails { cty.Error, cty.RefineError } {
+    let range = source.range()?
+    v.refine().not_null()?.length_range(range.min_length()?, range.max_length()?)?.finish()
+}

@@ -1,0 +1,19 @@
+/// The variables of loops: of `for` expressions, and of `for` in templates.
+///
+/// A loop does not make a child [[EvalContext]], because a context borrows its
+/// parent, and the evaluator cannot keep a list of such contexts. It adds the
+/// variables of each element to the [[Scope]], and removes them again with
+/// [[remove_variables]].
+namespace hcl
+
+/// Adds the variables for one element of a loop. A loop without a name for the
+/// key gives none. If both names are the same, only the value counts.
+priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value) {
+    let variables: Map<str, cty.Value> = Map.new()
+    if move key is .Some(k) {
+        let (key_name, key_value) = move k
+        variables.insert(move key_name, move key_value)
+    }
+    variables.insert(name.clone(), move value)
+    add_variables(mut scope, move variables)
+}

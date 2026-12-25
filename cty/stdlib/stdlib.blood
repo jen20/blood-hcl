@@ -14,5 +14,6 @@ impl cty.FunctionSet for Stdlib {
         NumberFunctions.list(NumberFunctions {}, mut l)
         LogicFunctions.list(LogicFunctions {}, mut l)
         ConversionFunctions.list(ConversionFunctions {}, mut l)
+        CollectionFunctions.list(CollectionFunctions {}, mut l)
     }
 }

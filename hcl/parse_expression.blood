@@ -27,6 +27,15 @@ priv enum Pending {
     Key { of: StepsOf, open: Span, before: u64 },
     /// The call on top of `Parser.calls`, which waits for an argument.
     Argument { before: u64 },
+    /// A value and `[*]`, which wait for the end of the steps after them.
+    Splat { of: StepsOf, marker: Span },
+    /// The start of a tuple, which waits for an element.
+    Element { items: ItemsFrom, before: u64 },
+    /// The start of an object, which waits for a key or for a value.
+    ObjectKey { items: ItemsFrom, before: u64 },
+    ObjectValue { items: ItemsFrom, before: u64 },
+    /// The last item of `Parser.fors`, which waits for one of its parts.
+    For { part: ForPart },
 }
 
 /// What the parser does next.
@@ -123,7 +132,8 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
             return start_call(mut p, mut waiting, start)
         },
         .OQuote | .OHeredoc => unsupported(mut p, start.span),
-        .OBrack | .OBrace => unsupported(mut p, start.span),
+        .OBrack => return start_tuple(mut p, mut waiting),
+        .OBrace => return start_object(mut p, mut waiting),
         .EOF => if !p.recovery { report(mut p, "Missing expression", "The source ends where an expression must start.", start.span) },
         _ => if !p.recovery { report(mut p, "Invalid expression", "An expression cannot start with this.", start.span) },
     }
@@ -133,7 +143,7 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
 }
 
 priv fn unsupported(mut p: Parser, span: Span) {
-    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read strings and collections.", span) }
+    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read strings.", span) }
 }
 
 /// The node for a name: a keyword or a variable.
@@ -156,8 +166,12 @@ priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner
             let span = start.to(p.nodes[inner].span)
             .Whole { node: add_node(mut p, span, .Conditional { condition, yes, no: inner }) }
         },
-        // These wait for an operand, so finish_operand ends them.
-        .Expression { .. } | .Unary { .. } | .Binary { .. } => .Whole { node: inner },
+        .Element { items, before } => finish_element(mut p, mut waiting, items, before, inner),
+        .ObjectKey { items, before } => finish_object_key(mut p, mut waiting, items, before, inner),
+        .ObjectValue { items, before } => finish_object_value(mut p, mut waiting, items, before, inner),
+        .For { part } => finish_for_part(mut p, mut waiting, part, inner),
+        // These wait for an operand, so finish_operand and finish_splats end them.
+        .Expression { .. } | .Unary { .. } | .Binary { .. } | .Splat { .. } => .Whole { node: inner },
     }
 }
 

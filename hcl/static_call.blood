@@ -1,0 +1,38 @@
+/// Function calls as syntax, without an evaluation.
+namespace hcl
+
+/// A function call that a caller reads without an evaluation, for syntax of
+/// its own such as `list(string)`.
+pub struct StaticCall {
+    /// The name. One in a namespace has `::` between its parts.
+    pub name: str,
+    pub name_range: Range,
+    pub arguments: Vec<ExpressionView>,
+    /// Whether `...` is after the last argument. Go does not tell this.
+    pub expands: bool,
+    /// The source from the opening parenthesis to the closing one.
+    pub arguments_range: Range,
+}
+
+/// The expression as a function call, without an evaluation. It fails for
+/// another expression, also for a call in parentheses.
+pub fn Expression.as_call(e: Expression) -> StaticCall fails { Diagnostics } { e.as_view().as_call()? }
+
+/// See [[Expression.as_call]].
+pub fn ExpressionView.as_call(move v: ExpressionView) -> StaticCall fails { Diagnostics } {
+    let e = v.tree
+    let at = unwrapped(e, v.node)
+    let whole = e.nodes[at].span
+    let .Some(call) = call_at(e, at) else {
+        fail wrong_form(v.start_range(), "A function call is necessary here.")
+    }
+    let arguments = Vec.with_capacity<ExpressionView>(call.arguments.len())
+    for node in call.arguments { arguments.push(ExpressionView { tree: e, node }) }
+    StaticCall {
+        name: call.name.clone(),
+        name_range: name_span(call, whole).in_file(e.filename),
+        arguments: move arguments,
+        expands: call.expands,
+        arguments_range: Span { start: call.open, end: whole.end }.in_file(e.filename),
+    }
+}

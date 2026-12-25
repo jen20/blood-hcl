@@ -117,7 +117,7 @@ pub fn CallSite.range(move s: CallSite) -> Range from {} { node_range(s.of, s.no
 pub fn CallSite.expression(move s: CallSite, index: u64) -> Option<ExpressionView> from { s } {
     let .Some(call) = call_at(s.of, s.node) else { return .None }
     if index >= written_count(call) { return .None }
-    .Some(ExpressionView { of: s.of, node: call.arguments[index] })
+    .Some(ExpressionView { tree: s.of, node: call.arguments[index] })
 }
 
 /// The number of arguments without the one before `...`.

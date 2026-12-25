@@ -17,11 +17,12 @@ priv fn parse_steps(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf) 
             .Dot => of.node = parse_dot(mut p, of),
             .OBrack => {
                 let open = read(mut p).span
+                if peek(p).kind == .Star { of = start_splat(mut p, mut waiting, of, open); continue }
                 p.newlines.push(false)
                 waiting.push(Pending.Key { of, open, before: p.diagnostics.items.len() })
                 return start_expression(p, mut waiting)
             },
-            _ => return .Operand { node: of.node },
+            _ => return .Operand { node: finish_splats(mut p, mut waiting, of.node) },
         }
     }
     .Operand { node: of.node }
@@ -40,13 +41,10 @@ priv fn parse_dot(mut p: Parser, of: StepsOf) -> u64 {
         // An old form of an index, such as `list.0`.
         .NumberLit => {
             let _ = read(mut p)
-            let key = if text_of(p, t).contains(".") {
-                // `list.0.1` has the number 0.1, and it is not clear what it means.
-                report(mut p, "Invalid legacy index syntax", "Only one index can follow a dot. Use brackets for each index, such as [0][1].", t.span)
-                cty.Value.unknown(.Dynamic)
-            } else { number_value(mut p, t) }
+            let key = legacy_key(mut p, t, t.span)
             add_step(mut p, of.node, .Index { key: move key, span })
         },
+        .Star => parse_attribute_splat(mut p, of, dot),
         _ => {
             report(mut p, "Invalid attribute name", "The name of an attribute must come after a dot.", t.span)
             p.recovery = true

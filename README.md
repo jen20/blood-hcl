@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals and function calls. It cannot read strings, lists, objects, `for` and splats in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats and function calls. It cannot read strings in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -112,6 +112,14 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - Two capsule types with the same name are equal. In Go, each call of `cty.Capsule` makes a different type.
 - A capsule type has no operations of its own. Two capsules of one type are equal if their numbers are, and a capsule converts to no other type. The [design](docs/design.md) says what a caller can do instead.
 
+### Collection and set functions
+
+- If a set or list that `setproduct` gets can be empty, the unknown result can be empty too. Go says that the result has at least one element.
+- `setproduct` gives an error for a result that needs more than about 1 GiB, or whose size is too large for an integer. Go tries to make the result, or panics.
+- Each element of a tuple and each attribute of an object holds its own type. In Go, they can share one. So `flatten`, `concat` and `merge` give an error if they make a tuple or an object from the elements of a list or map, and the types need more than about 4,000,000 parts in addition to the values. An example is 3,000 null values whose type has 3,000 attributes.
+- `range` gives an error for each step of zero, except if the start is equal to the end. Then the list is empty. Go does the same for a zero from a configuration, but its own `Zero` object always gives an error.
+- `setunion` and the other functions for sets give an error if the element types unify to a type with a dynamic part and the sets then have different types. Go panics.
+
 ### JSON
 
 - There is no limit on the nesting of JSON. Go accepts 10,000 levels.
@@ -157,13 +165,16 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. If the diagnostics of one evaluation together have more than about 1,000,000 names and steps, the last ones have no variables. Go evaluates all the variables again for each message, which can take time for the square of the source.
 - If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
-- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
+- If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
+- `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
 ### Function calls
 
 - The functions are not in the evaluation context. A caller gives a type with the trait `hcl.Functions` to `value_with`. For functions that only take and give values, that type is `hcl.OnValues`.
-- The evaluator evaluates each argument and each body one time. In Go, `try` and functions that are defined in HCL evaluate them twice, so calls in calls can take time that doubles with each level.
+- For each call that it reaches, the evaluator evaluates each argument and each body at most one time. In Go, `try` and functions that are defined in HCL evaluate them twice, so calls in calls can take time that doubles with each level. The part of a `for` or a splat for each element is evaluated for each element, with its calls. After an error in an element, a splat evaluates that part again, as in Go, so functions can run again.
+- A function gets copies of its arguments. If each call in many nested calls adds a level to a value, the time grows with the square of the number of calls.
 - If more than 1,000 bodies of functions wait for each other, the evaluation ends with one error, and `try` and `can` do not catch it. In Go, a function that calls itself without end stops the program.
 - If a call fails because of errors in a body or in an argument, the diagnostic holds these errors as its causes. Its detail does not repeat them. Go puts their text in the detail.
 - If a function name in a namespace is unknown, the error suggests a similar name from the same namespace. Go compares the short name with full names, so it finds almost none.

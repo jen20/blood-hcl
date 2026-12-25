@@ -1,0 +1,234 @@
+/// The evaluation of `for` expressions.
+///
+/// Each open expression has a [[ForLoop]]. The evaluation of a node in it ends
+/// with a step that reads the result and goes on with the loop, so loops in
+/// loops do not use the stack.
+namespace hcl
+
+/// The result that the next step of a `for` expression reads.
+@derive(Copy)
+priv enum ForStage {
+    Collection,
+    /// The condition for variables without a value. This finds the errors that
+    /// do not depend on an element once, and not for each element.
+    TrialCondition,
+    Condition,
+    Key,
+    Value,
+}
+
+/// An open `for` expression.
+priv struct ForLoop {
+    /// The collection, without its own marks.
+    collection: cty.Value,
+    /// The number of elements, and the place of the next one.
+    count: u64 = 0,
+    next: u64 = 0,
+    marks: cty.Marks,
+    problems: u64,
+    /// Whether all conditions and keys are known up to now. If not, the loop
+    /// goes on only to find more errors.
+    known: bool = true,
+    /// The key of the current element.
+    key: str = "",
+    /// The place of each key of an object in `values`.
+    places: Map<str, u64>,
+    values: Vec<cty.Value> = [],
+    groups: Vec<Vec<cty.Value>> = [],
+}
+
+/// The nodes of a `for` expression.
+@derive(Copy)
+priv struct ForNodes { collection: u64, key: Option<u64>, value: u64, condition: Option<u64>, group: bool }
+
+priv fn for_nodes(e: Expression, node: u64) -> ForNodes {
+    let .For { collection, key, value, condition, group, .. } = e.nodes[node].kind else { return ForNodes { collection: node, key: .None, value: node, condition: .None, group: false } }
+    ForNodes { collection, key, value, condition, group }
+}
+
+/// Reads the last result, and goes on with the loop.
+priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, stage: ForStage, mut steps: Vec<EvalStep>) {
+    let found = pop_result(mut ev)
+    let nodes = for_nodes(e, node)
+    if stage is .Collection {
+        if start_loop(mut ev, e, scope, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
+        let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut scope, e, node, nodes, mut steps) }
+        let any = cty.Value.unknown(.Dynamic)
+        enter_for(mut scope, e, node, any.clone(), any)
+        steps.push(EvalStep.For { node, stage: .TrialCondition })
+        steps.push(EvalStep.Prepare(condition))
+        return
+    }
+    if stage is .TrialCondition {
+        // As in Go, a diagnostic about this has only the variables around the
+        // loop.
+        remove_variables(mut scope)
+        if !try_condition(mut ev, e, scope, node, nodes, move found) { return }
+        return next_in_for(mut ev, mut scope, e, node, nodes, mut steps)
+    }
+    let last = ev.fors.len() - 1
+    let Found { value, problems } = move found
+    ev.fors[last].problems = join_problems(mut ev.problems, ev.fors[last].problems, problems)
+    let goes_on = match stage {
+        .Condition => test_element(mut ev, e, scope, node, nodes, move value),
+        .Key => read_key(mut ev, e, scope, node, nodes, move value),
+        _ => { add_element(mut ev, e, scope, node, nodes, move value); false },
+    }
+    if goes_on { evaluate_element(node, nodes, stage is .Key, mut steps); return }
+    remove_variables(mut scope)
+    next_in_for(mut ev, mut scope, e, node, nodes, mut steps)
+}
+
+/// Opens the loop over a collection. If there can be no loop, this gives the
+/// result.
+priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> Option<Found> from {} {
+    let Found { value, problems } = move found
+    let any = cty.Value.unknown(.Dynamic)
+    if !value.is_null() && value.type_of() is .Dynamic { return .Some(Found { value: any, problems }) }
+    let ty = value.type_of()
+    let problem: Option<Problem> = .None
+    if value.is_null() {
+        problem = .Some(Problem { summary: "Iteration over null value", detail: "The collection of a \"for\" expression cannot be null." })
+    } else if !(ty is .List(_) | .Map(_) | .Set(_) | .Tuple(_) || ty.is_object()) {
+        problem = .Some(Problem { summary: "Iteration over non-iterable value", detail: "A value of the type ${ty.name()} has no elements for a \"for\" expression." })
+    }
+    if move problem is .Some(p) {
+        let own = problem_about(mut ev, e, scope, nodes.collection, p, e.nodes[nodes.collection].span, .Some(node))
+        return .Some(Found { value: any, problems: join_problems(mut ev.problems, problems, own) })
+    }
+    let (collection, marks) = value.unmark()
+    let count = if collection.is_known() { collection.count() ?? 0 } else { 0 }
+    ev.fors.push(ForLoop { collection, count, marks, problems, places: Map.new() })
+    .None
+}
+
+/// Whether the loop can start after the check of its condition without values.
+/// If not, this ends the loop.
+priv fn try_condition(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> bool {
+    let last = ev.fors.len() - 1
+    let Found { value, problems } = move found
+    ev.fors[last].problems = join_problems(mut ev.problems, ev.fors[last].problems, problems)
+    let condition = nodes.condition ?? nodes.value
+    let is_null = value.is_null()
+    let marks = cty.Marks.new()
+    if test_result(move value, false, mut marks) is .Bad(detail) {
+        report_in_for(mut ev, e, scope, node, condition, Problem { summary: if is_null { "Condition is null" } else { "Invalid 'for' condition" }, detail })
+    } else if problems == 0 {
+        // The marks of this result count only if there are no elements to test.
+        if !ev.fors[last].collection.is_known() { ev.fors[last].marks.add(marks) }
+        return true
+    }
+    let .Some(l) = ev.fors.try_pop() else { return false }
+    ev.results.push(Found { value: cty.Value.unknown(.Dynamic), problems: l.problems })
+    false
+}
+
+priv fn report_in_for(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, about: u64, move problem: Problem) {
+    let last = ev.fors.len() - 1
+    let own = problem_about(mut ev, e, scope, about, move problem, e.nodes[about].span, .Some(node))
+    ev.fors[last].problems = join_problems(mut ev.problems, ev.fors[last].problems, own)
+}
+
+/// Starts the next element, or ends the loop.
+priv fn next_in_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, nodes: ForNodes, mut steps: Vec<EvalStep>) {
+    let last = ev.fors.len() - 1
+    let i = ev.fors[last].next
+    if i >= ev.fors[last].count {
+        let .Some(l) = ev.fors.try_pop() else { return }
+        ev.results.push(finish_loop(move l, nodes))
+        return
+    }
+    ev.fors[last].next = i + 1
+    let any = cty.Value.unknown(.Dynamic)
+    let key = ev.fors[last].collection.key_at(i) ?? any.clone()
+    let value: Option<cty.Value> = if (try ev.fors[last].collection.value_at(i)) is .Ok(v) { .Some(v.to_value()) } else { .None }
+    enter_for(mut scope, e, node, move key, value ?? any)
+    let .Some(condition) = nodes.condition else { return evaluate_element(node, nodes, false, mut steps) }
+    steps.push(EvalStep.For { node, stage: .Condition })
+    steps.push(EvalStep.Prepare(condition))
+}
+
+/// Starts the scope of an element.
+priv fn enter_for(mut scope: Scope, e: Expression, node: u64, move key: cty.Value, move value: cty.Value) {
+    let .For { key_name, value_name, .. } = e.nodes[node].kind else { return }
+    let own: Option<(str, cty.Value)> = if key_name is .Some(k) { .Some((k.clone(), move key)) } else { .None }
+    enter_loop(mut scope, move own, value_name, move value)
+}
+
+/// Adds the steps for the key of an element, or for its value if there is no
+/// key or the key is ready.
+priv fn evaluate_element(node: u64, nodes: ForNodes, has_key: bool, mut steps: Vec<EvalStep>) {
+    let key: Option<u64> = if has_key { .None } else { nodes.key }
+    steps.push(EvalStep.For { node, stage: if key.is_some() { .Key } else { .Value } })
+    steps.push(EvalStep.Prepare(key ?? nodes.value))
+}
+
+/// What a condition says about an element.
+priv enum TestResult { Include, Skip, Unknown, Bad(str) }
+
+/// Reads the value of a condition, and adds its marks to `marks`. As in Go, an
+/// unknown value of a wrong type is not an error if `lenient`.
+priv fn test_result(move v: cty.Value, lenient: bool, mut marks: cty.Marks) -> TestResult from {} {
+    if v.is_null() { return .Bad("The condition cannot be null.") }
+    let (bare, own) = v.unmark()
+    marks.add(own)
+    if lenient && !bare.is_known() { return .Unknown }
+    let answer = bare.convert(.Bool) catch { err => { return .Bad("The condition must be a bool, or a value that converts to one: $err.") } }
+    if !answer.is_known() { return .Unknown }
+    if answer.as_bool() ?? false { .Include } else { .Skip }
+}
+
+/// Whether the loop needs the key and the value of the current element.
+priv fn test_element(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move value: cty.Value) -> bool {
+    let last = ev.fors.len() - 1
+    match move test_result(move value, nodes.key.is_none(), mut ev.fors[last].marks) {
+        .Include => true,
+        .Skip => false,
+        .Unknown => { ev.fors[last].known = false; false },
+        .Bad(detail) => {
+            // Only the first problem of this kind is of use.
+            if std.mem.replace(mut ev.fors[last].known, false) { report_in_for(mut ev, e, scope, node, nodes.condition ?? node, Problem { summary: "Invalid 'for' condition", detail }) }
+            false
+        },
+    }
+}
+
+/// Keeps the key of the current element, and gives whether there is one.
+priv fn read_key(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move value: cty.Value) -> bool {
+    let last = ev.fors.len() - 1
+    match move name_from(move value, true, mut ev.fors[last].marks) {
+        .Name(name) => { ev.fors[last].key = move name; true },
+        .Unknown => { ev.fors[last].known = false; false },
+        .Bad { problem, .. } => {
+            let Problem { detail, .. } = move problem
+            if std.mem.replace(mut ev.fors[last].known, false) { report_in_for(mut ev, e, scope, node, nodes.key ?? node, Problem { summary: "Invalid object key", detail }) }
+            false
+        },
+    }
+}
+
+/// Adds the value of the current element to the result.
+priv fn add_element(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move value: cty.Value) {
+    let last = ev.fors.len() - 1
+    let .Some(key) = nodes.key else { ev.fors[last].values.push(move value); return }
+    let size = ev.fors[last].places.len()
+    let name = std.mem.replace(mut ev.fors[last].key, "")
+    let place = ev.fors[last].places.ensure(move name, size)
+    if nodes.group {
+        if place == size { ev.fors[last].groups.push([]) }
+        ev.fors[last].groups[place].push(move value)
+    } else if place == size { ev.fors[last].values.push(move value) } else {
+        report_in_for(mut ev, e, scope, node, key, Problem { summary: "Duplicate object key", detail: "Two elements give the same key. To collect the values of each key in a tuple, write \"...\" after the value." })
+    }
+}
+
+priv fn finish_loop(move l: ForLoop, nodes: ForNodes) -> Found from {} {
+    let ForLoop { collection, marks, problems, known, places, values, groups, .. } = move l
+    if !known || !collection.is_known() { return Found { value: cty.Value.unknown(.Dynamic).with_marks(move marks), problems } }
+    if nodes.key.is_none() { return Found { value: cty.Value.tuple(move values).with_marks(move marks), problems } }
+    if nodes.group { for all in move groups { values.push(cty.Value.tuple(move all)) } }
+    let attributes = Vec.with_capacity<(str, cty.Value)>(values.len())
+    let names = places.keys_view()
+    for v in move values { attributes.push((names[attributes.len()].clone(), move v)) }
+    Found { value: cty.Value.object(move attributes).with_marks(move marks), problems }
+}

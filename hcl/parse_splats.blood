@@ -1,0 +1,77 @@
+/// The parser of splats.
+///
+/// A splat has the expression for all its elements in `each`. It starts at a
+/// [[NodeKind.Item]], which stands for one element.
+namespace hcl
+
+/// Reads the rest of `[*]`. The steps after it then belong to each element, up
+/// to the end of the operand.
+priv fn start_splat(mut p: Parser, mut waiting: Vec<Pending>, of: StepsOf, open: Span) -> StepsOf {
+    let _ = read(mut p)
+    let close = read(mut p)
+    let end = close.span
+    if close.kind != .CBrack && !p.recovery {
+        recover(mut p, .CBrack)
+        end = previous_span(p)
+        // As in Go, the subject is where the parser goes on.
+        report(mut p, "Missing close bracket on splat index", "A closing bracket must come after the star of a splat.", end)
+    }
+    let marker = open.to(end)
+    waiting.push(Pending.Splat { of, marker })
+    let item = add_node(mut p, marker, .Item)
+    new_steps(p, item)
+}
+
+/// Makes the nodes of the splats that end here. Each one is a part of `each` of
+/// the one before it.
+priv fn finish_splats(mut p: Parser, mut waiting: Vec<Pending>, move each: u64) -> u64 {
+    while waiting.len() > 0 {
+        let .Splat { of, marker } = waiting[waiting.len() - 1] else { break }
+        let _ = waiting.try_pop()
+        let span = of.start.to(p.nodes[each].span)
+        each = add_node(mut p, span, .Splat { source: of.node, each, marker, only_attributes: false })
+    }
+    each
+}
+
+/// Reads the star of a splat such as `list.*.name`, and the names and numbers
+/// after it. Later brackets belong to the result and not to each element.
+priv fn parse_attribute_splat(mut p: Parser, of: StepsOf, dot: Span) -> u64 {
+    let star = read(mut p).span
+    let marker = dot.to(star)
+    let first = peek(p).span
+    let last = star
+    let steps: Vec<TraversalStep> = []
+    while peek(p).kind == .Dot {
+        let from = read(mut p).span
+        let t = peek(p)
+        if t.kind == .Ident {
+            let _ = read(mut p)
+            steps.push(TraversalStep.Attribute { name: text_of(p, t), span: from.to(t.span) })
+        } else if t.kind == .NumberLit {
+            let _ = read(mut p)
+            let key = legacy_key(mut p, t, star)
+            steps.push(TraversalStep.Index { key: move key, span: from.to(t.span) })
+        } else {
+            if !p.recovery {
+                if t.kind == .Star { report(mut p, "Nested splat expression not allowed", "A splat with a dot cannot have another splat in it. Use [*] for both.", t.span) } else { report(mut p, "Invalid attribute name", "The name of an attribute must come after a dot.", star) }
+            }
+            p.recovery = true
+            // As in Go, the expression is then only the part before the splat.
+            return of.node
+        }
+        last = t.span
+    }
+    let each = add_node(mut p, marker, .Item)
+    if steps.len() > 0 { each = add_node(mut p, first.to(last), .Steps { source: each, steps: move steps }) }
+    add_node(mut p, of.start.to(last), .Splat { source: of.node, each, marker, only_attributes: true })
+}
+
+/// The key of an old index such as `list.0`. `subject` is for the error about a
+/// number with a dot, such as in `list.0.1`, where it is not clear what it
+/// means.
+priv fn legacy_key(mut p: Parser, t: Token, subject: Span) -> cty.Value from {} {
+    if !text_of(p, t).contains(".") { return number_value(mut p, t) }
+    report(mut p, "Invalid legacy index syntax", "Only one index can follow a dot. Use brackets for each index, such as [0][1].", subject)
+    cty.Value.unknown(.Dynamic)
+}

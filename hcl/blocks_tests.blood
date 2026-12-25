@@ -40,7 +40,7 @@ test "blocks, labels, ranges and diagnostics agree with Go" {
             assert "${f[1]} ${show_tree(move tree)?}" == "${f[1]} ${f[3]}"
             rows = rows + 1
         }
-        assert rows == 2027
+        assert rows == 2003
     }
 }
 
@@ -68,6 +68,6 @@ test "the blocks, the attribute and the expression at each byte agree with Go" {
             assert "${f[2]} ${std.text.join(list, ";")}" == "${f[2]} ${f[3]}"
             rows = rows + 1
         }
-        assert rows == 396
+        assert rows == 391
     }
 }

@@ -1,0 +1,92 @@
+/// The function that takes nested lists apart.
+namespace cty.stdlib
+
+/// A tuple of the elements of a list, a set or a tuple, where the elements of each
+/// list, set or tuple in it are in its place, at any depth.
+@derive(Copy)
+pub struct Flatten { unused: u8 = 0 }
+
+impl cty.Function for Flatten {
+    fn signature(_f: Flatten) -> cty.Signature {
+        cty.Signature {
+            description: "Transforms a list, set, or tuple value into a tuple by replacing any given elements that are themselves sequences with a flattened tuple of all of the nested elements concatenated together.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .Dynamic, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Flatten, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !args[0].is_wholly_known() { return .Dynamic }
+        if !(args[0].type_of() is .List(_) | .Set(_) | .Tuple(_)) { fail cty.CallError.failed("can only flatten lists, sets and tuples") }
+        let marks = cty.Marks.new()
+        let types: Vec<cty.Type> = []
+        for v in flat_elements(args[0], mut marks)? ?? { return .Dynamic } { types.push(v.type_of().to_owned()) }
+        .Tuple(move types)
+    }
+    fn run(_f: Flatten, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        match flat_elements(args[0], mut marks)? {
+            .Some(all) => cty.Value.tuple(move all).with_marks(move marks),
+            .None => cty.Value.unknown(ty.clone()).with_marks(move marks),
+        }
+    }
+    fn refine(_f: Flatten, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Flatten]].
+pub fn flatten(move list: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Flatten {}, [move list])? }
+
+/// A value whose elements the loop in [[flat_elements]] visits. `next` is the place
+/// of the next one.
+@derive(Copy)
+priv struct OpenSequence {
+    v: cty.ValueView,
+    count: u64,
+    next: u64,
+    /// Whether the value has nothing unknown in it.
+    is_known: bool,
+}
+
+priv fn is_sequence(v: cty.ValueView) -> bool { v.known_type() is .Some(.List(_) | .Set(_) | .Tuple(_)) }
+
+/// Starts with the elements of a value without marks. The result is none if the
+/// number of its elements is not known.
+priv fn open_sequence(move v: cty.ValueView, is_known: bool) -> Option<OpenSequence> from { v } fails { cty.Error } {
+    let count = v.count()?
+    let known = is_known
+    if !known && count > 1 && v.known_type() is .Some(.Set(_)) {
+        // The unknown elements of a set can become equal. If there are none, the
+        // sets in it need no such search.
+        known = v.is_wholly_known()
+        if !known { return .None }
+    }
+    .Some(OpenSequence { v, count, next: 0, is_known: known })
+}
+
+/// The elements for [[Flatten]], or none if their number is not known. Adds the
+/// marks of all the values that it goes into.
+priv fn flat_elements(root: cty.Value, mut marks: cty.Marks) -> Option<Vec<cty.Value>> fails { cty.CallError, cty.Error } {
+    let out: Vec<cty.Value> = []
+    let budget = new_budget()
+    let is_complete = true
+    let open: Vec<OpenSequence> = []
+    let whole = root.as_view().unmark(mut marks)
+    match open_sequence(whole, false)? { .Some(s) => open.push(s), .None => { return .None } }
+    while open.len() > 0 {
+        let last = open.len() - 1
+        let s = open[last]
+        if s.next == s.count { let _ = open.pop() ?? { break }; continue }
+        open[last].next = s.next + 1
+        let v = s.v.value_at(s.next)?
+        if v.is_null() || !is_sequence(v) {
+            // An unknown value of the dynamic type can become a list.
+            if v.known_type().is_none() && !v.is_known() && !v.is_marked() { is_complete = false }
+            if is_complete { spend(mut budget, v)?; out.push(v.to_value()) }
+            continue
+        }
+        let inner = v.unmark(mut marks)
+        if !inner.is_known() { is_complete = false; continue }
+        match open_sequence(inner, s.is_known)? { .Some(next) => open.push(next), .None => { is_complete = false } }
+    }
+    if is_complete { .Some(move out) } else { .None }
+}

@@ -111,6 +111,36 @@ priv fn element_order(ty: TypeRef, a: Data, s: str, b: Data, t: str) -> Ordering
     if !(order is .Equal) && a == b { Ordering.Equal } else { order }
 }
 
+/// The slots of the elements that are equal to no earlier element. The slots must
+/// be in the order of [[slot_order]], and equal elements must have the same hash
+/// and key. Also gives, for each element, the place of the first element that is
+/// equal to it.
+priv fn kept_slots(items: [Data], all: [Slot]) -> (Vec<Slot>, Vec<u64>) {
+    let firsts = Vec.filled<u64>(items.len(), 0)
+    let kept = Vec.with_capacity<Slot>(items.len())
+    // The first slot with the same hash and key.
+    let first: u64 = 0
+    for s in all {
+        if first < kept.len() && !same_slot(kept[first], s) { first = kept.len() }
+        firsts[s.at] = s.at
+        // The check also keeps many unknown elements fast, as in [[find_slot]].
+        if first < kept.len() && !any_unknown(items[s.at]) {
+            for i in first..kept.len() { if compare_contents(items[s.at], items[kept[i].at]) is .Equal { firsts[s.at] = kept[i].at; break } }
+        }
+        if firsts[s.at] == s.at { kept.push(s) }
+    }
+    (move kept, move firsts)
+}
+
+/// The slots of the elements of a set, in the order of [[slot_order]].
+priv fn slots_of(ty: TypeRef, items: [Data]) -> Vec<Slot> {
+    let all = Vec.with_capacity<Slot>(items.len())
+    for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), key: 0, at: i }) }
+    all.sort_by { a, b => slot_order(a, b) }
+    if update_keys(ty, items, mut all) { all.sort_by { a, b => slot_order(a, b) } }
+    all
+}
+
 /// Puts the elements of a set in the order of go-cty, without those that are
 /// equal to an earlier one. The elements must have no marks.
 ///
@@ -119,22 +149,7 @@ priv fn element_order(ty: TypeRef, a: Data, s: str, b: Data, t: str) -> Ordering
 /// do, and then the order in which they came.
 priv fn make_members(ty: TypeRef, move given: Vec<Data>) -> (Vec<Data>, Slots) {
     let items = move given
-    let all = Vec.with_capacity<Slot>(items.len())
-    for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), key: 0, at: i }) }
-    all.sort_by { a, b => slot_order(a, b) }
-    if update_keys(ty, items, mut all) { all.sort_by { a, b => slot_order(a, b) } }
-    let kept = Vec.with_capacity<Slot>(items.len())
-    // The first slot with the same hash and key.
-    let first: u64 = 0
-    for s in all {
-        if first < kept.len() && !same_slot(kept[first], s) { first = kept.len() }
-        let found = false
-        // The check also keeps many unknown elements fast, as in [[find_slot]].
-        if first < kept.len() && !any_unknown(items[s.at]) {
-            for i in first..kept.len() { if compare_contents(items[s.at], items[kept[i].at]) is .Equal { found = true; break } }
-        }
-        if !found { kept.push(s) }
-    }
+    let (kept, _) = kept_slots(items, slots_of(ty, items))
     let _ = update_keys(ty, items, mut kept)
     // One element needs no order, and the text of a deep one goes down many
     // levels. Without this check, each level of sets in sets pays for that.

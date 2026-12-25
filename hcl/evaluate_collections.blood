@@ -1,0 +1,86 @@
+/// The evaluation of tuples and objects.
+namespace hcl
+
+/// Takes the last `n` results, with the last one first.
+priv fn pop_results(mut ev: Evaluator, n: u64) -> Vec<Found> from {} {
+    let out = Vec.with_capacity<Found>(n)
+    for _ in 0..n { out.push(pop_result(mut ev)) }
+    out
+}
+
+priv fn apply_tuple(mut ev: Evaluator, n: u64) -> Found from {} {
+    let found = pop_results(mut ev, n)
+    let values = Vec.with_capacity<cty.Value>(n)
+    let problems: u64 = 0
+    while (try found.pop()) is .Ok(f) {
+        let Found { value, problems: own } = move f
+        problems = join_problems(mut ev.problems, problems, own)
+        values.push(move value)
+    }
+    Found { value: cty.Value.tuple(move values), problems }
+}
+
+/// Whether the key of an object has more than one name, such as `a.b`. It is
+/// not clear if this is a text or a variable.
+priv fn is_ambiguous_key(e: Expression, wrapped: u64) -> bool {
+    if e.nodes[wrapped].kind is .Variable { steps, .. } { steps.len() > 0 } else { false }
+}
+
+priv fn prepare_key(e: Expression, wrapped: u64, name: Option<str>, mut steps: Vec<EvalStep>) {
+    if name.is_none() && !is_ambiguous_key(e, wrapped) { steps.push(EvalStep.Prepare(wrapped)) }
+}
+
+priv fn apply_key(mut ev: Evaluator, e: Expression, wrapped: u64, name: Option<str>) -> Found from {} {
+    if name is .Some(n) { return Found { value: cty.Value.string(n), problems: 0 } }
+    if !is_ambiguous_key(e, wrapped) { return pop_result(mut ev) }
+    let d = Diagnostic {
+        severity: .Error, summary: "Ambiguous attribute key", subject: .Some(node_range(e, wrapped)), context: .None,
+        detail: "A key cannot be a name with more names or indexes after it. Put a reference in parentheses, or a text with periods in quotes.",
+    }
+    Found { value: cty.Value.unknown(.Dynamic), problems: new_problem(mut ev.problems, move d) }
+}
+
+/// Makes an object from the results of its keys and values. If a key occurs
+/// twice, the last value counts. If a key is not known, nothing is known about
+/// the object.
+priv fn apply_object(mut ev: Evaluator, e: Expression, scope: Scope, items: [u64]) -> Found from {} {
+    let found = pop_results(mut ev, items.len())
+    let attributes = Vec.with_capacity<(str, cty.Value)>(items.len() / 2)
+    let marks = cty.Marks.new()
+    let problems: u64 = 0
+    let known = true
+    for i in 0..items.len() / 2 {
+        let Found { value: key, problems: key_problems } = found.pop() ?? { break }
+        let Found { value, problems: value_problems } = found.pop() ?? { break }
+        problems = join_problems(mut ev.problems, problems, join_problems(mut ev.problems, key_problems, value_problems))
+        if key_problems != 0 { known = false; continue }
+        match move name_from(move key, false, mut marks) {
+            .Name(name) => attributes.push((move name, move value)),
+            .Unknown => known = false,
+            .Bad { problem, is_null } => {
+                known = false
+                // As in Go, the subject for a null key is the value.
+                let subject = e.nodes[items[if is_null { 2 * i + 1 } else { 2 * i }]].span
+                let own = problem_about(mut ev, e, scope, items[2 * i], move problem, subject, .None)
+                problems = join_problems(mut ev.problems, problems, own)
+            },
+        }
+    }
+    if !known { return Found { value: cty.Value.unknown(.Dynamic), problems } }
+    Found { value: cty.Value.object(move attributes).with_marks(move marks), problems }
+}
+
+/// What the value of a key gives.
+priv enum KeyName { Name(str), Unknown, Bad { problem: Problem, is_null: bool } }
+
+/// Converts the value of a key to a name, and adds its marks to `marks`.
+/// As in Go, an unknown value of a wrong type is not an error if `lenient`.
+priv fn name_from(move key: cty.Value, lenient: bool, mut marks: cty.Marks) -> KeyName from {} {
+    if key.is_null() { return .Bad { problem: Problem { summary: "Null value as key", detail: "The key of an attribute cannot be null." }, is_null: true } }
+    let (bare, own) = key.unmark()
+    marks.add(own)
+    if lenient && !bare.is_known() { return .Unknown }
+    let name = bare.convert(.String) catch { err => { return .Bad { problem: Problem { summary: "Incorrect key type", detail: "This value cannot be the key of an attribute: $err." }, is_null: false } } }
+    if !name.is_known() { return .Unknown }
+    .Name((name.as_str() ?? "").to_owned())
+}

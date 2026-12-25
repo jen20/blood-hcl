@@ -1,0 +1,243 @@
+/// Function calls: parse, ask and evaluate.
+namespace depth.hcl_calls
+
+priv const CHECKS: [str; 27] = [
+    "values", "add", "bodies", "body_chain", "try_good", "try_next", "try_bad", "can", "with", "with_errors", "conversion_errors", "unknown_errors", "expansion",
+    "wide_arguments", "wide_expansion", "wide_calls", "unclosed", "bad_separators", "long_name", "questions", "variables", "recursion",
+    "value_list", "value_map", "value_object", "value_tuple", "value_marked",
+]
+
+@derive(Copy)
+priv struct Values { unused: u8 = 0 }
+
+@derive(Copy)
+priv struct Same { allow: bool }
+
+@derive(Copy)
+priv struct Add { unused: u8 = 0 }
+
+impl cty.FunctionSet for Values {
+    fn list(_s: Values, mut l: cty.Lookup) {
+        l.add("same", Same { allow: true })
+        l.add("strict", Same { allow: false })
+        l.add("add", Add {})
+    }
+}
+
+impl cty.Function for Same {
+    fn signature(f: Same) -> cty.Signature {
+        let p = cty.Parameter { name: "x", ty: .Dynamic, allow_null: f.allow, allow_unknown: f.allow, allow_dynamic: f.allow, allow_marked: f.allow }
+        cty.Signature { parameters: [move p], variadic: .Some(cty.Parameter { name: "rest", ty: .Dynamic }) }
+    }
+    fn return_type(_f: Same, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].type_of().to_owned() }
+    fn run(_f: Same, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args.truncate(1)
+        args.pop() ?? cty.Value.null(.Dynamic)
+    }
+}
+
+impl cty.Function for Add {
+    fn signature(_f: Add) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { name: "a", ty: .Number }], variadic: .Some(cty.Parameter { name: "rest", ty: .Number }) } }
+    fn return_type(_f: Add, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Add, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let sum = number(0)
+        for v in args { sum = sum.add(v)? }
+        sum
+    }
+}
+
+/// `Values` with functions that evaluate their arguments, and with functions
+/// that have bodies.
+priv struct All { values: hcl.OnValues<Values>, names: Vec<str>, bodies: Vec<hcl.Expression> }
+
+priv fn all_functions() -> All {
+    let sources = [("id", "x"), ("chain", "id(id(x))"), ("again", "again(x)"), ("list", "rest")]
+    let names: Vec<str> = []
+    let bodies: Vec<hcl.Expression> = []
+    for one in sources {
+        let (name, body) = one
+        let src: [u8] = body
+        names.push(name.clone())
+        let hcl.Outcome { value, .. } = hcl.parse_expression(src, "f", .initial())
+        bodies.push(move value)
+    }
+    All { values: hcl.OnValues { set: Values {} }, names, bodies }
+}
+
+impl hcl.Functions for All {
+    fn signature(f: All, name: str, within: Option<u64>) -> Option<cty.Signature> {
+        let e = cty.Parameter { name: "e", ty: hcl.expression_type() }
+        if name == "try" { return .Some(cty.Signature { variadic: .Some(e) }) }
+        if name == "can" { return .Some(cty.Signature { parameters: [move e] }) }
+        if name == "with" { return .Some(cty.Signature { parameters: [cty.Parameter { name: "x", ty: .Dynamic }, move e] }) }
+        for own in f.names { if own == name { return .Some(cty.Signature { parameters: [cty.Parameter { name: "x", ty: .Dynamic }], variadic: .Some(cty.Parameter { name: "rest", ty: .Dynamic }) }) } }
+        f.values.signature(name, within)
+    }
+    fn names(f: All, within: Option<u64>) -> Option<Vec<str>> { f.values.names(within) }
+    fn call(f: All, site: hcl.CallSite, move state: hcl.CallState) -> hcl.Answer fails { cty.CallError } {
+        let name = site.name()
+        // The source of the call and of its first argument.
+        if site.range().start.line == 0 || site.within() == .Some(99) { return hcl.Answer.Value(cty.Value.null(.Dynamic)) }
+        if site.expression(0) is .Some(e) { if e.range().start.byte < 2 { return hcl.Answer.Value(cty.Value.null(.Dynamic)) } }
+        if name == "try" || name == "can" || name == "with" { return evaluate_in_turn(name.to_owned(), move state)? }
+        for id in 0..f.names.len() { if f.names[id] == name { return hcl.Answer.Body { id, state } } }
+        f.values.call(site, move state)?
+    }
+    fn body(f: All, id: u64) -> Option<hcl.FunctionBody> { .Some(hcl.FunctionBody { expression: f.bodies[id].as_view() }) }
+}
+
+priv fn evaluate_in_turn(move name: str, move state: hcl.CallState) -> hcl.Answer from {} fails { cty.CallError } {
+    let n = state.outcomes.len()
+    let first: u64 = if name == "with" { 1 } else { 0 }
+    let is_good = n > 0 && !state.outcomes[n - 1].diagnostics.has_errors()
+    if name == "can" && n > 0 { return hcl.Answer.Value(cty.Value.bool(is_good)) }
+    if is_good {
+        let hcl.Outcome { value, .. } = state.outcomes.pop() ?? { fail cty.CallError.failed("no result") }
+        return hcl.Answer.Value(value)
+    }
+    if first + n < state.args.len() {
+        let variables: Map<str, cty.Value> = Map.new()
+        if first == 1 { variables.insert("it", state.args[0].clone()) }
+        return hcl.Answer.Evaluate { index: first + n, variables, state }
+    }
+    let causes: Vec<hcl.Diagnostic> = []
+    let outcomes = std.mem.take(mut state.outcomes)
+    for o in move outcomes {
+        let hcl.Outcome { diagnostics: hcl.Diagnostics { items }, .. } = move o
+        for d in move items { causes.push(d) }
+    }
+    hcl.Answer.Failed { message: "no expression succeeded.", causes: hcl.Diagnostics { items: move causes } }
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+/// `open` and `close` `n` times around `middle`.
+priv fn nested(open: str, middle: str, close: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..n { out.push_str(close) }
+    out
+}
+
+priv fn parse(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_expression(src, "f", .initial()) }
+
+priv fn evaluate(src: [u8], v: cty.Value) -> hcl.Outcome<cty.Value> from {} {
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("one", number(1))
+    variables.insert("v", v.clone())
+    let result = parse(src)
+    if result.diagnostics.has_errors() { return hcl.Outcome { value: cty.Value.null(.Dynamic), diagnostics: result.diagnostics } }
+    result.value.value_with(hcl.EvalContext.of(move variables), all_functions())
+}
+
+priv fn gives(src: [u8], v: cty.Value, want: cty.Value) -> bool {
+    let found = evaluate(src, v)
+    !found.diagnostics.has_errors() && found.value == want
+}
+
+/// Whether there is this number of errors, and all operations on them work.
+priv fn fails_with(src: [u8], errors: u64) -> bool {
+    let found = evaluate(src, number(0))
+    let copy = found.diagnostics.items.clone()
+    let depth: u64 = 0
+    for d in copy {
+        if d.causes().is_some() { depth = depth + 1 }
+        if "$d".len() == 0 || "${d.first_cause()}".len() == 0 { return false }
+    }
+    copy == found.diagnostics.items && copy.len() == errors && depth <= errors
+}
+
+priv fn is_bad(src: [u8]) -> bool {
+    let result = parse(src)
+    let _ = result.value.value_with(hcl.EvalContext.new(), all_functions())
+    let _ = result.value.start_range()
+    result.diagnostics.has_errors() && result.value.variables().len() <= src.len()
+}
+
+/// Gives a deep value to functions of each kind.
+priv fn passes(name: str, n: u64) -> bool {
+    let v = number(1)
+    for _ in 0..n {
+        v = if name == "value_list" { cty.Value.list([move v]) ?? number(0) } else if name == "value_map" { cty.Value.map([("a", move v)]) ?? number(0) } else if name == "value_tuple" { cty.Value.tuple([move v]) } else { cty.Value.object([("a", move v)]) }
+        if name == "value_marked" { v = v.with_mark("m") }
+    }
+    let (bare, _) = v.clone().unmark_deep()
+    let want = if name == "value_marked" { bare.clone().with_mark("m") } else { v.clone() }
+    for src in ["strict(v)", "id(v)", "chain(v)", "with(v, it).a"] {
+        let bytes: Vec<u8> = []
+        bytes.push_str(if src.ends_with(".a") && name != "value_object" && name != "value_map" { "with(v, strict(it))" } else { src })
+        let found = evaluate(bytes, v)
+        if found.diagnostics.has_errors() { return false }
+        if !src.ends_with(".a") && found.value != want { return false }
+    }
+    if !gives(b"try(v)", v, v) || !gives(b"same(v, 1)", v, v) || !gives(b"list(1, v)[0]", v, want) { return false }
+    let some = cty.Value.unknown(bare.type_of().to_owned())
+    if evaluate(b"id(v)", some).value.is_known() || !evaluate(b"add(v)", v).diagnostics.has_errors() { return false }
+    let args: Vec<cty.Value> = [v.clone()]
+    let rules = cty.Signature { parameters: [cty.Parameter { ty: bare.type_of().to_owned() }] }
+    let cty.Prepared { marks, readiness } = cty.prepare_arguments(rules, mut args) ?? { return false }
+    readiness == .Known && args[0] == bare && marks.is_empty() == (name != "value_marked")
+}
+
+priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
+    let e = parse(nested("ns::f(", "one", ", one)", n)).value.clone()
+    if e.keyword().is_some() || (try e.as_traversal()) is .Ok(_) || e.start_range().end.byte != 6 { return false }
+    let at = e.as_view()
+    for _ in 0..n {
+        let call = at.as_call() ?? { return false }
+        if call.arguments.len() != 2 || call.name != "ns::f" || call.expands { return false }
+        at = call.arguments[0]
+    }
+    let v = e.as_view()
+    if (try v.as_relative_traversal()) is .Ok(_) || v.start_range() != e.start_range() || (try v.as_traversal()) is .Ok(_) || v.keyword().is_some() { return false }
+    if e.as_call()?.arguments_range.end.byte != e.range().end.byte { return false }
+    let src: Vec<u8> = []
+    src.push_str("a = ")
+    src.append_copy(nested("id(", "1", ")", n))
+    src.push_str("\n")
+    let body = hcl.parse(src, "f").value
+    let .Some(a) = body.attribute("a") else { return false }
+    let none = hcl.EvalContext.new()
+    if a.value_with(none, all_functions()).value != number(1) || a.expression().as_view().value_with(none, all_functions()).value != number(1) { return false }
+    at.keyword() == .Some("one") && (try at.as_call()) is .Err(_) && e.as_view().range() == e.range() && at.variables().len() == 1 && at.value(hcl.EvalContext.new()).diagnostics.has_errors()
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    let none = number(0)
+    if name.starts_with("value_") { return passes(name, n) }
+    if name == "values" { return gives(nested("same(", "one", ")", n), none, number(1)) }
+    if name == "add" { return gives(nested("add(1, ", "one", ")", n), none, number(1 + n.to_i64())) }
+    if name == "bodies" { return gives(nested("id(", "one", ")", n), none, number(1)) }
+    if name == "body_chain" { return gives(nested("chain(try(", "one", "))", n / 4), none, number(1)) }
+    if name == "try_good" { return gives(nested("try(", "one", ")", n), none, number(1)) }
+    if name == "try_next" { return gives(nested("try(nope, ", "one", ")", n), none, number(1)) }
+    if name == "try_bad" { return fails_with(nested("try(", "nope", ")", n), 1) }
+    if name == "can" { return gives(nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
+    if name == "with" { return gives(nested("with(one, it + ", "it", ")", n), none, number(1 + n.to_i64())) }
+    if name == "with_errors" { return fails_with(nested("with(one, itt + ", "it", ")", n), 1) }
+    if name == "conversion_errors" { return fails_with(nested("add(can(1), ", "one", ")", n), n) }
+    if name == "unknown_errors" { return fails_with(nested("nope(", "one", ")", n), 1) && fails_with(nested("add(ad(1), ", "one", ")", n), n) }
+    if name == "expansion" { return gives(nested("same(list(one, ", "one", ")...)", n / 2), none, number(1)) }
+    if name == "wide_arguments" {
+        let src = nested("", "add(one", ", one", n)
+        src.push_str(")")
+        return gives(src, none, number(1 + n.to_i64()))
+    }
+    if name == "wide_expansion" {
+        let all: Vec<cty.Value> = []
+        for _ in 0..n { all.push(number(1)) }
+        let v = cty.Value.tuple(move all)
+        return gives(b"add(v...)", v, number(n.to_i64())) && gives(b"try(nope, v...)", v, number(1)) && gives(b"add(list(v...)...)", v, number(n.to_i64() - 1))
+    }
+    if name == "wide_calls" { return gives(nested("", "id(1)", " + id(1)", n), none, number(1 + n.to_i64())) }
+    if name == "unclosed" { return is_bad(nested("f(", "", "", n)) && is_bad(nested("f(", "1", " 1)", n)) && is_bad(nested("f(1, ", "1", ",, )", n)) }
+    if name == "bad_separators" { return is_bad(nested("f(1..., ", "", ")", n)) && is_bad(nested("f(ns::, ", "", ")", n)) && is_bad(nested("ns::", "", "", n)) && is_bad(nested("ns::f 1 (", "", ")", n)) }
+    if name == "long_name" { return fails_with(nested("ns::", "f(1)", "", n), 1) }
+    if name == "questions" { return check_questions(n) ?? false }
+    if name == "variables" { return parse(nested("f(one, ", "one", ")", n)).value.variables().len() == n + 1 }
+    let found = evaluate(nested("again(", "one", ")", n), none).diagnostics.items
+    found.len() == 1 && found[0].summary == "Too many active function calls"
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

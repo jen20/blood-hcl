@@ -97,8 +97,8 @@ priv fn finish_key(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf, o
     }
     let _ = p.newlines.pop() ?? true
     let brackets = open.to(close)
-    of.node = if p.nodes[key].kind is .Literal(v) {
-        let step: TraversalStep = .Index { key: v.clone(), span: brackets }
+    of.node = if literal_value(p.nodes, key) is .Some(v) {
+        let step: TraversalStep = .Index { key: v, span: brackets }
         add_step(mut p, of.node, move step)
     } else {
         add_node(mut p, of.start.to(close), .Index { collection: of.node, key, brackets })

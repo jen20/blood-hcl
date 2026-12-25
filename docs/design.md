@@ -75,6 +75,14 @@ One function parses all binary operators. It keeps the operators that wait for a
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
 
+### Templates
+
+The parser first reads a template as a flat list of parts: texts, interpolations and markers such as `%{ if a }`. It then removes the space that `~` and `<<-` remove, and puts the markers together. The open templates and the open directives are each in a `Vec`.
+
+The evaluator writes the text of a template to one buffer. A template, a directive or a conditional in a template writes to the end of the same buffer. If each one gave a string to the template around it, the time would grow with the depth times the length. An unknown part or an error cuts the buffer at the known start.
+
+A conditional in a template evaluates the text that it does not choose first, and removes it. Its marks count, as in Go.
+
 ### Bodies
 
 Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, and later JSON and dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.

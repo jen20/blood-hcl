@@ -26,6 +26,8 @@ priv struct Parser {
     expression_from: u64,
     /// Whether the current expression has a [[NodeKind.SyntaxError]].
     syntax_errors: bool,
+    /// The templates around the next token, from the outermost one.
+    templates: Vec<OpenTemplate>,
 }
 
 /// Parses a configuration. If there are errors, the body has the parts that
@@ -55,9 +57,11 @@ pub fn parse_expression(src: [u8], filename: str, start: Pos) -> Outcome<Express
     Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
 }
 
-priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } {
-    let Outcome { value: tokens, diagnostics } = lex(src, filename, start)
-    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], expression_from: 0, syntax_errors: false }
+priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } { parser_of(src, filename, lex(src, filename, start)) }
+
+priv fn parser_of(src: [u8], filename: str, move lexed: Outcome<Vec<Token>>) -> Parser from { src } {
+    let Outcome { value: tokens, diagnostics } = move lexed
+    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], expression_from: 0, syntax_errors: false, templates: [] }
 }
 
 /// The next token that is not a comment, and the index of the token after it.

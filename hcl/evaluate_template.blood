@@ -1,0 +1,233 @@
+/// The evaluation of templates.
+///
+/// The evaluator writes the text of a template to one buffer. A template in a
+/// template, or in a directive or a conditional in one, writes to the end of the
+/// same buffer. So its text is not copied for each template around it, and the
+/// time does not grow with the depth times the length.
+namespace hcl
+
+/// The buffer, and the texts at its end that are not complete or not used yet.
+/// Each one starts where the text below it ends.
+priv struct TextWriter { buffer: Vec<u8>, texts: Vec<Text>, loops: Vec<OpenLoop> }
+
+priv fn text_writer() -> TextWriter { TextWriter { buffer: [], texts: [], loops: [] } }
+
+/// A text in the buffer, from the byte `from`.
+priv struct Text {
+    from: u64,
+    /// Whether the value is known. If it is not, the buffer has the start of it.
+    known: bool,
+    marks: cty.Marks,
+    problems: u64,
+}
+
+/// A `for` directive that the evaluator is in.
+priv struct OpenLoop {
+    collection: cty.Value,
+    /// The number of the elements, and of those that the loop had already.
+    count: u64,
+    next: u64,
+    /// The marks of the texts of the elements.
+    marks: cty.Marks,
+    /// Whether a diagnostic must not show the elements.
+    hidden: bool,
+}
+
+@derive(Copy)
+priv enum TextStep {
+    /// Starts the text of a node.
+    Write(u64),
+    /// Adds the last result to the text of a template. It is the value of `part`.
+    AddResult { template: u64, part: u64 },
+    /// Joins the last text to the one below it.
+    Join,
+    /// Removes the last text, and keeps only its marks.
+    Drop,
+    /// Chooses one of the texts of a conditional, with the last result.
+    Choose(u64),
+    /// Starts a loop over the last result.
+    StartLoop(u64),
+    /// Ends an element of the loop, if there is one, and starts the next one.
+    NextElement(u64),
+}
+
+priv fn write_text(mut ev: Evaluator, mut scope: Scope, e: Expression, step: TextStep, mut steps: Vec<EvalStep>) {
+    match step {
+        .Write(node) => start_text(mut ev, e, node, mut steps),
+        .AddResult { template, part } => add_result(mut ev, e, scope, template, part),
+        .Join => join_text(mut ev),
+        .Drop => {
+            let text = pop_text(mut ev)
+            ev.writer.buffer.truncate(text.from)
+            add_marks(mut ev.writer.texts[ev.writer.texts.len() - 1].marks, text.marks)
+        },
+        .Choose(node) => choose_text(mut ev, e, scope, node, mut steps),
+        .StartLoop(node) => start_loop(mut ev, e, scope, node, mut steps),
+        .NextElement(node) => next_element(mut ev, mut scope, e, node, mut steps),
+    }
+}
+
+/// Starts an empty text at the end of the buffer.
+priv fn push_text_from_here(mut ev: Evaluator, known: bool, move marks: cty.Marks, problems: u64) { ev.writer.texts.push(Text { from: ev.writer.buffer.len(), known, marks: move marks, problems }) }
+
+priv fn pop_text(mut ev: Evaluator) -> Text from {} { ev.writer.texts.pop() ?? Text { from: 0, known: false, marks: cty.Marks.new(), problems: 0 } }
+
+priv fn add_marks(mut to: cty.Marks, move marks: cty.Marks) { if to.is_empty() { to = move marks } else { to.add(marks) } }
+
+/// Adds the steps that write a node with `is_text`.
+priv fn start_text(mut ev: Evaluator, e: Expression, move node: u64, mut steps: Vec<EvalStep>) {
+    while chain_source(e.nodes[node].kind) is .Some(inner) { node = inner }
+    match e.nodes[node].kind {
+        .Template { parts } => {
+            push_text_from_here(mut ev, true, cty.Marks.new(), 0)
+            for n in 0..parts.len() {
+                let part = parts[parts.len() - 1 - n]
+                if e.nodes[part].is_text {
+                    steps.push(EvalStep.Text(.Join))
+                    steps.push(EvalStep.Text(.Write(part)))
+                } else {
+                    steps.push(EvalStep.Text(.AddResult { template: node, part }))
+                    steps.push(EvalStep.Prepare(part))
+                }
+            }
+        },
+        .Conditional { condition, .. } => {
+            steps.push(EvalStep.Text(.Choose(node)))
+            steps.push(EvalStep.Prepare(condition))
+        },
+        .ForDirective { collection, .. } => {
+            steps.push(EvalStep.Text(.StartLoop(node)))
+            steps.push(EvalStep.Prepare(collection))
+        },
+        // No other node has `is_text`.
+        _ => push_text_from_here(mut ev, false, cty.Marks.new(), 0),
+    }
+}
+
+/// Adds the value of a part to the text of its template.
+priv fn add_result(mut ev: Evaluator, e: Expression, scope: Scope, template: u64, part: u64) {
+    let Found { value, problems } = pop_result(mut ev)
+    let top = ev.writer.texts.len() - 1
+    let before = ev.writer.texts[top].problems
+    ev.writer.texts[top].problems = join_problems(mut ev.problems, before, problems)
+    if value.is_null() {
+        reject_part(mut ev, e, scope, template, part, "The value of this expression is null. A template cannot contain a null value.")
+        return
+    }
+    let (bare, marks) = value.unmark()
+    add_marks(mut ev.writer.texts[top].marks, marks)
+    // After this, the evaluation goes on only to find the other errors.
+    if !bare.is_known() { ev.writer.texts[top].known = false; return }
+    let text = bare.convert(.String) catch { err => { reject_part(mut ev, e, scope, template, part, "A template cannot contain this value: $err."); return } }
+    if !ev.writer.texts[top].known || ev.writer.texts[top].problems != 0 { return }
+    if (try text.as_str()) is .Ok(s) { ev.writer.buffer.push_str(s) }
+}
+
+priv fn reject_part(mut ev: Evaluator, e: Expression, scope: Scope, template: u64, part: u64, detail: str) {
+    let top = ev.writer.texts.len() - 1
+    let found = problem_about(mut ev, e, scope, part, Problem { summary: "Invalid template interpolation value", detail: detail.clone() }, e.nodes[part].span, .Some(template))
+    let before = ev.writer.texts[top].problems
+    ev.writer.texts[top].problems = join_problems(mut ev.problems, before, found)
+}
+
+/// Joins the last text to the one below it, which it comes after in the buffer.
+priv fn join_text(mut ev: Evaluator) {
+    let Text { from, known, marks, problems } = pop_text(mut ev)
+    let top = ev.writer.texts.len() - 1
+    let all = join_problems(mut ev.problems, ev.writer.texts[top].problems, problems)
+    ev.writer.texts[top].problems = all
+    add_marks(mut ev.writer.texts[top].marks, marks)
+    if !known { ev.writer.texts[top].known = false }
+    if !ev.writer.texts[top].known || all != 0 { ev.writer.buffer.truncate(from) }
+}
+
+/// Starts the text of a conditional. The text that is not chosen goes first, so
+/// that the other one is at the right place in the buffer. It must run because
+/// its marks count.
+priv fn choose_text(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, mut steps: Vec<EvalStep>) {
+    let .Conditional { condition, yes, no } = e.nodes[node].kind else { return }
+    let Found { value, problems } = pop_result(mut ev)
+    let Decision { chosen, marks, problems: all } = decide(mut ev, e, scope, node, condition, move value, problems)
+    let .Some(answer) = chosen else { push_text_from_here(mut ev, false, cty.Marks.new(), all); return }
+    push_text_from_here(mut ev, answer != .Unknown, move marks, all)
+    match answer {
+        .Unknown => { push_dropped(yes, mut steps); push_dropped(no, mut steps) },
+        .Yes => { push_joined(yes, mut steps); push_dropped(no, mut steps) },
+        .No => { push_joined(no, mut steps); push_dropped(yes, mut steps) },
+    }
+}
+
+priv fn push_dropped(node: u64, mut steps: Vec<EvalStep>) {
+    steps.push(EvalStep.Text(.Drop))
+    steps.push(EvalStep.Text(.Write(node)))
+}
+
+priv fn push_joined(node: u64, mut steps: Vec<EvalStep>) {
+    steps.push(EvalStep.Text(.Join))
+    steps.push(EvalStep.Text(.Write(node)))
+}
+
+/// Starts the text of a `for` directive.
+priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, mut steps: Vec<EvalStep>) {
+    let .ForDirective { collection, .. } = e.nodes[node].kind else { return }
+    let Found { value, problems } = pop_result(mut ev)
+    let Elements { elements, marks, problems: all } = elements_of(mut ev, e, scope, node, collection, move value, problems)
+    // As in Go, an unknown result does not have the marks of the collection.
+    let .Some(known) = move elements else { push_text_from_here(mut ev, false, cty.Marks.new(), all); return }
+    let count = known.as_view().count() ?? 0
+    let hidden = !marks.is_empty() || is_hidden_source(e, scope, collection)
+    push_text_from_here(mut ev, true, move marks, all)
+    ev.writer.loops.push(OpenLoop { collection: move known, count, next: 0, marks: cty.Marks.new(), hidden })
+    steps.push(EvalStep.Text(.NextElement(node)))
+}
+
+priv fn next_element(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+    let .ForDirective { names, body, .. } = e.nodes[node].kind else { return }
+    let top = ev.writer.loops.len() - 1
+    let i = ev.writer.loops[top].next
+    if i > 0 {
+        leave_element(mut scope, names)
+        // The marks of the elements count only if all of them are known.
+        let text = ev.writer.texts.len() - 1
+        let marks = std.mem.replace(mut ev.writer.texts[text].marks, cty.Marks.new())
+        add_marks(mut ev.writer.loops[top].marks, marks)
+        join_text(mut ev)
+    }
+    if i < ev.writer.loops[top].count {
+        ev.writer.loops[top].next = i + 1
+        enter_element(mut scope, names, ev.writer.loops[top].collection.as_view(), i, ev.writer.loops[top].hidden)
+        steps.push(EvalStep.Text(.NextElement(node)))
+        steps.push(EvalStep.Text(.Write(body)))
+        return
+    }
+    let OpenLoop { marks, .. } = ev.writer.loops.pop() ?? { return }
+    let text = ev.writer.texts.len() - 1
+    if ev.writer.texts[text].known { add_marks(mut ev.writer.texts[text].marks, marks) }
+}
+
+/// Go keeps at most this many bytes of the known start of an unknown text.
+priv fn MOST_PREFIX() -> u64 { 128 }
+
+/// Takes the last text out of the buffer, as a value.
+priv fn take_text(mut ev: Evaluator) -> Found from {} {
+    let Text { from, known, marks, problems } = pop_text(mut ev)
+    let value = if known {
+        cty.Value.string_from_bytes(ev.writer.buffer[from..])
+    } else if problems != 0 {
+        unknown_result(.String)
+    } else {
+        unknown_with_prefix(ev.writer.buffer[from..])
+    }
+    ev.writer.buffer.truncate(from)
+    Found { value: value.with_marks(marks), problems }
+}
+
+priv fn unknown_with_prefix(text: [u8]) -> cty.Value from {} {
+    let end = std.num.min(text.len(), MOST_PREFIX())
+    // The end must not be in a character.
+    while end > 0 && end < text.len() && text[end] & 0xC0 == 0x80 { end = end - 1 }
+    let plain = unknown_result(.String)
+    if end == 0 { return plain }
+    let prefix = std.text.from_utf8_lossy(text[..end])
+    if (try plain.clone().refine().prefix(prefix)) is .Ok(refined) { refined.finish() } else { plain }
+}

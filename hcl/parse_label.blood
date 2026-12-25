@@ -35,6 +35,22 @@ priv fn parse_quoted_label(mut p: Parser) -> Label from {} {
     Label { text: std.text.from_utf8_lossy(text), span: open.to(end) }
 }
 
+/// The text that a token in a string or in a template stands for, or none if the
+/// token is not a `QuotedLit` or a `StringLit`. If there is an error, the text
+/// can be wrong.
+///
+/// `src` is all the bytes that the scanner read.
+pub fn Token.decoded(t: Token, src: [u8], filename: str) -> Option<Outcome<str>> from {} {
+    let text: Vec<u8> = []
+    let p = parser_of(src, filename, Outcome { value: [], diagnostics: .new() })
+    match t.kind {
+        .QuotedLit => unescape(mut p, t, mut text),
+        .StringLit => unescape_bare(t.bytes(src), mut text),
+        _ => return .None,
+    }
+    .Some(Outcome { value: std.text.from_utf8_lossy(text), diagnostics: std.mem.replace(mut p.diagnostics, .new()) })
+}
+
 /// Adds the text that a literal in quotes stands for. An escape sequence with
 /// an error stays in the text, without the backslash if its selector is not
 /// known.

@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions and capsules of `cty` exist. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions and capsules of `cty` exist. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, templates and heredocs. It cannot read lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -124,6 +124,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
 - An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
+
+### Templates
+
+- A diagnostic does not show the elements of a marked collection in a `for` directive. In Go, the elements of such a collection have no marks, so a message can show them. This is a fix of `swift-hcl`.
+- A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
+- `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
 
 ## License
 

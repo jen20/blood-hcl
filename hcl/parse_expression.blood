@@ -25,6 +25,9 @@ priv enum Pending {
     Parentheses { open: Token, before: u64 },
     /// A value and an opening bracket, which wait for the key.
     Key { of: StepsOf, open: Span, before: u64 },
+    /// The start of a sequence in the current template, which waits for the
+    /// expression in it.
+    Sequence { open: Span, kind: SequenceKind },
 }
 
 /// What the parser does next.
@@ -38,12 +41,17 @@ priv enum ParseState {
     Operand { node: u64 },
     /// Gives a whole expression to the construct that waits for it.
     Whole { node: u64 },
+    /// Reads more of the current template.
+    Template,
 }
 
 /// Parses an expression, and takes its nodes from the parser.
-priv fn read_expression(mut p: Parser) -> Expression from {} {
+priv fn read_expression(mut p: Parser) -> Expression from {} { read_whole(mut p, .Start) }
+
+/// Does the same from a state, which is `Start` for an expression.
+priv fn read_whole(mut p: Parser, first: ParseState) -> Expression from {} {
     p.expression_from = p.diagnostics.items.len()
-    let root = parse_nodes(mut p)
+    let root = parse_nodes(mut p, first)
     let errors: Vec<Diagnostic> = []
     if std.mem.replace(mut p.syntax_errors, false) { for i in p.expression_from..p.diagnostics.items.len() { errors.push(p.diagnostics.items[i].clone()) } }
     Expression { filename: p.filename.clone(), nodes: take_nodes(mut p), root, errors }
@@ -60,14 +68,15 @@ priv fn take_nodes(mut p: Parser) -> Vec<Node> from {} {
 }
 
 /// Parses an expression, and gives the index of its node.
-priv fn parse_nodes(mut p: Parser) -> u64 {
+priv fn parse_nodes(mut p: Parser, first: ParseState) -> u64 {
     let waiting: Vec<Pending> = []
-    let state = start_expression(p, mut waiting)
+    let state = if first is .Start { start_expression(p, mut waiting) } else { first }
     while true {
         state = match state {
             .Start => parse_term(mut p, mut waiting),
             .Term { node } => parse_steps(mut p, mut waiting, new_steps(p, node)),
             .Operand { node } => finish_operand(mut p, mut waiting, node),
+            .Template => read_template(mut p, mut waiting),
             .Whole { node } => {
                 let .Some(pending) = waiting.try_pop() else { return node }
                 finish(mut p, mut waiting, pending, node)
@@ -89,7 +98,8 @@ priv fn is_lost(p: Parser, before: u64) -> bool { p.recovery && p.diagnostics.it
 
 /// Adds a node, and gives its index.
 priv fn add_node(mut p: Parser, span: Span, move kind: NodeKind) -> u64 {
-    p.nodes.push(Node { span, kind: move kind })
+    let is_text = gives_text(p.nodes, kind)
+    p.nodes.push(Node { span, kind: move kind, is_text })
     p.nodes.len() - 1
 }
 
@@ -120,7 +130,7 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
             if !(peek(p).kind is .OParen | .DoubleColon) { return name_term(mut p, start) }
             unsupported(mut p, start.span)
         },
-        .OQuote | .OHeredoc => unsupported(mut p, start.span),
+        .OQuote | .OHeredoc => return open_template(mut p, mut waiting),
         .OBrack | .OBrace => unsupported(mut p, start.span),
         .EOF => if !p.recovery { report(mut p, "Missing expression", "The source ends where an expression must start.", start.span) },
         _ => if !p.recovery { report(mut p, "Invalid expression", "An expression cannot start with this.", start.span) },
@@ -131,7 +141,7 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
 }
 
 priv fn unsupported(mut p: Parser, span: Span) {
-    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read strings, collections and function calls.", span) }
+    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read collections and function calls.", span) }
 }
 
 /// The node for a name: a keyword or a variable.
@@ -153,6 +163,7 @@ priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner
             let span = start.to(p.nodes[inner].span)
             .Whole { node: add_node(mut p, span, .Conditional { condition, yes, no: inner }) }
         },
+        .Sequence { open, kind } => finish_sequence(mut p, mut waiting, open, kind, inner),
         // These wait for an operand, so finish_operand ends them.
         .Expression { .. } | .Unary { .. } | .Binary { .. } => .Whole { node: inner },
     }

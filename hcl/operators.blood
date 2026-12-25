@@ -52,8 +52,18 @@ priv fn unknown_result(move ty: cty.Type) -> cty.Value from {} {
 /// The result for two values without own marks, which have the type that
 /// [[operand_type]] gives.
 priv fn apply_binary(op: BinaryOperator, a: cty.Value, b: cty.Value) -> cty.Value from {} fails { cty.Error } {
-    if op is .Equal { return a.equals(b) }
-    if op is .NotEqual { return a.not_equal(b) }
+    if op is .Equal | .NotEqual {
+        let result = if op is .Equal { a.equals(b) } else { a.not_equal(b) }
+        // For an operator, the marks in a value also count if the other one is null.
+        if a.is_null() != b.is_null() {
+            let other = if a.is_null() { b.as_view() } else { a.as_view() }
+            if other.contains_marks() {
+                let (_, marks) = other.to_value().unmark_deep()
+                return result.with_marks(marks)
+            }
+        }
+        return result
+    }
     // cty accepts a null operand if the other one is unknown, but HCL does not.
     if a.is_null() || b.is_null() { fail cty.Error.Null }
     let known = a.is_known() && b.is_known()

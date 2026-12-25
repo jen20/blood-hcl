@@ -137,10 +137,10 @@ pub trait Function {
 /// not run, and the result is unknown.
 pub fn call<F: Function>(f: F, move args: Vec<Value>) -> Value from {} fails { CallError } {
     let signature = F.signature(f)
-    let marks = take_call_marks(signature, mut args)?
-    if !check_arguments(signature, args)? { return Value.unknown(.Dynamic).with_marks(move marks) }
+    let Prepared { marks, readiness } = prepare_arguments(signature, mut args)?
+    if readiness == .Dynamic { return Value.unknown(.Dynamic).with_marks(move marks) }
     let ty = type_for<F>(f, args)?
-    let result = if has_all_known(signature, args) { run_for<F>(f, move args, ty)? } else { Value.unknown(ty.clone()) }
+    let result = if readiness == .Known { run_for<F>(f, move args, ty)? } else { Value.unknown(ty.clone()) }
     if !conforms(result.ty, ty) { fail CallError.WrongResult { given: result.ty.clone(), want: move ty } }
     let refined = F.refine(f, result.with_marks(move marks).refine()) catch { e => fail CallError.WrongRefinement(e) }
     refined.finish()
@@ -242,6 +242,33 @@ priv fn check_arguments(s: Signature, args: [Value]) -> bool fails { CallError }
         }
     }
     true
+}
+
+/// What a call can do with its arguments.
+@derive(Copy, Eq)
+pub enum Readiness {
+    /// The type of an argument is not known, so nothing is known about the
+    /// result.
+    Dynamic,
+    /// An argument is unknown. Only the type of the result can be known.
+    Unknown,
+    /// The function can run.
+    Known,
+}
+
+/// What [[prepare_arguments]] finds.
+pub struct Prepared {
+    /// The marks that it took away. They must go on the result.
+    pub marks: Marks,
+    pub readiness: Readiness,
+}
+
+/// Checks and changes the arguments by the rules of the parameters, as [[call]]
+/// does. It is for a caller that then runs something else than a [[Function]].
+pub fn prepare_arguments(s: Signature, mut args: Vec<Value>) -> Prepared from {} fails { CallError } {
+    let marks = take_call_marks(s, mut args)?
+    let readiness: Readiness = if !check_arguments(s, args)? { .Dynamic } else if has_all_known(s, args) { .Known } else { .Unknown }
+    Prepared { marks, readiness }
 }
 
 /// Whether no argument is unknown whose parameter does not allow that.

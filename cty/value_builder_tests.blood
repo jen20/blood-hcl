@@ -1,0 +1,119 @@
+/// Tests of the builder that decoders use.
+namespace cty
+
+priv fn number(n: i64) -> Value { Value.number(Number.from_i64(n)) }
+
+test "a builder makes the value that its parts describe" {
+    let ty = Type.object([("list", .List(.String)), ("map", .Map(.Number)), ("set", .Set(.Bool)), ("tuple", .Tuple([.Bool, .Dynamic]))])
+    let b = ValueBuilder.new(ty)
+    assert b.wanted() == Option.Some(Wanted.Object(4))
+    b.open()?
+    // The attributes can come in any order.
+    b.key("tuple")?
+    assert b.wanted() == Option.Some(Wanted.Tuple(2))
+    b.open()?
+    b.put(Value.bool(true))?
+    b.set_type(.Number)?
+    b.put(number(7))?
+    assert b.wanted().is_none()
+    b.close()?
+    b.key("list")?
+    b.open()?
+    b.put(Value.string("a"))?
+    b.put_null()?
+    b.put_unknown()?
+    b.close()?
+    b.key("map")?
+    b.open()?
+    // The last value of a key counts.
+    b.key("b")?
+    b.put(number(1))?
+    b.key("a")?
+    b.put(number(2))?
+    b.key("b")?
+    b.put(number(3))?
+    b.close()?
+    b.key("set")?
+    b.open()?
+    for v in [true, false, true] { b.put(Value.bool(v))? }
+    b.close()?
+    b.close()?
+    assert b.finish()? == Value.object([
+        ("list", Value.list([Value.string("a"), Value.null(.String), Value.unknown(.String)])?),
+        ("map", Value.map([("a", number(2)), ("b", number(3))])?),
+        ("set", Value.set([Value.bool(false), Value.bool(true)])?),
+        ("tuple", Value.tuple([Value.bool(true), number(7)])),
+    ])
+}
+
+test "a builder takes only what the type allows" {
+    let b = ValueBuilder.new(.Tuple([.String, .Bool]))
+    assert (try b.put(Value.string("a"))) is .Err(.WrongType)
+    assert (try b.close()) is .Err(.WrongType)
+    assert (try b.key("a")) is .Err(.WrongType)
+    assert (try b.set_type(.Bool)) is .Err(.WrongType)
+    b.open()?
+    assert (try b.open()) is .Err(.WrongType)
+    assert (try b.put(Value.bool(true))) is .Err(.WrongType)
+    assert (try b.put(Value.null(.String))) is .Err(.WrongType)
+    assert (try b.put(Value.string("a").with_mark("m"))) is .Err(.Marked)
+    b.put(Value.string("a"))?
+    assert (try b.close()) is .Err(.Incomplete)
+    // An error changes nothing, so the builder can go on.
+    b.put(Value.bool(true))?
+    assert (try b.put(Value.bool(true))) is .Err(.WrongType)
+    b.close()?
+    assert b.finish()? == Value.tuple([Value.string("a"), Value.bool(true)])
+}
+
+test "a builder needs each attribute of an object once" {
+    let b = ValueBuilder.new(Type.object_with_optional([("a", .String), ("b", .String)], ["b"])?)
+    b.open()?
+    assert (try b.key("c")) is .Err(.NoSuchAttribute)
+    b.key("a")?
+    b.put_null()?
+    assert (try b.key("a")) is .Err(.DuplicateAttribute)
+    assert (try b.close()) is .Err(.Incomplete)
+    assert (try b.finish()) is .Err(.Incomplete)
+}
+
+test "elements of a dynamic type must agree, but null and unknown ones fit all" {
+    let b = ValueBuilder.new(.List(.Dynamic))
+    b.open()?
+    b.put_null()?
+    b.set_type(.String)?
+    b.put(Value.string("a"))?
+    b.put_unknown()?
+    let same = b.clone()
+    same.close()?
+    assert same.finish()? == Value.list([Value.null(.String), Value.string("a"), Value.unknown(.String)])?
+    b.set_type(.Bool)?
+    b.put_null()?
+    let .Err(e) = try b.close() else { assert false; return }
+    assert e == BuildError.Mixed { first: .String, second: .Bool }
+}
+
+test "a builder takes refinements that come from it" {
+    let b = ValueBuilder.new(.List(.List(.String)))
+    b.open()?
+    b.put_refined(b.refine()?.not_null()?.length_range(2, .Some(2))?)?
+    b.put_refined(b.refine()?.not_null()?.length_range(1023, .Some(1023))?)?
+    assert (try b.put_refined(Value.unknown(.String).refine())) is .Err(.WrongType)
+    b.close()?
+    let v = b.finish()?
+    assert v.value_at(0)?.to_value() == Value.list([Value.unknown(.String), Value.unknown(.String)])?
+    // Only 1022 elements are left for the second one, so it stays unknown.
+    assert !v.value_at(1)?.is_known()
+    assert v.value_at(1)?.length()? == number(1023)
+}
+
+test "a builder takes a capsule of the right type" {
+    let b = ValueBuilder.new(.List(.Capsule("a")))
+    b.open()?
+    assert b.wanted() == Option.Some(Wanted.Capsule)
+    assert (try b.put(Value.capsule("b", 1))) is .Err(.WrongType)
+    b.put(Value.capsule("a", 1))?
+    b.put_refined(b.refine()?.not_null()?)?
+    b.close()?
+    assert b.finish()? == Value.list([Value.capsule("a", 1), Value.unknown(.Capsule("a")).refine_not_null()?])?
+}

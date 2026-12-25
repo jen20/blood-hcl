@@ -148,66 +148,6 @@ priv fn dynamic_cells<B: hcl.AnyBody + std.Clone, M: hcl.AnyBody + std.Clone>(mo
     cells
 }
 
-/// A body of either syntax, so that a merged body can have both.
-priv enum MixedBody { Native(hcl.Body), Json(hcl.JsonBody) }
-
-priv fn mixed_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<MixedBody> from {} {
-    let hcl.Content { attributes, blocks } = move c
-    let out: Vec<hcl.Block<MixedBody>> = []
-    for b in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
-        out.push(hcl.Block { type_name, labels, body: MixedBody.Native(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
-    }
-    hcl.Content { attributes, blocks: out }
-}
-
-priv fn mixed_json_content(move c: hcl.Content<hcl.JsonBody>) -> hcl.Content<MixedBody> from {} {
-    let hcl.Content { attributes, blocks } = move c
-    let out: Vec<hcl.Block<MixedBody>> = []
-    for b in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
-        out.push(hcl.Block { type_name, labels, body: MixedBody.Json(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
-    }
-    hcl.Content { attributes, blocks: out }
-}
-
-impl hcl.AnyBody for MixedBody {
-    fn content(move b: MixedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<MixedBody>> {
-        match move b {
-            .Native(x) => {
-                let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.Body>(move x, schema)
-                hcl.Outcome { value: mixed_content(move value), diagnostics }
-            },
-            .Json(x) => {
-                let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.JsonBody>(move x, schema)
-                hcl.Outcome { value: mixed_json_content(move value), diagnostics }
-            },
-        }
-    }
-
-    fn partial_content(move b: MixedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<MixedBody>> {
-        match move b {
-            .Native(x) => {
-                let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.Body>(move x, schema)
-                hcl.Outcome { value: hcl.Partial { content: mixed_content(move content), rest: MixedBody.Native(move rest) }, diagnostics }
-            },
-            .Json(x) => {
-                let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.JsonBody>(move x, schema)
-                hcl.Outcome { value: hcl.Partial { content: mixed_json_content(move content), rest: MixedBody.Json(move rest) }, diagnostics }
-            },
-        }
-    }
-
-    fn just_attributes(move b: MixedBody) -> hcl.Outcome<Vec<hcl.Attribute>> {
-        match move b {
-            .Native(x) => hcl.AnyBody.just_attributes<hcl.Body>(move x),
-            .Json(x) => hcl.AnyBody.just_attributes<hcl.JsonBody>(move x),
-        }
-    }
-
-    fn missing_item_range(b: MixedBody) -> Option<hcl.Range> { match b { .Native(x) => x.missing_item_range(), .Json(x) => x.missing_item_range() } }
-}
-
 /// Leaves out the long types at the start of a value.
 priv fn after_type(text: str) -> str { if text.len() < 700 { text.clone() } else { "..${std.text.from_utf8_lossy(std.bytes.of_str(text)[600..])}" } }
 
@@ -226,7 +166,7 @@ test "dynamic blocks, their variables and transforms agree with Go" {
         for line in text.lines() {
             let f = line.split("\t")
             if f[0] != "body" { continue }
-            let files: Vec<MixedBody> = []
+            let files: Vec<hcl.file.FileBody> = []
             for source in f[1].split("||") {
                 if source.starts_with("{") { files.push(.Json(hcl.parse_json(std.bytes.of_str(source), "f").get()?)) } else { files.push(.Native(parsed("${source.replace("|", "\n")}\n")?)) }
             }

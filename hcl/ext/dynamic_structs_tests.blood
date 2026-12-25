@@ -21,8 +21,8 @@ test "a struct decodes nested dynamic blocks of both syntaxes" {
     let ctx = context_with([("ports", "n:80 n:443 [2]")])?
     let native = rule_of("ports", "  port = rule.value\n${rule_of("[rule.value + 1]", "  port = rule.value")}")
     let json = "{\"dynamic\": {\"rule\": {\"for_each\": \"$${ports}\", \"labels\": [\"r-$${rule.key}\"], \"content\": {\"port\": \"$${rule.value}\", \"dynamic\": {\"rule\": {\"for_each\": [\"$${rule.value + 1}\"], \"labels\": [\"r-$${rule.key}\"], \"content\": {\"port\": \"$${rule.value}\"}}}}}}}"
-    let bodies: Vec<MixedBody> = [.Native(parsed(native)?), .Json(hcl.parse_json(std.bytes.of_str(json), "f").get()?)]
-    let made: Rules = hcl.decode<Rules, Expanded<hcl.Merged<MixedBody>, AnyCollection>>(expand(hcl.Merged.new(move bodies)), ctx).get()?
+    let bodies: Vec<hcl.file.FileBody> = [.Native(parsed(native)?), .Json(hcl.parse_json(std.bytes.of_str(json), "f").get()?)]
+    let made: Rules = hcl.decode<Rules, Expanded<hcl.Merged<hcl.file.FileBody>, AnyCollection>>(expand(hcl.Merged.new(move bodies)), ctx).get()?
     assert ["${r.name} ${r.port} ${r.rules[0].name} ${r.rules[0].port}" for r in made.all] == ["r-0 80 r-0 81", "r-1 443 r-0 444", "r-0 80 r-0 81", "r-1 443 r-0 444"]
 }
 

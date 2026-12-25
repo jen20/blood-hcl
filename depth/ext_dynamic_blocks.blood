@@ -8,8 +8,8 @@ priv const KINDS: [str; 9] = ["same", "names", "chain", "unknown", "marked", "st
 /// The kinds that a struct decodes, and those that it refuses.
 priv const STRUCT_KINDS: [str; 8] = ["same", "names", "chain", "static", "mixed", "errors", "unknown", "marked"]
 
-priv const OTHERS: [str; 17] = [
-    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone", "kept_bodies", "partial",
+priv const OTHERS: [str; 18] = [
+    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone", "kept_bodies", "partial", "files",
 ]
 
 priv fn all_checks() -> Vec<str> {
@@ -298,6 +298,7 @@ priv fn check(name: str, n: u64) -> bool {
     if parts.len() == 2 && parts[1] == "struct" { return check_struct<hcl.Body>(parts[0], body_of(source_of(parts[0], n)), n) }
     if parts.len() == 2 && parts[1].starts_with("json") { return check_json(parts[0], parts[1], n) }
     if name == "kept_bodies" { return check_kept(n) }
+    if name == "files" { return check_struct<hcl.file.FileBody>("chain", .Native(body_of(source_of("chain", n))), n) && check_struct<hcl.file.FileBody>("mixed", .Json(json_of("mixed", n)), n) }
     if name == "partial" { return check_partial(n) }
     for kind in KINDS { if parts.len() == 2 && parts[0] == kind { return check_nested(kind, parts[1], n) } }
     if name.starts_with("wide") { return check_wide(name, n) }

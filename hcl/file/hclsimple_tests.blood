@@ -1,0 +1,24 @@
+/// The examples and tests of the Go package `hclsimple`.
+namespace hcl.file
+
+@derive(hcl.Decode)
+priv struct GoConfig { foo: str, baz: str }
+
+test "the native example of hclsimple" {
+    let src = "\n\tfoo = \"bar\"\n\tbaz = \"boop\"\n\t"
+    let config = decode<GoConfig>(src, "example.hcl", hcl.EvalContext.new()).get()?
+    assert config.foo == "bar" && config.baz == "boop"
+}
+
+test "the JSON example of hclsimple" {
+    let src = "\n\t{\n\t\t\"foo\": \"bar\",\n\t\t\"baz\": \"boop\"\n\t}\n\t"
+    let config = decode<GoConfig>(src, "example.json", hcl.EvalContext.new()).get()?
+    assert config.foo == "bar" && config.baz == "boop"
+}
+
+test "the example file of hclsimple" {
+    provide { std.sys.Host } {
+        let config = decode_file<GoConfig>("hcl/file/testdata/test.hcl", hcl.EvalContext.new()).get()?
+        assert config.foo == "bar" && config.baz == "boop"
+    }
+}

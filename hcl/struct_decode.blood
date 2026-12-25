@@ -50,6 +50,9 @@ pub struct KeptBody { priv id: u64 }
 /// The bodies that structs of one decode keep. See also [[decode_in]].
 pub struct KeptBodies<B> { priv bodies: Vec<Option<B>> }
 
+/// No bodies, for a caller that makes a result without a decode.
+pub fn KeptBodies.new<B>() -> KeptBodies<B> { KeptBodies { bodies: [] } }
+
 /// Takes a body out. It is none if it was taken before.
 ///
 /// The body must be from the same decode, because this cannot see the difference.

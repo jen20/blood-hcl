@@ -18,8 +18,9 @@ import (
 )
 
 // hclFixtures writes the character tables next to the code that uses them,
-// and the results of HCL that its tests compare with.
-func hclFixtures(dir string) error {
+// and the results of HCL that its tests compare with. If only is not empty, it
+// writes only the file with that name.
+func hclFixtures(dir, only string) error {
 	ucd, err := textsegData()
 	if err != nil {
 		return err
@@ -44,18 +45,22 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                      hclDiagnostics,
 		"tree.tsv":                             hclTree,
 		"specs.tsv":                            hclSpecs,
+		"decode.tsv":                           hclDecode,
 		"json.tsv":                             hclJSON,
 		"json_bodies.tsv":                      hclJSONBodies,
 		"json_specs.tsv":                       hclJSONSpecs,
 		"json_texts.tsv":                       hclJSONTexts,
-		"decode.tsv":                           hclDecode,
 		"../ext/testdata/user_functions.tsv":   hclUserFunctions,
 		"../ext/testdata/dynamic_blocks.tsv":   hclDynamicBlocks,
-		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
+		"../file/testdata/files.tsv":           hclFiles,
+		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
 	} {
+		if only != "" && only != filepath.Base(path) {
+			continue
+		}
 		if err := writeFile(filepath.Join(dir, path), write); err != nil {
 			return err
 		}

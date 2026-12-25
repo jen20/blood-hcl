@@ -1,0 +1,136 @@
+/// The differences between [[Parser]] and the parser of `hclparse` in Go. These are
+/// the same as in `swift-hcl`.
+namespace hcl.file
+
+/// The names of the attributes in the last file with this name.
+priv fn names_in(p: Parser, filename: str) -> str from {} {
+    let .Some(file) = p.file(filename) else { return "no file" }
+    std.text.join([a.name().to_owned() for a in FileBody.just_attributes(file.body.clone()).value], " ")
+}
+
+priv fn summaries(d: hcl.Diagnostics) -> str from {} { std.text.join([x.summary.clone() for x in d.items], ", ") }
+
+test "a parser parses each source, also for the same name" {
+    let parser = Parser.new()
+    assert summaries(parser.parse("a = 1\nb = ", "a.hcl")) == "Missing expression"
+    assert summaries(parser.parse("a = 1\nb = ", "a.hcl")) == "Missing expression"
+    assert names_in(parser, "a.hcl") == "a b"
+    assert summaries(parser.parse("c = 3", "a.hcl")) == ""
+    assert names_in(parser, "a.hcl") == "c"
+    // The syntax of the call counts, and not that of the earlier file.
+    assert summaries(parser.parse_as("{\"d\": 1}", "a.hcl", .Json)) == ""
+    assert names_in(parser, "a.hcl") == "d"
+    assert parser.names().len() == 1
+}
+
+test "a parser keeps the last file if there is nothing to parse" {
+    provide { std.sys.Host } {
+        let parser = Parser.new()
+        let dir = std.r#test.TempDir.with_prefix("hclparser")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("a.json")?
+        assert summaries(parser.read_file(path)) == "Configuration file not found"
+        assert parser.file(path).is_none() && parser.names().len() == 0
+        std.sys.write_text(path, "{\"a\": 1}")?
+        assert summaries(parser.read_file(path)) == "" && names_in(parser, path) == "a"
+        // The parser reads a changed file again.
+        std.sys.write_text(path, "{\"b\": 1}")?
+        assert summaries(parser.read_file(path)) == "" && names_in(parser, path) == "b"
+        std.sys.Fs.remove(path)?
+        assert summaries(parser.read_file(path)) == "Configuration file not found" && names_in(parser, path) == "b"
+        assert summaries(parser.read_file_as(path, .Native)) == "Configuration file not found" && names_in(parser, path) == "b"
+
+        let other = dir.join("a.yaml")?
+        std.sys.write_text(other, "a = 1")?
+        assert summaries(parser.read_file_as(other, .Native)) == "" && names_in(parser, other) == "a"
+        assert summaries(parser.parse("b = 2", other)) == "Unsupported file format" && names_in(parser, other) == "a"
+    }
+}
+
+test "a parser gives the sources to a writer" {
+    let parser = Parser.new()
+    let problems = parser.parse("server {\n  a = [\n}\n", "a.hcl")
+    assert summaries(parser.parse("{\"part\": {\"q\": 5}}", "b.json")) == ""
+    let .Some(second) = parser.file("b.json") else { assert false; return }
+    problems.items.append_move(move hcl.decode<Module, FileBody>(second.body.clone(), hcl.EvalContext.new()).diagnostics.items)
+    parser.add("c.hcl", File { source: b"x = 1".to_vec(), body: parse("x = 1", "c.hcl", .Native).value })
+    assert std.text.join([n.clone() for n in parser.names()], " ") == "a.hcl b.json c.hcl"
+    let text = parser.writer(.None, false).text(problems)
+    assert text.contains("on a.hcl line 3, in server:\n   3: }")
+    assert text.contains("on b.json line 1, in part:")
+}
+
+test "the result of a decode can show the source" {
+    let ctx = hcl.EvalContext.new()
+    for (name, src, line) in [("a.hcl", "foo = [", "1: foo = ["), ("a.hcl", "bar = 1\n", "1: bar = 1"), ("a.json", "{\"bar\": 1}", "1: {\"bar\": 1}")] {
+        let d = decode<GoConfig>(src, name, ctx)
+        assert d.value.is_none()
+        let .Some(source) = d.source else { assert false; return }
+        let writer = hcl.DiagnosticWriter.new(.None, false)
+        writer.add(name, move source)
+        assert writer.text(d.diagnostics).contains(line)
+    }
+}
+
+
+@derive(hcl.Decode)
+priv struct Kept { @hcl.Decode(label) name: str, @hcl.Decode(remain) rest: hcl.KeptBody }
+
+@derive(hcl.Decode)
+priv struct Module { @hcl.Decode(block, name: "part") parts: Vec<Kept> }
+
+test "a struct can keep the bodies of both syntaxes" {
+    let ctx = hcl.EvalContext.new()
+    for (name, src) in [("a.hcl", "part \"p\" {\n  foo = \"x\"\n  item \"i\" {}\n}\n"), ("a.json", "{\"part\": {\"p\": {\"foo\": \"x\", \"item\": {\"i\": {}}}}}")] {
+        let DecodedFile { value, kept, .. } = decode<Module>(src, name, ctx)
+        let .Some(module) = value else { assert false; return }
+        assert module.parts.len() == 1 && module.parts[0].name == "p"
+        let .Some(rest) = kept.take(module.parts[0].rest) else { assert false; return }
+        let inner = hcl.decode<FileConfig, FileBody>(move rest, ctx).get()?
+        assert show_config(inner) == "\"x\" \"i\"=none"
+    }
+}
+
+@derive(Copy)
+priv struct Greetings { unused: u8 = 0 }
+
+@derive(Copy)
+priv struct Greeting { unused: u8 = 0 }
+
+impl cty.FunctionSet for Greetings { fn list(_s: Greetings, mut l: cty.Lookup) { l.add("greeting", Greeting {}) } }
+
+impl cty.Function for Greeting {
+    fn signature(_f: Greeting) -> cty.Signature { cty.Signature {} }
+
+    fn return_type(_f: Greeting, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+
+    fn run(_f: Greeting, move _args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { cty.Value.string("hello") }
+}
+
+test "the expressions of a file can call functions" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("hclfunctions")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("a.hcl")?
+        std.sys.write_text(path, "foo = greeting()\nbaz = v\n")?
+        let config = decode_file_with<FileConfig, hcl.OnValues<Greetings>>(path, file_context(), hcl.OnValues { set: Greetings {} }).get()?
+        assert show_config(config) == "\"hello\" baz=\"from context\""
+        assert summaries(decode_file<FileConfig>(path, file_context()).diagnostics) == "Function calls not allowed, Unsuitable value type"
+    }
+}
+
+test "a path that is not valid gives a diagnostic" {
+    provide { std.sys.Host } {
+        let d = decode_file<FileConfig>("a\0.hcl", file_context()).diagnostics
+        assert d.items.len() == 1 && d.items[0].detail == "Can't read a\0.hcl: open a\0.hcl: invalid argument."
+    }
+}
+
+test "no other library uses the file system" {
+    provide { std.sys.Host } {
+        for folder in ["cty", "cty/msgpack", "cty/stdlib", "hcl", "hcl/ext", "hcl/write"] {
+            let package = std.sys.Fs.read_text("$folder/package.blood")?
+            assert "$folder ${package.contains(" caps: [], ")} ${package.contains("hcl.file")}" == "$folder true false"
+        }
+    }
+}

@@ -1,0 +1,1512 @@
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.hcl	7b22666f6f223a2022626172227d	[x.hcl 1:1:0-1:2:1]	none
+source	x.HCL	666f6f203d2022626172220a	[]	"bar"
+source	x.HCL	7b22666f6f223a2022626172227d	[x.HCL 1:1:0-1:2:1]	none
+source	x.hCl	666f6f203d2022626172220a	[]	"bar"
+source	x.hCl	7b22666f6f223a2022626172227d	[x.hCl 1:1:0-1:2:1]	none
+source	x.json	666f6f203d2022626172220a	[x.json 1:1:0-1:4:3; x.json 1:1:0-1:4:3]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.JSON	666f6f203d2022626172220a	[x.JSON 1:1:0-1:4:3; x.JSON 1:1:0-1:4:3]	none
+source	x.JSON	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.Json	666f6f203d2022626172220a	[x.Json 1:1:0-1:4:3; x.Json 1:1:0-1:4:3]	none
+source	x.Json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.tf.json	666f6f203d2022626172220a	[x.tf.json 1:1:0-1:4:3; x.tf.json 1:1:0-1:4:3]	none
+source	x.tf.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl.json	666f6f203d2022626172220a	[x.hcl.json 1:1:0-1:4:3; x.hcl.json 1:1:0-1:4:3]	none
+source	x.hcl.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.json.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json.hcl	7b22666f6f223a2022626172227d	[x.json.hcl 1:1:0-1:2:1]	none
+source	.hcl	666f6f203d2022626172220a	[]	"bar"
+source	.hcl	7b22666f6f223a2022626172227d	[.hcl 1:1:0-1:2:1]	none
+source	.json	666f6f203d2022626172220a	[.json 1:1:0-1:4:3; .json 1:1:0-1:4:3]	none
+source	.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x: unrecognized file format suffix "".]	none
+source	x	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x: unrecognized file format suffix "".]	none
+source		666f6f203d2022626172220a	[Unsupported file format: Cannot read from : unrecognized file format suffix "".]	none
+source		7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from : unrecognized file format suffix "".]	none
+source	.	666f6f203d2022626172220a	[Unsupported file format: Cannot read from .: unrecognized file format suffix ".".]	none
+source	.	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from .: unrecognized file format suffix ".".]	none
+source	..	666f6f203d2022626172220a	[Unsupported file format: Cannot read from ..: unrecognized file format suffix ".".]	none
+source	..	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from ..: unrecognized file format suffix ".".]	none
+source	x.	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.: unrecognized file format suffix ".".]	none
+source	x.	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.: unrecognized file format suffix ".".]	none
+source	x..hcl	666f6f203d2022626172220a	[]	"bar"
+source	x..hcl	7b22666f6f223a2022626172227d	[x..hcl 1:1:0-1:2:1]	none
+source	x.hcl.	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.hcl.: unrecognized file format suffix ".".]	none
+source	x.hcl.	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.hcl.: unrecognized file format suffix ".".]	none
+source	a.hcl/x	666f6f203d2022626172220a	[Unsupported file format: Cannot read from a.hcl/x: unrecognized file format suffix "".]	none
+source	a.hcl/x	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from a.hcl/x: unrecognized file format suffix "".]	none
+source	a.b/x.json	666f6f203d2022626172220a	[a.b/x.json 1:1:0-1:4:3; a.b/x.json 1:1:0-1:4:3]	none
+source	a.b/x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl/	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.hcl/: unrecognized file format suffix "".]	none
+source	x.hcl/	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.hcl/: unrecognized file format suffix "".]	none
+source	/x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	/x.hcl	7b22666f6f223a2022626172227d	[/x.hcl 1:1:0-1:2:1]	none
+source	x.yaml	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.yaml: unrecognized file format suffix ".yaml".]	none
+source	x.yaml	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.yaml: unrecognized file format suffix ".yaml".]	none
+source	x.tf	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.tf: unrecognized file format suffix ".tf".]	none
+source	x.tf	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.tf: unrecognized file format suffix ".tf".]	none
+source	x.hcl2	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.hcl2: unrecognized file format suffix ".hcl2".]	none
+source	x.hcl2	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.hcl2: unrecognized file format suffix ".hcl2".]	none
+source	x.hcl 	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.hcl : unrecognized file format suffix ".hcl ".]	none
+source	x.hcl 	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.hcl : unrecognized file format suffix ".hcl ".]	none
+source	 .hcl	666f6f203d2022626172220a	[]	"bar"
+source	 .hcl	7b22666f6f223a2022626172227d	[ .hcl 1:1:0-1:2:1]	none
+source	x.Ä	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.Ä: unrecognized file format suffix ".ä".]	none
+source	x.Ä	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.Ä: unrecognized file format suffix ".ä".]	none
+source	x.İ	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.İ: unrecognized file format suffix ".i".]	none
+source	x.İ	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.İ: unrecognized file format suffix ".i".]	none
+source	x.ΑΣ	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.ΑΣ: unrecognized file format suffix ".ασ".]	none
+source	x.ΑΣ	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.ΑΣ: unrecognized file format suffix ".ασ".]	none
+source	x.ſ	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.ſ: unrecognized file format suffix ".ſ".]	none
+source	x.ſ	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.ſ: unrecognized file format suffix ".ſ".]	none
+source	x."q	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x."q: unrecognized file format suffix ".\"q".]	none
+source	x."q	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x."q: unrecognized file format suffix ".\"q".]	none
+source	x.a\b	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.a\b: unrecognized file format suffix ".a\\b".]	none
+source	x.a\b	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.a\b: unrecognized file format suffix ".a\\b".]	none
+source	x.​	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.​: unrecognized file format suffix ".\u200b".]	none
+source	x.​	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.​: unrecognized file format suffix ".\u200b".]	none
+source	x.é́	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.é́: unrecognized file format suffix ".é́".]	none
+source	x.é́	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.é́: unrecognized file format suffix ".é́".]	none
+source	a\b.hcl	666f6f203d2022626172220a	[]	"bar"
+source	a\b.hcl	7b22666f6f223a2022626172227d	[a\b.hcl 1:1:0-1:2:1]	none
+source	é.hcl	666f6f203d2022626172220a	[]	"bar"
+source	é.hcl	7b22666f6f223a2022626172227d	[é.hcl 1:1:0-1:2:1]	none
+source	x.jſon	666f6f203d2022626172220a	[Unsupported file format: Cannot read from x.jſon: unrecognized file format suffix ".jſon".]	none
+source	x.jſon	7b22666f6f223a2022626172227d	[Unsupported file format: Cannot read from x.jſon: unrecognized file format suffix ".jſon".]	none
+source	x.hcl		[x.hcl 1:1:0-1:1:0]	none
+source	x.json		[x.json 1:1:0-1:1:0; x.json 1:1:0-1:1:0]	none
+source	x.hcl	20	[x.hcl 1:2:1-1:2:1]	none
+source	x.json	20	[x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	0a	[x.json 2:1:1-2:1:1; x.json 2:1:1-2:1:1]	none
+source	x.hcl	efbbbf	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	efbbbf	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	efbbbf666f6f203d202261220a	[]	"a"
+source	x.json	efbbbf666f6f203d202261220a	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	efbbbf7b22666f6f223a202261227d	[x.hcl 1:1:3-1:2:4]	none
+source	x.json	efbbbf7b22666f6f223a202261227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	fffe66006f006f00	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1; x.hcl 1:4:3-1:5:4; x.hcl 1:6:5-1:7:6; x.hcl 1:8:7-1:9:8]	none
+source	x.json	fffe66006f006f00	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	ff	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	ff	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	5b5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	5b5d	[x.json 1:1:0-1:2:1]	none
+source	x.hcl	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[]	"a" baz="b"
+source	x.hcl	6e756c6c	[x.hcl 1:1:0-1:5:4]	none
+source	x.json	6e756c6c	[x.json 1:1:0-1:5:4]	none
+source	x.hcl	22666f6f22	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	22666f6f22	[x.json 1:1:0-1:6:5]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	7b7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b7d	[x.json 1:2:1-1:3:2]	none
+source	x.hcl	7b22666f6f223a202261227d2078	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a202261227d2078	[x.json 1:14:13-1:15:14]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022626f6f70220a	[]	"bar" baz="boop"
+source	x.json	666f6f203d2022626172220a62617a203d2022626f6f70220a	[x.json 1:1:0-1:4:3; x.json 1:1:0-1:4:3]	none
+source	x.hcl	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d	[]	"bar" baz="boop"
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	666f6f203d203c3c450aff0a450a	[x.json 1:1:0-1:4:3; x.json 1:1:0-1:4:3]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b226974656d223a20312c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c202262617a223a202262227d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:61:60-1:62:61]	none
+source	x.hcl	666f6f203d2022626172220a0a2f2f2063	[]	"bar"
+source	x.json	7b226f74686572223a20312c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:2:1-1:9:8; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a666f6f203d2022626172220a	[x.hcl 3:1:20-3:4:23]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	22666f6f22	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c2022666f6f223a2022247b6d697373696e677d222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:24:23-1:25:24; x.json 1:24:23-1:25:24; x.json 1:27:26-1:32:31]	none
+source	x.hcl	6974656d2062207b7d0a6f74686572203d20310a	[x.hcl 1:1:0-1:1:0; x.hcl 2:1:10-2:6:15]	none
+source	x.json	7b22666f6f223a205b7d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f223a202c2022666f6f223a2022626172227d	[x.json 1:10:9-1:11:10; x.json 1:49:48-1:50:49; x.json 1:58:57-1:59:58]	none
+source	x.hcl	666f6f203d2022626172220a2f2f20637d0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:36:35-1:37:36]	none
+source	x.hcl	7b7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a6974656d20226122207b0aefbbbf	[x.hcl 4:1:33-4:2:36; x.hcl 4:1:33-4:2:36]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	6e756c6c	[x.json 1:1:0-1:5:4]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a207d	[x.json 1:23:22-1:24:23]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a666f6f203d206d697373696e670a	[x.hcl 3:1:22-3:4:25]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20357d	[]	"bar" baz="5"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c20226974656d223a20312c202262617a223a2022ffc3227d	[x.json 1:35:34-1:36:35; x.json 1:35:34-1:36:35; x.json 1:49:48-1:50:49]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a6f74686572207b7d0a666f6f203d200a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20; x.hcl 4:1:32-4:4:35]	none
+source	x.json	efbbbf666f6f203d202261220a	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a2f2f2063	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b226f74686572223a20312c20222f2f223a2022ff222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:33:32-1:34:33; x.json 1:35:34-1:35:34]	none
+source	x.hcl	666f6f203d2022626172220a7d0a0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f223a205b7d2c202262617a223a202262227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:39:38-1:40:39; x.json 1:53:52-1:53:52]	none
+source	x.hcl	666f6f203d2022c3a9220a62617a203d2022ffc3220a	[x.hcl 2:8:18-2:9:19; x.hcl 2:8:18-2:9:19]	none
+source	x.json	7b22666f6f223a207d	[x.json 1:9:8-1:10:9]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	0a	[x.json 2:1:1-2:1:1; x.json 2:1:1-2:1:1]	none
+source	x.hcl	2f2f2063	[x.hcl 1:5:4-1:5:4]	none
+source	x.json	7b2262617a223a2022ffc3222c2022666f6f223a2022247b6d697373696e677d222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:22:21-1:34:33; x.json 1:25:24-1:32:31]	none
+source	x.hcl	666f6f203d2022626172220a00	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a202c202262617a223a202262227d	[x.json 1:23:22-1:24:23]	none
+source	x.hcl	2f2f20636974656d2062207b7d0a6f74686572207b7d0a	[x.hcl 1:1:0-1:1:0; x.hcl 2:1:14-2:6:19]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[]	"bar" baz="��" "a"=1
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c2022666f6f227d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a20206e203d20310a7d0a62617a203d2022ffc3220a62617a203d206e756c6c0a	[x.hcl 5:8:40-5:9:41; x.hcl 5:8:40-5:9:41; x.hcl 6:1:44-6:4:47]	none
+source	x.json	7b002c202262617a223a202262222c2022666f6f223a202c20222f2f223a2022ff227d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b226f74686572223a20312c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:2:1-1:9:8; x.json 1:50:49-1:51:50]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a6f74686572203d20310a00	[x.hcl 4:1:30-4:2:31; x.hcl 4:1:30-4:2:31]	none
+source	x.json	7b226974656d223a20317d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:11:10-1:12:11]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:28:27-1:29:28; x.json 1:28:27-1:29:28]	none
+source	x.hcl	efbbbf62617a203d2022247b767d21220a	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	7b2262617a223a2022ffc3222c202262617a223a206e756c6c2c20226974656d223a20317d	[x.json 1:15:14-1:20:19; x.json 1:36:35-1:37:36; x.json 1:36:35-1:37:36; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a	[]	"bar" baz="5"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d206d697373696e670a666f6f203d200a	[x.hcl 2:1:14-2:4:17; x.hcl 2:7:20-3:1:21]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a6974656d207b7d0a62617a203d20350a	[x.hcl 2:1:12-2:6:17; x.hcl 3:6:26-3:7:27]	none
+source	x.json	7b226f74686572223a20312c2022666f6f223a2022c3a9227d	[x.json 1:2:1-1:9:8]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a62617a203d20350a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c20222f2f223a2022ff227d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[]	"bar" "a"=1
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	2f2f206362617a203d2022247b767d21220a666f6f203d200a666f6f203d200a	[x.hcl 2:7:24-3:1:25; x.hcl 3:1:25-3:4:28]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20efbbbf2c20222f2f223a2022ff222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:1:0-1:2:1; x.json 1:40:39-1:41:40; x.json 1:40:39-1:41:40]	none
+source	x.hcl	6974656d2062207b7d0aefbbbf666f6f203d206d697373696e670a6f74686572203d20310a	[x.hcl 2:1:10-2:2:13; x.hcl 2:1:10-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:35:34-1:36:35; x.json 1:37:36-1:37:36]	none
+source	x.hcl	666f6f203d2022626172220a00	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	efbbbf666f6f203d202261220a	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	00	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	20	[x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a666f6f203d202262617222666f6f203d2022626172220a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19; x.hcl 3:1:19-3:4:22]	none
+source	x.json	7b226f74686572223a20312c20007d	[x.json 1:14:13-1:15:14; x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172226f74686572203d20310a7d0a	[x.hcl 2:12:23-2:17:28; x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a207d	[x.json 1:9:8-1:10:9]	none
+source	x.hcl	666f6f203d2022626172220a0000	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13; x.hcl 2:2:13-2:3:14]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:26:25-1:26:25]	none
+source	x.hcl	00666f6f203d200a	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a666f6f203d206d697373696e670a666f6f203d20760d0a	[x.hcl 5:1:35-5:4:38]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a202c2022666f6f223a2022c3a9222c202262617a223a20357d	[x.json 1:23:22-1:24:23]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:26:25-1:26:25]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:7:6-1:8:7]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022247b767d222c200d0a2c202262617a223a2022ffc3222c2022666f6f223a2022247b767d227d	[x.json 1:1:0-1:2:1; x.json 2:1:18-2:2:19; x.json 2:1:18-2:2:19]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:31:30-1:32:31; x.json 1:33:32-1:33:32]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2f2f2063	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d222c202262617a223a20357d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b226974656d223a20312c202262617a223a20352c20226974656d223a20317d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:31:30-1:32:31; x.json 1:31:30-1:32:31; x.json 1:32:31-1:33:32]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a6f74686572203d20310a	[x.hcl 3:1:16-3:6:21]	none
+source	x.json	7b2262617a223a202262222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:50:49-1:51:50]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7befbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a	[]	"bar" "b"=none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[]	"bar" "a"=1
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a7b7d62617a203d206e756c6c0a	[x.hcl 3:1:23-3:2:24]	none
+source	x.json	7b226974656d223a20312c2022666f6f223a207d	[x.json 1:20:19-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a2320ff0a666f6f203d206d697373696e670a	[x.hcl 4:1:24-4:4:27]	none
+source	x.json	7b22666f6f223a2022626172222c20002c2022666f6f223a205b7d2c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a00666f6f203d200a62617a203d2022247b767d21220a	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[]	"bar" "a"=none "b"=2
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20222f2f223a2022ff222c202262617a223a2022ffc3222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:71:70-1:83:82; x.json 1:74:73-1:81:80]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a62617a203d206e756c6c0a6974656d2062207b7d0a	[x.hcl 2:10:21-2:11:22]	none
+source	x.json	7b2262617a223a206e756c6c2c202262617a223a206e756c6c2c20226974656d223a20312c202262617a223a202262227d	[x.json 1:15:14-1:20:19; x.json 1:36:35-1:37:36; x.json 1:36:35-1:37:36; x.json 1:39:38-1:44:43; x.json 1:49:48-1:50:49]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a7b7d62617a203d2022ffc3220a	[x.hcl 3:10:32-3:11:33; x.hcl 3:1:23-3:2:24]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3222c2022666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:29:28-1:34:33; x.json 1:43:42-1:48:47]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a62617a203d20350a	[x.hcl 3:1:20-3:4:23]	none
+source	x.json	7b22666f6f223a205b7d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c202262617a223a20352c2022666f6f223a2022c3a9227d	[x.json 1:10:9-1:11:10; x.json 1:49:48-1:50:49]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20]	none
+source	x.json	7b2262617a223a202262222c20222f2f223a2022ff222c202262617a223a20357d	[x.json 1:25:24-1:30:29; x.json 1:33:32-1:34:33]	none
+source	x.hcl	62617a203d20350a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c20007d	[x.json 1:1:0-1:2:1; x.json 1:26:25-1:27:26; x.json 1:26:25-1:27:26]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a6974656d20226122207b0a7d0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c2022666f6f223a2022c3a9222c20226974656d223a20317d	[x.json 1:29:28-1:34:33; x.json 1:49:49-1:50:50; x.json 1:49:49-1:50:50]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d202262617222	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c2022666f6f223a202c20222f2f223a2022ff227d	[x.json 1:33:32-1:34:33]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c200d0a7d	[x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	2f2f2063	[x.hcl 1:5:4-1:5:4]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	2f2f206362617a203d2022247b767d21220a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7befbbbf2c202262617a223a202262222c20226974656d223a20312c200d0a7d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:4:15; x.hcl 3:1:23-3:4:26]	none
+source	x.json	7b22666f6f223a2022626172222c20007d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a7d0a6f74686572203d20310a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19]	none
+source	x.json	7b22666f6f223a205b7d2c202262617a223a20352c202262617a223a206e756c6c2c2022666f6f223a2022c3a9227d	[x.json 1:10:9-1:11:10; x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:47:47-1:47:47]	none
+source	x.hcl	62617a203d2022247b767d21220a62617a203d2022247b767d21220a6974656d20226122207b0a6f74686572203d20310a	[x.hcl 2:1:14-2:4:17; x.hcl 3:10:37-3:11:38]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c2022666f6f222c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 1:35:34-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a006f74686572207b7d0a	[x.hcl 3:1:20-3:2:21; x.hcl 3:1:20-3:2:21]	none
+source	x.json	7b2262617a223a20352c2022666f6f223a2022c3a9222c202262617a223a2022ffc3227d	[x.json 1:24:24-1:29:29]	none
+source	x.hcl	7d0a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c20226f74686572223a20317d	[x.json 1:16:15-1:21:20; x.json 1:30:29-1:37:36]	none
+source	x.hcl	666f6f203d206d697373696e670a62617a203d2022247b767d21220a666f6f203d2022c3a9220a6f74686572207b7d0a	[x.hcl 3:1:28-3:4:31]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a207d	[x.json 1:9:8-1:10:9]	none
+source	x.hcl	666f6f203d2022626172220a006974656d20226122207b0a20206e203d20310a7d0a6f74686572203d20310a	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:28:27-1:29:28; x.json 1:28:27-1:29:28]	none
+source	x.hcl	666f6f203d2022626172220a2f2f2063666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	7b7d62617a203d2022ffc3220a0a00	[x.hcl 1:10:9-1:11:10; x.hcl 1:1:0-1:2:1; x.hcl 3:1:14-3:2:15]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c20222f2f223a2022ff227d	[x.json 1:12:11-1:19:18; x.json 1:9:8-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf62617a203d2022ffc3220a6974656d207b7d0a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15; x.hcl 2:9:22-2:10:23]	none
+source	x.json	7b007d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	2f2f206362617a203d206e756c6c0a666f6f203d20760d0a	[]	"from context"
+source	x.json	7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:26:25-1:26:25]	none
+source	x.hcl	666f6f203d2022626172220a7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20007d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	efbbbf	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	7b226f74686572223a20317d	[x.json 1:12:11-1:13:12; x.json 1:2:1-1:9:8]	none
+source	x.hcl		[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:38:37-1:39:38]	none
+source	x.hcl	62617a203d2022ffc3220a666f6f203d206d697373696e670a	[x.hcl 1:8:7-1:9:8; x.hcl 1:8:7-1:9:8]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d222c202262617a223a202262222c20226f74686572223a20317d	[x.json 1:16:15-1:21:20; x.json 1:49:48-1:56:55]	none
+source	x.hcl	666f6f203d20226261722262617a203d2022ffc3220a666f6f203d20760d0a	[x.hcl 1:12:11-1:15:14; x.hcl 1:19:18-1:20:19; x.hcl 2:1:22-2:4:25]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	62617a203d206e756c6c0a62617a203d2022ffc3220a	[x.hcl 2:1:11-2:4:14; x.hcl 2:8:18-2:9:19; x.hcl 2:8:18-2:9:19]	none
+source	x.json	7b2262617a223a206e756c6c2c200d0a2c2022666f6f223a2022247b767d227d	[x.json 1:1:0-1:2:1; x.json 2:1:16-2:2:17; x.json 2:1:16-2:2:17]	none
+source	x.hcl	efbbbf	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	666f6f203d2022626172220a62617a203d2022626f6f70220a	[x.json 1:1:0-1:4:3; x.json 1:1:0-1:4:3]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	0a6974656d20226122207b0a	[x.hcl 2:10:10-2:11:11]	none
+source	x.json	7b22666f6f223a2022247b767d222c202262617a223a2022ffc3222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:30:29-1:35:34]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a666f6f203d202262617222efbbbf	[x.hcl 2:1:12-2:4:15; x.hcl 3:12:37-3:13:40; x.hcl 3:12:37-3:13:40; x.hcl 3:1:26-3:4:29]	none
+source	x.json	7b22666f6f223a2022626172222c20002c20226974656d223a20317d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022247b767d222c20222f2f223a2022ff222c2022666f6f223a207d	[x.json 1:35:34-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a62617a203d2022247b767d21220a	[]	"bar" baz="from context!"
+source	x.json	7befbbbf2c2022666f6f223a207d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d20760d0a7d0a	[x.hcl 2:1:9-2:2:10]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d227d	[x.json 1:12:11-1:19:18; x.json 1:9:8-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a7b7defbbbf	[x.hcl 3:1:26-3:2:27; x.hcl 3:3:28-3:4:31]	none
+source	x.json	7b0d0a2c202262617a223a206e756c6c2c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:1:0-1:2:1; x.json 2:1:3-2:2:4; x.json 2:1:3-2:2:4]	none
+source	x.hcl	666f6f203d2022626172220a2f2f2063	[]	"bar"
+source	x.json	7b22666f6f223a205b7d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:10:9-1:11:10; x.json 1:49:48-1:50:49]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a6974656d2062207b7d0a00	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20; x.hcl 4:1:33-4:2:34]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c200d0a7d	[x.json 1:1:0-1:2:1; x.json 1:26:25-1:27:26]	none
+source	x.hcl	666f6f203d2022626172220a7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c2022666f6f223a2022c3a9222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:29:28-1:34:33]	none
+source	x.hcl	666f6f203d20760d0a	[]	"from context"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	6f74686572207b7d0a666f6f203d206d697373696e670a62617a203d20350a	[x.hcl 1:1:0-1:6:5; x.hcl 2:7:15-2:14:22; x.hcl 2:7:15-2:14:22]	none
+source	x.json	0a	[x.json 2:1:1-2:1:1; x.json 2:1:1-2:1:1]	none
+source	x.hcl	666f6f203d2022626172220a00	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2320ff0a666f6f203d202262617222666f6f203d20760d0a	[x.hcl 3:12:27-3:15:30; x.hcl 3:1:16-3:4:19]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a666f6f203d206d697373696e670a	[x.hcl 3:1:23-3:4:26]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262227d	[]	"bar" baz="b"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c20226974656d223a207b2261223a207b226e223a20317d7d2c2022666f6f223a207d	[x.json 1:61:60-1:62:61]	none
+source	x.hcl	7b22666f6f223a202261227d2078	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b222f2f223a2022ff222c2022666f6f223a2022626172222c20007d	[x.json 1:1:0-1:2:1; x.json 1:27:26-1:28:27; x.json 1:27:26-1:28:27]	none
+source	x.hcl	62617a203d20350a62617a203d2022ffc3220a	[x.hcl 2:1:8-2:4:11; x.hcl 2:8:15-2:9:16; x.hcl 2:8:15-2:9:16]	none
+source	x.json	7b226f74686572223a20312c20226974656d223a207b2261223a207b226e223a20317d7d2c20226f74686572223a20317d	[x.json 1:2:1-1:9:8; x.json 1:39:38-1:46:45; x.json 1:49:48-1:50:49]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f222c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 1:21:20-1:22:21]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f223a207d	[x.json 1:38:37-1:39:38]	none
+source	x.hcl	7b22666f6f223a202261227d2078	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b7d	[x.json 1:2:1-1:3:2]	none
+source	x.hcl	62617a203d20350a2320ff0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022c3a9222c202262617a223a202262227d	[]	"é" baz="b"
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172222320ff0a6974656d207b7d0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:62:61-1:63:62; x.json 1:64:63-1:64:63]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c200d0a2c202262617a223a2022ffc3222c2022666f6f223a207d	[x.json 1:1:0-1:2:1; x.json 2:1:41-2:2:42; x.json 2:1:41-2:2:42]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c200d0a2c202262617a223a206e756c6c2c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 2:1:28-2:2:29; x.json 2:1:28-2:2:29]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c200d0a7d	[x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a	[]	"bar" baz="from context!"
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c20226f74686572223a20317d	[x.json 1:27:26-1:34:33; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a6974656d20226122207b0a20206e203d20310a7d0a666f6f203d200a	[x.hcl 6:7:50-7:1:51]	none
+source	x.json	7b002c200d0a2c20226974656d223a20317d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	006f74686572203d20310a	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a202c2022666f6f223a205b7d2c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:23:22-1:24:23; x.json 1:33:32-1:34:33; x.json 1:56:55-1:56:55]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a6974656d20226122207b0a	[x.hcl 3:10:30-3:11:31]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c202262617a223a202262222c200d0a7d	[x.json 1:1:0-1:2:1; x.json 1:38:38-1:39:39]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a62617a203d2022247b767d21220a	[x.hcl 3:1:20-3:4:23]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c20226974656d223a20312c20226f74686572223a20317d	[x.json 1:16:15-1:23:22; x.json 1:36:35-1:37:36; x.json 1:36:35-1:37:36; x.json 1:39:38-1:46:45]	none
+source	x.hcl	7d0a666f6f203d2022626172220a666f6f203d2022c3a9220a6f74686572203d20310a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c2022666f6f223a2022c3a9227d	[x.json 1:12:11-1:19:18; x.json 1:23:22-1:28:27; x.json 1:9:8-1:21:20]	none
+source	x.hcl		[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c2022666f6f223a2022626172222c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:44:43-1:45:44; x.json 1:44:43-1:45:44]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d202262617222	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c20007d	[x.json 1:1:0-1:2:1; x.json 1:31:30-1:32:31; x.json 1:31:30-1:32:31]	none
+source	x.hcl	62617a203d2022247b767d21220a7b7d	[x.hcl 2:1:14-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a	[]	"bar" baz="from context!"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c2022666f6f223a2022626172227d	[x.json 1:28:27-1:33:32]	none
+source	x.hcl	2320ff0a00	[x.hcl 2:1:4-2:2:5; x.hcl 2:1:4-2:2:5]	none
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a2022ffc3227d	[x.json 1:38:37-1:39:38]	none
+source	x.hcl	0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a202261227d2078	[x.json 1:14:13-1:15:14]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b226f74686572223a20312c20efbbbf2c20226974656d223a207b2261223a207b226e223a20317d7d2c2022666f6f223a2022247b767d227d	[x.json 1:14:13-1:15:14; x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a666f6f203d2022626172220a7b7d	[x.hcl 2:1:12-2:4:15; x.hcl 3:1:26-3:4:29; x.hcl 4:1:38-4:2:39]	none
+source	x.json	7b22666f6f223a2022626172222c20002c2022666f6f223a2022247b767d227d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a666f6f203d2022626172226974656d207b7d0a	[x.hcl 3:12:37-3:16:41; x.hcl 3:1:26-3:4:29]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a62617a203d206e756c6c0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f223a202c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:61:60-1:62:61; x.json 1:71:70-1:72:71; x.json 1:73:72-1:73:72]	none
+source	x.hcl		[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b222f2f223a2022ff222c20226f74686572223a20312c20226f74686572223a20312c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:13:12-1:20:19; x.json 1:25:24-1:32:31; x.json 1:60:59-1:61:60]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	22666f6f22	[x.json 1:1:0-1:6:5]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d20226261722262617a203d2022ffc3220a	[x.hcl 2:12:23-2:15:26; x.hcl 2:19:30-2:20:31; x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a666f6f203d202262617222666f6f203d20760d0a666f6f203d200a	[x.hcl 2:12:23-2:15:26; x.hcl 2:1:12-2:4:15; x.hcl 3:1:32-3:4:35]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c202262617a223a20352c2022666f6f223a2022c3a9227d	[x.json 1:26:25-1:31:30; x.json 1:36:35-1:41:40]	none
+source	x.hcl	7b7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262227d	[]	"bar" baz="b"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b2262617a223a206e756c6c2c2022666f6f223a2022c3a9227d	[]	"é"
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a	[x.hcl 2:6:17-2:7:18]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f223a202c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:47:46-1:48:47]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022626f6f70220a	[]	"bar" baz="boop"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20222f2f223a2022ff227d	[]	"bar" "a"=none "b"=2 "a"=none "b"=2
+source	x.hcl	666f6f203d2022626172220a7b7d00666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:2:13; x.hcl 2:3:14-2:4:15]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d227d	[x.json 1:12:11-1:19:18; x.json 1:9:8-1:21:20]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c202262617a223a2022ffc3222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:29:28-1:34:33]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a6974656d20226122207b0a	[x.hcl 3:10:25-3:11:26]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20226974656d223a207b2261223a207b226e223a20317d7d2c2022666f6f223a2022626172227d	[x.json 1:79:78-1:84:83]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a62617a203d2022247b767d21220a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b226974656d223a20317d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:11:10-1:12:11]	none
+source	x.hcl	efbbbf7b22666f6f223a202261227d	[x.hcl 1:1:3-1:2:4]	none
+source	x.json	7b222f2f223a2022ff227d	[x.json 1:11:10-1:12:11]	none
+source	x.hcl	666f6f203d2022626172220a006974656d20226122207b0a20206e203d20310a7d0aefbbbf	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13; x.hcl 5:1:34-5:2:37]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:26:25-1:26:25]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a666f6f203d200a	[x.hcl 4:7:27-5:1:28]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a202c2022666f6f223a205b7d2c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:23:22-1:24:23; x.json 1:33:32-1:34:33; x.json 1:48:47-1:48:47]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a7b7d	[x.hcl 2:1:12-2:4:15; x.hcl 3:1:24-3:2:25]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a7d	[x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20]	none
+source	x.json	efbbbf7b22666f6f223a202261227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	62617a203d20350a7d0a2320ff0a6974656d2062207b7d0a	[x.hcl 2:1:8-2:2:9]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a62617a203d206e756c6c0a666f6f203d200a	[x.hcl 3:1:26-3:4:29; x.hcl 4:1:37-4:4:40; x.hcl 4:7:43-5:1:44]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a6974656d207b7d0a6974656d20226122207b0a	[x.hcl 2:1:12-2:4:15; x.hcl 4:10:40-4:11:41]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2320ff0a62617a203d20350a62617a203d206e756c6c0a	[x.hcl 4:1:24-4:4:27]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a0a0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:31:30-1:32:31; x.json 1:33:32-1:33:32]	none
+source	x.hcl	7b7d666f6f203d20760d0a2320ff0a666f6f203d200a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b2262617a223a202262227d	[x.json 1:12:11-1:13:12]	none
+source	x.hcl	2f2f206362617a203d206e756c6c0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a6f74686572203d20310a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b0d0a2c20222f2f223a2022ff227d	[x.json 1:1:0-1:2:1; x.json 2:1:3-2:2:4; x.json 2:1:3-2:2:4]	none
+source	x.hcl	666f6f203d200a	[x.hcl 1:7:6-2:1:7]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c2022666f6f223a2022247b6d697373696e677d222c20226974656d223a20317d	[x.json 1:16:15-1:23:22; x.json 1:28:27-1:33:32; x.json 1:57:56-1:58:57; x.json 1:57:56-1:58:57]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a6f74686572207b7d0a	[x.hcl 3:1:23-3:6:28]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a202262222c2022666f6f223a2022626172227d	[x.json 1:53:52-1:58:57]	none
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a	[x.hcl 2:6:17-2:7:18]	none
+source	x.json	7befbbbf2c202262617a223a2022ffc3222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a6974656d20226122207b0a2320ff0a	[x.hcl 3:10:31-3:11:32]	none
+source	x.json	efbbbf	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a7b7d666f6f203d20760d0a7b7d	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b2262617a223a2022ffc3222c202262617a223a202262222c2022666f6f223a2022626172227d	[x.json 1:15:14-1:20:19]	none
+source	x.hcl	fffe66006f006f00	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1; x.hcl 1:4:3-1:5:4; x.hcl 1:6:5-1:7:6; x.hcl 1:8:7-1:9:8]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c200d0a2c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 2:1:28-2:2:29; x.json 2:1:28-2:2:29]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c202262617a223a20357d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 5:8:40-5:9:41; x.hcl 5:8:40-5:9:41]	none
+source	x.json	7b002c202262617a223a202262227d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c200d0a2c20007d	[x.json 1:1:0-1:2:1; x.json 2:1:29-2:2:30; x.json 2:1:29-2:2:30]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a6974656d207b7d0a7b7d	[x.hcl 4:1:28-4:2:29]	none
+source	x.json	7b7d	[x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf7d0a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a6f74686572203d20310a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:25:24-1:26:25]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a62617a203d2022247b767d21220a666f6f203d2022626172220a	[x.hcl 2:1:12-2:4:15; x.hcl 4:1:40-4:4:43]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3222c20226f74686572223a20312c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:29:28-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a62617a203d20350a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20; x.hcl 3:1:23-3:4:26; x.hcl 4:1:31-4:4:34]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a2f2f206362617a203d2022247b767d21220a2320ff0a	[]	"bar"
+source	x.json	7b0d0a2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f222c20222f2f223a2022ff227d	[x.json 1:1:0-1:2:1; x.json 2:1:3-2:2:4; x.json 2:1:3-2:2:4]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20; x.json 1:31:30-1:36:35]	none
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	efbbbf666f6f203d202261220a	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0aefbbbf	[x.hcl 3:1:21-3:2:24; x.hcl 3:1:21-3:2:24]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c2022666f6f223a2022247b6d697373696e677d222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d206d697373696e670a666f6f203d2022c3a9220a666f6f203d20760d0a	[x.hcl 2:1:14-2:4:17; x.hcl 3:1:25-3:4:28]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a62617a203d2022247b767d21220a6f74686572203d20310a	[x.hcl 2:6:17-2:7:18; x.hcl 4:1:34-4:6:39]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	22666f6f22	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a2f2f2063	[]	"bar"
+source	x.json	7b222f2f223a2022ff222c20226f74686572223a20312c2022666f6f223a2022247b767d222c20007d	[x.json 1:1:0-1:2:1; x.json 1:40:39-1:41:40; x.json 1:40:39-1:41:40]	none
+source	x.hcl	666f6f203d2022626172220a7d0a62617a203d2022247b767d21220aefbbbf	[x.hcl 2:1:12-2:2:13; x.hcl 4:1:28-4:2:31]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[]	"bar" "a"=1 "a"=none "b"=2
+source	x.hcl	2320ff0a6974656d207b7d0a62617a203d2022247b767d21220a62617a203d2022247b767d21220a	[x.hcl 4:1:26-4:4:29]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c20222f2f223a2022ff222c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:39:38-1:40:39; x.json 1:39:38-1:40:39]	none
+source	x.hcl	6974656d207b7d0a6f74686572207b7d0a2f2f206362617a203d2022247b767d21220a	[x.hcl 1:1:0-1:1:0; x.hcl 1:6:5-1:7:6; x.hcl 2:1:8-2:6:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d20760d0a000a	[x.hcl 2:1:9-2:2:10; x.hcl 2:1:9-2:2:10]	none
+source	x.json	7b2262617a223a2022ffc3222c2022666f6f222c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 1:20:19-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a7b7d	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d222c20efbbbf2c202262617a223a20357d	[x.json 1:1:0-1:2:1; x.json 1:37:36-1:38:37; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f223a2022247b767d227d	[x.json 1:16:15-1:21:20; x.json 1:31:30-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a2f2f206300	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c2022666f6f223a2022626172222c202262617a223a202262222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:54:53-1:55:54]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a	[]	"bar" baz="from context!"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c2022666f6f223a202c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:36:35-1:37:36]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a202262227d	[x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022c3a9222c2022666f6f222c20002c2022666f6f227d	[x.json 1:19:19-1:20:20; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a0a6f74686572207b7d0a6f74686572207b7d0a	[x.hcl 3:1:13-3:6:18; x.hcl 4:1:22-4:6:27]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	0a6974656d20226122207b0a20206e203d20310a7d0a2f2f2063	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022c3a9222c20226974656d223a20312c202262617a223a206e756c6c2c202262617a223a206e756c6c7d	[x.json 1:22:22-1:23:23; x.json 1:22:22-1:23:23; x.json 1:38:38-1:43:43]	none
+source	x.hcl	666f6f203d2022626172220a7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a6974656d2062207b7d0a	[]	"bar" "b"=none
+source	x.json	7b7d	[x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	7befbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d20760d0a6f74686572203d20310a6974656d207b7d0aefbbbf	[x.hcl 4:1:27-4:2:30; x.hcl 4:1:27-4:2:30]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c20226974656d223a20312c2022666f6f222c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 1:39:38-1:40:39]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a0a666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:4:15; x.hcl 4:1:27-4:4:30]	none
+source	x.json	7b2262617a223a20357d	[x.json 1:10:9-1:11:10]	none
+source	x.hcl	666f6f203d2022626172220a7b7d666f6f203d20760d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c20226974656d223a20312c20226f74686572223a20317d	[x.json 1:35:34-1:36:35; x.json 1:35:34-1:36:35; x.json 1:38:37-1:45:44]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a6974656d20226122207b0a	[x.hcl 2:1:12-2:4:15; x.hcl 3:10:32-3:11:33]	none
+source	x.json	7b22666f6f223a2022247b767d222c202262617a223a20357d	[]	"from context" baz="5"
+source	x.hcl	666f6f203d2022626172220a6f74686572203d20310a6974656d20226122207b0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 3:10:31-3:11:32]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c202262617a223a206e756c6c7d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	00666f6f203d20760d0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c202262617a223a202262222c2022666f6f223a2022626172227d	[x.json 1:24:23-1:25:24; x.json 1:24:23-1:25:24; x.json 1:39:38-1:44:43]	none
+source	x.hcl	0a6974656d207b7d0a	[x.hcl 1:1:0-1:1:0; x.hcl 2:6:6-2:7:7]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c20222f2f223a2022ff222c202262617a223a206e756c6c7d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	62617a203d206e756c6c0a62617a203d206e756c6c0a	[x.hcl 2:1:11-2:4:14]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:42:41-1:43:42]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c20007d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d222c20efbbbf2c20226974656d223a20317d	[x.json 1:1:0-1:2:1; x.json 1:37:36-1:38:37; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b2262617a223a20357d	[x.json 1:10:9-1:11:10]	none
+source	x.hcl	2f2f20636f74686572207b7d0a666f6f203d202262617222	[]	"bar"
+source	x.json	7b226974656d223a20312c20226f74686572223a20317d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:13:12-1:20:19; x.json 1:23:22-1:24:23]	none
+source	x.hcl	7d0a7d0a6974656d2062207b7d0a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b2262617a223a206e756c6c2c202262617a223a20352c2022666f6f223a2022247b6d697373696e677d222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:51:50-1:52:51]	none
+source	x.hcl	7d0a666f6f203d200a2320ff0a62617a203d2022247b767d21220a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:7:6-1:8:7]	none
+source	x.hcl	666f6f203d2022626172220a0a7b7d	[x.hcl 3:1:13-3:2:14]	none
+source	x.json	7b0d0a7d	[x.json 2:1:3-2:2:4]	none
+source	x.hcl	6974656d2062207b7d0a666f6f203d202262617222	[]	"bar" "b"=none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c2022666f6f223a202c202262617a223a206e756c6c7d	[x.json 1:33:32-1:34:33]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a	[]	"bar"
+source	x.json	7b222f2f223a2022ff222c202262617a223a206e756c6c2c20222f2f223a2022ff227d	[x.json 1:35:34-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a	[x.hcl 2:10:21-2:11:22]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c202262617a223a206e756c6c7d	[x.json 1:16:15-1:23:22]	none
+source	x.hcl	666f6f203d200a	[x.hcl 1:7:6-2:1:7]	none
+source	x.json	666f6f203d203c3c450aff0a450a	[x.json 1:1:0-1:4:3; x.json 1:1:0-1:4:3]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a20206e203d20310a7d0a62617a203d20350a666f6f203d200a	[x.hcl 6:1:41-6:4:44; x.hcl 6:7:47-7:1:48]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a6f74686572207b7d0a6f74686572207b7d0a	[x.hcl 3:1:20-3:6:25; x.hcl 4:1:29-4:6:34]	none
+source	x.json	7b22666f6f223a2022247b767d222c200d0a7d	[x.json 1:15:14-1:16:15; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a0a666f6f203d2022626172220a	[x.hcl 2:1:12-2:4:15; x.hcl 4:1:25-4:4:28]	none
+source	x.json	7b7d	[x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	62617a203d206e756c6c0a62617a203d206e756c6c0a	[x.hcl 2:1:11-2:4:14]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d227d	[x.json 1:12:11-1:19:18; x.json 1:9:8-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172226974656d20226122207b0a666f6f203d200a	[x.hcl 2:12:23-2:16:27; x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c20007d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	62617a203d206e756c6c0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c7d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a62617a203d20350a	[x.hcl 3:1:20-3:4:23]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d20226261722200666f6f203d2022626172220a6974656d2062207b7d0a	[x.hcl 1:12:11-1:13:12; x.hcl 1:12:11-1:13:12]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d2c20002c2022666f6f223a2022c3a9227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:28:27-1:28:27]	none
+source	x.hcl	7b7d62617a203d20350a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a62617a203d2022ffc3220a2320ff0a	[x.hcl 3:1:23-3:4:26; x.hcl 3:8:30-3:9:31; x.hcl 3:8:30-3:9:31]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:65:64-1:66:65; x.json 1:65:64-1:66:65]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b226974656d223a20312c2022666f6f222c2022666f6f223a202c2022666f6f223a207d	[x.json 1:18:17-1:19:18; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d200a6f74686572207b7d0a2f2f2063666f6f203d206d697373696e670a	[x.hcl 1:7:6-2:1:7]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c20222f2f223a2022ff222c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a2320ff0a62617a203d206e756c6c0a	[x.hcl 4:1:24-4:4:27]	none
+source	x.json	fffe66006f006f00	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	6974656d20226122207b0a666f6f203d202262617222efbbbf	[x.hcl 2:12:22-2:13:25; x.hcl 2:12:22-2:13:25]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c202262617a223a20352c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20; x.json 1:41:40-1:46:45]	none
+source	x.hcl	6974656d2062207b7d0a666f6f203d2022c3a9220a	[]	"é" "b"=none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c20efbbbf2c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 1:27:26-1:28:27; x.json 1:27:26-1:28:27]	none
+source	x.hcl	20	[x.hcl 1:2:1-1:2:1]	none
+source	x.json	7b22666f6f223a2022c3a9222c200d0a2c202262617a223a202262227d	[x.json 1:1:0-1:2:1; x.json 2:1:16-2:2:17; x.json 2:1:16-2:2:17]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b2262617a223a20352c20226f74686572223a20312c20222f2f223a2022ff227d	[x.json 1:12:11-1:19:18; x.json 1:33:32-1:34:33]	none
+source	x.hcl	62617a203d20350a0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c2022666f6f223a2022c3a9222c2022666f6f223a207d	[x.json 1:46:46-1:47:47]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a666f6f203d200a	[x.hcl 3:1:21-3:4:24; x.hcl 3:7:27-4:1:28]	none
+source	x.json	6e756c6c	[x.json 1:1:0-1:5:4]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022c3a9220a	[]	"é"
+source	x.json	7b2262617a223a20352c200d0a2c2022666f6f223a202c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 2:1:13-2:2:14; x.json 2:1:13-2:2:14]	none
+source	x.hcl	62617a203d20350a6974656d20226122207b0a00666f6f203d206d697373696e670a	[x.hcl 3:1:19-3:2:20; x.hcl 3:1:19-3:2:20]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c20002c2022666f6f223a207d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	7b7d666f6f203d2022626172220a00	[x.hcl 1:1:0-1:2:1; x.hcl 2:1:14-2:2:15]	none
+source	x.json	7b22666f6f223a205b7d2c202262617a223a202262222c202262617a223a206e756c6c2c202262617a223a202262227d	[x.json 1:10:9-1:11:10; x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:49:48-1:49:48]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c20226f74686572223a20317d	[x.json 1:28:27-1:35:34]	none
+source	x.hcl	666f6f203d2022626172220a00	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b2262617a223a2022ffc3227d	[x.json 1:13:12-1:14:13]	none
+source	x.hcl	0a6f74686572207b7d0a	[x.hcl 1:1:0-1:1:0; x.hcl 2:1:1-2:6:6]	none
+source	x.json	7befbbbf2c20226974656d223a207b2261223a207b226e223a20317d7d2c2022666f6f223a2022247b767d227d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	62617a203d20350aefbbbf0a6974656d2062207b7d0a	[x.hcl 2:1:8-2:2:11; x.hcl 2:1:8-2:2:11]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:37:36-1:38:37; x.json 1:39:38-1:39:38]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c20226974656d223a207b2261223a207b226e223a20317d7d2c20226f74686572223a20317d	[x.json 1:16:15-1:21:20; x.json 1:53:53-1:60:60]	none
+source	x.hcl		[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b2262617a223a20357d	[x.json 1:10:9-1:11:10]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20]	none
+source	x.json	22666f6f22	[x.json 1:1:0-1:6:5]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	7d0a6974656d20226122207b0a7b7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b226f74686572223a20312c202262617a223a2022ffc3227d	[x.json 1:25:24-1:26:25; x.json 1:2:1-1:9:8]	none
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a	[x.hcl 2:6:17-2:7:18]	none
+source	x.json	7b226974656d223a20312c20002c20efbbbf2c2022666f6f223a207d	[x.json 1:13:12-1:14:13; x.json 1:13:12-1:14:13; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a7d0a2f2f2063	[x.hcl 3:1:23-3:2:24]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a7b7d666f6f203d202262617222	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c20007d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	62617a203d20350a62617a203d206e756c6c0a2f2f2063	[x.hcl 2:1:8-2:4:11]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3227d	[]	"bar" baz="��"
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c202262617a223a202262227d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b222f2f223a2022ff227d	[x.json 1:11:10-1:12:11]	none
+source	x.hcl	0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022ffc3227d	[]	"bar" baz="��"
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a62617a203d2022ffc3220a	[x.hcl 3:8:29-3:9:30; x.hcl 3:8:29-3:9:30]	none
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:35:34-1:36:35; x.json 1:37:36-1:37:36]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	62617a203d2022247b767d21220a7d0a	[x.hcl 2:1:14-2:2:15]	none
+source	x.json	7b	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c200d0a2c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 2:1:29-2:2:30; x.json 2:1:29-2:2:30]	none
+source	x.hcl	666f6f203d202262617222	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20007d	[x.json 1:1:0-1:2:1; x.json 1:54:53-1:55:54; x.json 1:54:53-1:55:54]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b226974656d223a207b2261223a207b226e223a20317d7d2c2022666f6f223a2022247b767d222c202262617a223a206e756c6c2c202262617a223a2022ffc3227d	[x.json 1:55:54-1:60:59]	none
+source	x.hcl	62617a203d206e756c6c0a7b7d2f2f2063	[x.hcl 2:1:11-2:2:12]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f222c20222f2f223a2022ff222c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 1:21:20-1:22:21]	none
+source	x.hcl	6f74686572207b7d0a62617a203d20350a	[x.hcl 1:1:0-1:1:0; x.hcl 1:1:0-1:6:5]	none
+source	x.json	efbbbf666f6f203d202261220a	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a7d0a62617a203d2022247b767d21220a	[x.hcl 4:1:21-4:2:22]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c2022666f6f223a2022247b767d222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:16:15-1:21:20; x.json 1:28:28-1:33:33]	none
+source	x.hcl	666f6f203d20760d0a6f74686572203d20310a666f6f203d206d697373696e670a666f6f203d20760d0a	[x.hcl 3:1:19-3:4:22; x.hcl 4:1:33-4:4:36]	none
+source	x.json	7b226f74686572223a20312c20226974656d223a20312c2022666f6f223a202c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:32:31-1:33:32]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022626f6f70220a	[]	"bar" baz="boop"
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c202262617a223a202262227d	[]	"bar" baz="b"
+source	x.hcl	0062617a203d206e756c6c0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b226f74686572223a20317d	[x.json 1:12:11-1:13:12; x.json 1:2:1-1:9:8]	none
+source	x.hcl	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20312c2022666f6f223a205b7d2c2022666f6f223a2022626172227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:36:35-1:37:36; x.json 1:52:51-1:52:51]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf62617a203d2022247b767d21220a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f222c202262617a223a202262227d	[x.json 1:1:0-1:2:1; x.json 1:7:6-1:8:7]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c20222f2f223a2022ff222c202262617a223a20357d	[]	"bar" baz="5" "a"=1
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c2022666f6f223a2022247b767d227d	[x.json 1:24:23-1:25:24; x.json 1:24:23-1:25:24; x.json 1:27:26-1:32:31]	none
+source	x.hcl	7b22666f6f223a202261227d2078	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a206e756c6c2c2022666f6f223a2022247b767d227d	[x.json 1:54:53-1:59:58]	none
+source	x.hcl	666f6f203d202262617222666f6f203d200a6f74686572203d20310a2320ff0a	[x.hcl 1:12:11-1:15:14]	none
+source	x.json	5b5d	[x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d20760d0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c200d0a7d	[x.json 1:1:0-1:2:1; x.json 1:52:51-1:53:52]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a	[]	"bar"
+source	x.json	20	[x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	62617a203d2022247b767d21220a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	efbbbf	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf62617a203d20350a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d2c202262617a223a202262222c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:51:50-1:51:50]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d206d697373696e670a	[x.hcl 1:7:6-1:14:13; x.hcl 1:7:6-1:14:13]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c2022666f6f223a205b7d7d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	efbbbf62617a203d2022247b767d21220a666f6f203d2022626172220a	[]	"bar" baz="from context!"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a0a7b7d2f2f2063	[x.hcl 3:1:13-3:2:14]	none
+source	x.json	7b22666f6f223a2022247b767d222c200d0a2c202262617a223a2022ffc3227d	[x.json 1:1:0-1:2:1; x.json 2:1:18-2:2:19; x.json 2:1:18-2:2:19]	none
+source	x.hcl	6e756c6c	[x.hcl 1:1:0-1:5:4]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c202262617a223a2022ffc3222c2022666f6f223a2022c3a9227d	[x.json 1:26:25-1:31:30; x.json 1:39:38-1:44:43]	none
+source	x.hcl	7d0a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c2022666f6f223a2022247b6d697373696e677d222c2022666f6f223a207d	[x.json 1:55:54-1:56:55]	none
+source	x.hcl	62617a203d2022247b767d21220a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c2022666f6f223a2022626172227d	[x.json 1:26:25-1:31:30]	none
+source	x.hcl	efbbbf	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a202c20efbbbf2c20007d	[x.json 1:1:0-1:2:1; x.json 1:23:22-1:24:23; x.json 1:25:24-1:26:25; x.json 1:25:24-1:26:25]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a666f6f203d202262617222666f6f203d2022c3a9220a	[x.hcl 4:12:32-4:15:35]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a7d	[x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6974656d2062207b7d0a62617a203d206e756c6c0a	[]	"bar" "b"=none
+source	x.json	20	[x.json 1:2:1-1:2:1; x.json 1:2:1-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a62617a203d2022247b767d21220a7b7d	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20; x.hcl 3:1:23-3:4:26]	none
+source	x.json	7b2262617a223a206e756c6c2c2022666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b0d0a2c202262617a223a2022ffc3222c2022666f6f223a205b7d2c2022666f6f223a2022247b767d227d	[x.json 1:1:0-1:2:1; x.json 2:1:3-2:2:4; x.json 2:1:3-2:2:4]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d20226261722262617a203d2022247b767d21220a	[x.hcl 2:12:23-2:15:26; x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a202262222c202262617a223a20352c2022666f6f223a207d	[x.json 1:45:44-1:46:45]	none
+source	x.hcl	666f6f203d2022626172220a0062617a203d206e756c6c0a62617a203d2022247b767d21220a	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b2262617a223a2022ffc3227d	[x.json 1:13:12-1:14:13]	none
+source	x.hcl	0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c20007d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	efbbbf	[x.hcl 1:1:3-1:1:3]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	efbbbf62617a203d20350a6974656d2062207b7d0a6974656d20226122207b0a	[x.hcl 3:10:30-3:11:31]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b2262617a223a2022ffc3222c202262617a223a206e756c6c2c20222f2f223a2022ff227d	[x.json 1:15:14-1:20:19; x.json 1:37:36-1:38:37]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a7b7d	[x.hcl 3:1:26-3:2:27]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:21:20-1:22:21]	none
+source	x.hcl	666f6f203d2022c3a9220a	[]	"é"
+source	x.json	7b22666f6f223a2022247b767d227d	[]	"from context"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c20226974656d223a20317d	[x.json 1:34:33-1:35:34; x.json 1:34:33-1:35:34]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d2c2022666f6f223a2022c3a9227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:38:38-1:38:38]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b2262617a223a20352c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:35:34-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20002c202262617a223a206e756c6c2c20226f74686572223a20317d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a62617a203d2022ffc3220a62617a203d20350a	[x.hcl 4:8:28-4:9:29; x.hcl 4:8:28-4:9:29; x.hcl 5:1:32-5:4:35]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	5b5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c202262617a223a20352c20007d	[x.json 1:1:0-1:2:1; x.json 1:39:38-1:40:39; x.json 1:39:38-1:40:39]	none
+source	x.hcl	6974656d207b7d0a666f6f203d20760d0a666f6f203d20760d0a666f6f203d2022c3a9220a	[x.hcl 3:1:17-3:4:20; x.hcl 4:1:26-4:4:29]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d222c2022666f6f223a2022c3a9222c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:16:15-1:21:20; x.json 1:31:30-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2f2f20636974656d20226122207b0a20206e203d20310a7d0a62617a203d2022ffc3220a	[x.hcl 4:1:35-4:2:36; x.hcl 5:8:44-5:9:45]	none
+source	x.json	7b22666f6f223a205b7d2c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:10:9-1:11:10; x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:33:32-1:33:32]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d20350a666f6f203d200a	[x.hcl 3:1:20-3:4:23; x.hcl 3:7:26-4:1:27]	none
+source	x.json	7b22666f6f223a2022c3a9222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[]	"é" "a"=none "b"=2 "a"=none "b"=2
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a7d0a	[x.hcl 3:1:23-3:2:24]	none
+source	x.json	7b2262617a223a20352c20226f74686572223a20317d	[x.json 1:12:11-1:19:18; x.json 1:22:21-1:23:22]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a666f6f203d2022c3a9220a	[x.hcl 3:1:16-3:4:19]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f223a2022247b767d227d	[x.json 1:92:91-1:97:96]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:38:37-1:39:38]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b007d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a0062617a203d2022247b767d21220a666f6f203d2022626172220a	[x.hcl 4:1:21-4:2:22; x.hcl 4:1:21-4:2:22]	none
+source	x.json		[x.json 1:1:0-1:1:0; x.json 1:1:0-1:1:0]	none
+source	x.hcl	fffe66006f006f00	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1; x.hcl 1:4:3-1:5:4; x.hcl 1:6:5-1:7:6; x.hcl 1:8:7-1:9:8]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c202262617a223a202262222c20002c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:1:0-1:2:1; x.json 1:35:34-1:36:35; x.json 1:35:34-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a7b7d6f74686572203d20310a6f74686572207b7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2f2f206362617a203d20350a62617a203d2022247b767d21220a	[]	"bar" baz="from context!"
+source	x.json	7b222f2f223a2022ff222c202262617a223a202262227d	[x.json 1:23:22-1:24:23]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	7b	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b002c20226974656d223a207b2261223a207b226e223a20317d7d7d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d202262617222	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c2022666f6f223a202c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:36:35-1:37:36; x.json 1:38:37-1:39:38; x.json 1:38:37-1:39:38]	none
+source	x.hcl	2f2f2063	[x.hcl 1:5:4-1:5:4]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a20206e203d20310a7d0a62617a203d2022ffc3220a666f6f203d20760d0a	[x.hcl 5:8:40-5:9:41; x.hcl 5:8:40-5:9:41; x.hcl 6:1:44-6:4:47]	none
+source	x.json	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[]	"a" baz="b"
+source	x.hcl	666f6f203d2022626172220a7b7d666f6f203d200a666f6f203d2022626172220a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	fffe66006f006f00	[x.hcl 1:1:0-1:2:1; x.hcl 1:1:0-1:2:1; x.hcl 1:4:3-1:5:4; x.hcl 1:6:5-1:7:6; x.hcl 1:8:7-1:9:8]	none
+source	x.json	7b22666f6f223a2022626172222c20226f74686572223a20317d	[x.json 1:16:15-1:23:22]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d206e756c6c0a6f74686572207b7d0a00	[x.hcl 4:1:32-4:2:33; x.hcl 4:1:32-4:2:33]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c202262617a223a202262222c202262617a223a2022ffc3222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:101:100-1:102:101; x.json 1:52:51-1:57:56]	none
+source	x.hcl	6974656d20226122207b0a20206e203d20310a7d0a666f6f203d2022626172220a7d0a	[x.hcl 5:1:33-5:2:34]	none
+source	x.json	7b22666f6f223a205b7d7d	[x.json 1:10:9-1:11:10; x.json 1:12:11-1:12:11; x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a0062617a203d206e756c6c0a	[x.hcl 2:1:12-2:2:13; x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b2262617a223a202262222c20efbbbf7d	[x.json 1:14:13-1:15:14; x.json 1:14:13-1:15:14; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a6974656d20226122207b0a20206e203d20310a7d0a	[]	"bar" "a"=1
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a206e756c6c7d	[]	"bar" "a"=1
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b222f2f223a2022ff227d	[x.json 1:11:10-1:12:11]	none
+source	x.hcl	666f6f203d200a0a	[x.hcl 1:7:6-2:1:7]	none
+source	x.json	7b22666f6f223a202261227d2078	[x.json 1:14:13-1:15:14]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a62617a203d2022247b767d21220a2320ff0a	[x.hcl 3:1:26-3:4:29]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c7d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c202262617a223a202262222c202262617a223a2022ffc3227d	[x.json 1:16:15-1:21:20; x.json 1:42:41-1:47:46]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022ffc3220a666f6f203d2022626172220a	[x.hcl 2:8:19-2:9:20; x.hcl 2:8:19-2:9:20; x.hcl 3:1:23-3:4:26]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c2022666f6f223a2022c3a9227d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	666f6f203d2022626172226974656d2062207b7d0a6974656d20226122207b0a20206e203d20310a7d0a	[x.hcl 1:12:11-1:16:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:21:20-1:22:21]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf00	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15; x.hcl 2:2:15-2:3:16]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:16:15-1:21:20; x.json 1:30:29-1:35:34]	none
+source	x.hcl	666f6f203d2022c3a9220a00666f6f203d20760d0a666f6f203d202262617222	[x.hcl 2:1:11-2:2:12; x.hcl 2:1:11-2:2:12]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d	[]	"bar" baz="boop"
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a206e756c6c2c202262617a223a2022ffc3222c20226f74686572223a20317d	[x.json 1:29:28-1:34:33; x.json 1:42:41-1:49:48]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a6974656d2062207b7d0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	6f74686572203d20310a7d0a	[x.hcl 2:1:10-2:2:11]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:26:25-1:26:25]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d200a666f6f203d20760d0a	[x.hcl 2:1:12-2:4:15; x.hcl 2:7:18-3:1:19; x.hcl 3:1:19-3:4:22]	none
+source	x.json	7b22666f6f223a2022626172222c20222f2f223a2022ff222c2022666f6f223a2022c3a9227d	[x.json 1:27:26-1:32:31]	none
+source	x.hcl	62617a203d2022ffc3220a6974656d2062207b7d0a6974656d207b7d0aefbbbf	[x.hcl 1:8:7-1:9:8; x.hcl 1:8:7-1:9:8; x.hcl 4:1:29-4:2:32]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:59:58-1:60:59]	none
+source	x.hcl	7d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c20efbbbf2c2022666f6f223a207d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d20760d0a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c202262617a223a20357d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	6974656d207b7d0a62617a203d2022ffc3220a	[x.hcl 2:8:15-2:9:16; x.hcl 2:8:15-2:9:16]	none
+source	x.json	7b2262617a223a2022ffc3222c200d0a7d	[x.json 1:13:12-1:14:13; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a7b7d7b7d	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a205b7d2c20226f74686572223a20317d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:24:23-1:25:24; x.json 1:38:37-1:38:37]	none
+source	x.hcl	6974656d207b7d0a6f74686572203d20310a2f2f2063	[x.hcl 1:1:0-1:1:0; x.hcl 1:6:5-1:7:6; x.hcl 2:1:8-2:6:13]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c20226974656d223a20312c2022666f6f227d	[x.json 1:1:0-1:2:1; x.json 1:46:45-1:47:46]	none
+source	x.hcl	666f6f203d2022626172220a6974656d207b7d0a62617a203d20350a	[x.hcl 2:6:17-2:7:18]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c202262617a223a2022ffc3227d	[x.json 1:24:23-1:25:24; x.json 1:24:23-1:25:24]	none
+source	x.hcl	666f6f203d206d697373696e670a62617a203d20350a6974656d207b7d0a6f74686572203d20310a	[x.hcl 1:7:6-1:14:13; x.hcl 1:7:6-1:14:13; x.hcl 3:6:27-3:7:28; x.hcl 4:1:30-4:6:35]	none
+source	x.json	7b226f74686572223a20312c202262617a223a202262222c2022666f6f223a202c202262617a223a2022ffc3227d	[x.json 1:33:32-1:34:33]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a2f2f2063	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b2262617a223a202262222c2022666f6f223a2022c3a9222c2022666f6f223a2022247b6d697373696e677d227d	[x.json 1:26:26-1:31:31]	none
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a207d	[x.json 1:23:22-1:24:23]	none
+source	x.hcl	22666f6f22	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c202262617a223a202262222c202262617a223a202262227d	[x.json 1:16:15-1:21:20; x.json 1:40:40-1:45:45]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b22666f6f223a2022626172222c20002c20226974656d223a20312c202262617a223a2022ffc3227d	[x.json 1:16:15-1:17:16; x.json 1:16:15-1:17:16; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	20	[x.hcl 1:2:1-1:2:1]	none
+source	x.json	7b22666f6f223a2022247b6d697373696e677d222c20efbbbf2c2022666f6f222c2022666f6f223a207d	[x.json 1:1:0-1:2:1; x.json 1:23:22-1:24:23; x.json 1:23:22-1:24:23]	none
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	7b2262617a223a2022ffc3222c202262617a223a206e756c6c2c2022666f6f222c202262617a223a20357d	[x.json 1:1:0-1:2:1; x.json 1:33:32-1:34:33]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf0a	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a2320ff0a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a207b2261223a207b226e223a20317d7d2c202262617a223a2022ffc3227d	[]	"bar" baz="��" "a"=1
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022247b767d227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022c3a9220a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:38:37-1:39:38]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a6f74686572203d20310a	[x.hcl 2:1:12-2:4:15]	none
+source	x.json	efbbbf7b22666f6f223a202261227d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	62617a203d20350a2320ff0a	[x.hcl 1:1:0-1:1:0]	none
+source	x.json	7b22666f6f223a2022c3a9222c2022666f6f223a2022626172222c200d0a2c2022666f6f223a207d	[x.json 1:1:0-1:2:1; x.json 2:1:30-2:2:31; x.json 2:1:30-2:2:31]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20312c20efbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:27:26-1:28:27; x.json 1:27:26-1:28:27]	none
+source	x.hcl	666f6f203d200a2320ff0a00	[x.hcl 1:7:6-2:1:7; x.hcl 3:1:11-3:2:12]	none
+source	x.json	7b22666f6f223a2022626172222c202262617a223a20352c2022666f6f223a205b7d7d	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1; x.json 1:34:33-1:35:34; x.json 1:36:35-1:36:35]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9222c20222f2f223a2022ff222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	efbbbf666f6f203d20760d0a666f6f203d20760d0a666f6f203d20760d0a	[x.hcl 2:1:12-2:4:15; x.hcl 3:1:21-3:4:24]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	0a62617a203d20350a666f6f203d206d697373696e670a	[x.hcl 3:7:15-3:14:22; x.hcl 3:7:15-3:14:22]	none
+source	x.json	7b2262617a223a202262227d	[x.json 1:12:11-1:13:12]	none
+source	x.hcl	666f6f203d2022626172220a0a	[]	"bar"
+source	x.json	7b226974656d223a20317d	[x.json 1:10:9-1:11:10; x.json 1:10:9-1:11:10; x.json 1:11:10-1:12:11]	none
+source	x.hcl	666f6f203d2022626172220a	[]	"bar"
+source	x.json	efbbbf	[x.json 1:1:0-1:2:1; x.json 1:1:0-1:2:1]	none
+source	x.hcl	666f6f203d2022626172220aefbbbf	[x.hcl 2:1:12-2:2:15; x.hcl 2:1:12-2:2:15]	none
+source	x.json	7b22666f6f223a2022626172222c200d0a2c202262617a223a206e756c6c7d	[x.json 1:1:0-1:2:1; x.json 2:1:17-2:2:18; x.json 2:1:17-2:2:18]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17]	none
+source	x.json	7b2262617a223a2022ffc3222c202262617a223a20352c200d0a7d	[x.json 1:1:0-1:2:1; x.json 1:23:22-1:24:23]	none
+source	x.hcl	666f6f203d2022626172220a6f74686572203d20310a6f74686572207b7d0a	[x.hcl 2:1:12-2:6:17; x.hcl 3:1:22-3:6:27]	none
+source	x.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172227d	[x.json 1:16:15-1:21:20]	none
+source	x.hcl	666f6f203d2022626172220a62617a203d2022247b767d21220a666f6f203d202262617222666f6f203d202262617222	[x.hcl 3:12:37-3:15:40; x.hcl 3:1:26-3:4:29]	none
+source	x.json	7befbbbf2c20222f2f223a2022ff222c202262617a223a20357d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	666f6f203d2022626172220a7d0a	[x.hcl 2:1:12-2:2:13]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c20226974656d223a207b2261223a207b226e223a20317d7d2c20222f2f223a2022ff227d	[]	"bar" "a"=none "b"=2 "a"=1
+source	x.hcl	666f6f203d2022626172220a666f6f203d2022626172220a6974656d20226122207b0a	[x.hcl 2:1:12-2:4:15; x.hcl 3:10:33-3:11:34]	none
+source	x.json	7befbbbf7d	[x.json 1:1:0-1:2:1; x.json 1:2:1-1:3:2; x.json 1:2:1-1:3:2]	none
+source	x.hcl	6f74686572203d20310a	[x.hcl 1:1:0-1:1:0; x.hcl 1:1:0-1:6:5]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	666f6f203d203c3c450aff0a450a	[x.hcl 2:1:10-2:2:11; x.hcl 2:1:10-2:2:11]	none
+source	x.json	7b22666f6f223a2022626172222c20226974656d223a20317d	[x.json 1:24:23-1:25:24; x.json 1:24:23-1:25:24]	none
+source	x.hcl	7b7d62617a203d20350a6974656d2062207b7d0a	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b2262617a223a206e756c6c7d	[x.json 1:13:12-1:14:13]	none
+source	x.hcl	666f6f203d2022626172220a666f6f203d206d697373696e670a6f74686572203d20310aefbbbf	[x.hcl 2:1:12-2:4:15; x.hcl 4:1:36-4:2:39; x.hcl 4:1:36-4:2:39]	none
+source	x.json	7b22666f6f223a2022626172227d	[]	"bar"
+source	x.hcl	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d	[x.hcl 1:1:0-1:2:1]	none
+source	x.json	7b226f74686572223a20317d	[x.json 1:12:11-1:13:12; x.json 1:2:1-1:9:8]	none
+folder	folder.hcl
+folder	sub
+folder	closed_folder
+file	w0.hcl	empty
+file	w0.json	empty
+file	w1.hcl	20
+file	w1.json	20
+file	w2.hcl	0a
+file	w2.json	0a
+file	w3.hcl	efbbbf
+file	w3.json	efbbbf
+file	w4.hcl	efbbbf666f6f203d202261220a
+file	w4.json	efbbbf666f6f203d202261220a
+file	w5.hcl	efbbbf7b22666f6f223a202261227d
+file	w5.json	efbbbf7b22666f6f223a202261227d
+file	w6.hcl	fffe66006f006f00
+file	w6.json	fffe66006f006f00
+file	w7.hcl	ff
+file	w7.json	ff
+file	w8.hcl	5b5d
+file	w8.json	5b5d
+file	w9.hcl	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d
+file	w9.json	5b7b22666f6f223a202261227d2c207b2262617a223a202262227d5d
+file	w10.hcl	6e756c6c
+file	w10.json	6e756c6c
+file	w11.hcl	22666f6f22
+file	w11.json	22666f6f22
+file	w12.hcl	7b
+file	w12.json	7b
+file	w13.hcl	7d
+file	w13.json	7d
+file	w14.hcl	7b7d
+file	w14.json	7b7d
+file	w15.hcl	7b22666f6f223a202261227d2078
+file	w15.json	7b22666f6f223a202261227d2078
+file	w16.hcl	666f6f203d2022626172220a62617a203d2022626f6f70220a
+file	w16.json	666f6f203d2022626172220a62617a203d2022626f6f70220a
+file	w17.hcl	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d
+file	w17.json	7b22666f6f223a2022626172222c202262617a223a2022626f6f70227d
+file	w18.hcl	666f6f203d203c3c450aff0a450a
+file	w18.json	666f6f203d203c3c450aff0a450a
+file	r0.hcl	666f6f203d2022626172220a7b7d00
+file	r1.json	7b226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d2c2022666f6f222c2022666f6f223a2022c3a9227d
+file	r2.hcl	7d
+file	r3.json	7b22666f6f223a2022626172227d
+file	r4.hcl	7b7d
+file	r5.json	7b22666f6f223a2022626172227d
+file	r6.hcl	666f6f203d2022626172220a7d0a00666f6f203d200a
+file	r7.json	7b22666f6f223a2022c3a9227d
+file	r8.hcl	666f6f203d2022626172220a666f6f203d202262617222666f6f203d206d697373696e670a
+file	r9.json	7b22666f6f223a2022626172227d
+file	r10.hcl	666f6f203d2022626172220a0a666f6f203d2022626172226974656d207b7d0a
+file	r11.json	7b22666f6f223a2022626172227d
+file	r12.hcl	666f6f203d2022626172220a
+file	r13.json	7b22666f6f223a2022626172222c20226974656d223a205b7b2261223a207b7d7d2c207b2262223a207b226e223a20327d7d5d7d
+file	r14.hcl	666f6f203d2022626172220a6f74686572203d20310a666f6f203d2022c3a9220a
+file	r15.json	7b226974656d223a20312c2022666f6f223a207d
+file	r16.hcl	666f6f203d2022626172220a666f6f203d200a
+file	r17.json	7b22666f6f223a2022626172227d
+file	r18.hcl	666f6f203d2022626172220a6f74686572203d20310a6974656d207b7d0a
+file	r19.json	7befbbbf7d
+file	r20.hcl	6f74686572203d20310a666f6f203d2022626172220a7b7d62617a203d20350a
+file	r21.json	7b2262617a223a206e756c6c7d
+file	r22.hcl	666f6f203d2022626172220a2320ff0a
+file	r23.json	7b22666f6f223a2022626172222c200d0a7d
+file	r24.hcl	666f6f203d2022626172220a
+file	r25.json	7b22666f6f223a2022626172222c200d0a2c202262617a223a206e756c6c2c202262617a223a2022ffc3227d
+file	r26.hcl	7d0a6974656d2062207b7d0a6974656d20226122207b0a20206e203d20310a7d0a
+file	r27.json	7b22666f6f223a2022626172222c2022666f6f223a2022626172222c2022666f6f223a202c202262617a223a2022ffc3227d
+file	r28.hcl	666f6f203d2022626172220a6f74686572203d20310aefbbbf
+file	r29.json	7b22666f6f223a2022626172222c2022666f6f223a2022c3a9227d
+file	r30.hcl	666f6f203d2022626172220a0a6f74686572207b7d0a6f74686572203d20310a
+file	r31.json	7b22666f6f223a2022626172222c20226974656d223a20317d
+file	r32.hcl	2320ff0a666f6f203d2022626172227d0a
+file	r33.json	7b22666f6f223a2022626172222c200d0a7d
+file	r34.hcl	2320ff0a666f6f203d206d697373696e670a
+file	r35.json	7b2262617a223a206e756c6c2c202262617a223a2022ffc3222c2022666f6f223a2022c3a9227d
+file	r36.hcl	666f6f203d2022626172220a6974656d2062207b7d0a
+file	r37.json	7b22666f6f223a2022626172222c20226974656d223a20317d
+file	r38.hcl	666f6f203d2022626172220aefbbbf7b7d666f6f203d202262617222
+file	r39.json	7b22666f6f223a2022626172227d
+file	plain	666f6f203d202261220a
+file	text.yaml	666f6f203d202261220a
+file	UP.HCL	666f6f203d202261220a
+file	sub/in.json.hcl	666f6f203d202261220a
+file	.hcl	666f6f203d202261220a
+closed	closed.hcl	666f6f203d202261220a
+closed	closed.json	666f6f203d202261220a
+closed	closed.yaml	666f6f203d202261220a
+link	to_file.hcl	w16.hcl
+link	to_other.json	w16.hcl
+link	to_folder.hcl	sub
+link	to_nothing.hcl	nothing.hcl
+link	to_itself.hcl	to_itself.hcl
+read	w0.hcl	[w0.hcl 1:1:0-1:1:0]	none
+read	w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	none
+read	w1.hcl	[w1.hcl 1:2:1-1:2:1]	none
+read	w1.json	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1]	none
+read	w2.hcl	[w2.hcl 1:1:0-1:1:0]	none
+read	w2.json	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	none
+read	w3.hcl	[w3.hcl 1:1:3-1:1:3]	none
+read	w3.json	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	none
+read	w4.hcl	[]	"a"
+read	w4.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1]	none
+read	w5.hcl	[w5.hcl 1:1:3-1:2:4]	none
+read	w5.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	none
+read	w6.hcl	[w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8]	none
+read	w6.json	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	none
+read	w7.hcl	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	none
+read	w7.json	[w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	none
+read	w8.hcl	[w8.hcl 1:1:0-1:2:1]	none
+read	w8.json	[w8.json 1:1:0-1:2:1]	none
+read	w9.hcl	[w9.hcl 1:1:0-1:2:1]	none
+read	w9.json	[]	"a" baz="b"
+read	w10.hcl	[w10.hcl 1:1:0-1:5:4]	none
+read	w10.json	[w10.json 1:1:0-1:5:4]	none
+read	w11.hcl	[w11.hcl 1:1:0-1:2:1]	none
+read	w11.json	[w11.json 1:1:0-1:6:5]	none
+read	w12.hcl	[w12.hcl 1:1:0-1:2:1]	none
+read	w12.json	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	none
+read	w13.hcl	[w13.hcl 1:1:0-1:2:1]	none
+read	w13.json	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	none
+read	w14.hcl	[w14.hcl 1:1:0-1:2:1]	none
+read	w14.json	[w14.json 1:2:1-1:3:2]	none
+read	w15.hcl	[w15.hcl 1:1:0-1:2:1]	none
+read	w15.json	[w15.json 1:14:13-1:15:14]	none
+read	w16.hcl	[]	"bar" baz="boop"
+read	w16.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	none
+read	w17.hcl	[w17.hcl 1:1:0-1:2:1]	none
+read	w17.json	[]	"bar" baz="boop"
+read	w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	none
+read	w18.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3]	none
+read	r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	none
+read	r1.json	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	none
+read	r2.hcl	[r2.hcl 1:1:0-1:2:1]	none
+read	r3.json	[]	"bar"
+read	r4.hcl	[r4.hcl 1:1:0-1:2:1]	none
+read	r5.json	[]	"bar"
+read	r6.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	none
+read	r7.json	[]	"é"
+read	r8.hcl	[r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15]	none
+read	r9.json	[]	"bar"
+read	r10.hcl	[r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	none
+read	r11.json	[]	"bar"
+read	r12.hcl	[]	"bar"
+read	r13.json	[]	"bar" "a"=none "b"=2
+read	r14.hcl	[r14.hcl 3:1:22-3:4:25]	none
+read	r15.json	[r15.json 1:20:19-1:21:20]	none
+read	r16.hcl	[r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19]	none
+read	r17.json	[]	"bar"
+read	r18.hcl	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+read	r19.json	[r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2]	none
+read	r20.hcl	[r20.hcl 3:1:22-3:2:23]	none
+read	r21.json	[r21.json 1:13:12-1:14:13]	none
+read	r22.hcl	[]	"bar"
+read	r23.json	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	none
+read	r24.hcl	[]	"bar"
+read	r25.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	none
+read	r26.hcl	[r26.hcl 1:1:0-1:2:1]	none
+read	r27.json	[r27.json 1:37:36-1:38:37]	none
+read	r28.hcl	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	none
+read	r29.json	[r29.json 1:16:15-1:21:20]	none
+read	r30.hcl	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+read	r31.json	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24]	none
+read	r32.hcl	[r32.hcl 2:12:15-2:13:16]	none
+read	r33.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1]	none
+read	r34.hcl	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+read	r35.json	[r35.json 1:15:14-1:20:19]	none
+read	r36.hcl	[]	"bar" "b"=none
+read	r37.json	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+read	r38.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	none
+read	r39.json	[]	"bar"
+read	plain	[Unsupported file format: Cannot read from plain: unrecognized file format suffix "".]	none
+read	text.yaml	[Unsupported file format: Cannot read from text.yaml: unrecognized file format suffix ".yaml".]	none
+read	UP.HCL	[]	"a"
+read	sub/in.json.hcl	[]	"a"
+read	./sub/../w16.hcl	[]	"bar" baz="boop"
+read	sub//in.json.hcl	[]	"a"
+read	.hcl	[]	"a"
+read	closed.hcl	[Failed to read configuration: Can't read closed.hcl: open closed.hcl: permission denied.]	none
+read	closed.json	[Failed to read configuration: Can't read closed.json: open closed.json: permission denied.]	none
+read	closed.yaml	[Failed to read configuration: Can't read closed.yaml: open closed.yaml: permission denied.]	none
+read	folder.hcl	[Failed to read configuration: Can't read folder.hcl: read folder.hcl: is a directory.]	none
+read	folder.hcl/	[Failed to read configuration: Can't read folder.hcl/: read folder.hcl/: is a directory.]	none
+read	sub	[Failed to read configuration: Can't read sub: read sub: is a directory.]	none
+read	nothing.hcl	[Configuration file not found: The configuration file nothing.hcl does not exist.]	none
+read	nothing.json	[Configuration file not found: The configuration file nothing.json does not exist.]	none
+read	nothing	[Configuration file not found: The configuration file nothing does not exist.]	none
+read	nothing/x.hcl	[Configuration file not found: The configuration file nothing/x.hcl does not exist.]	none
+read	w16.hcl/x.hcl	[Failed to read configuration: Can't read w16.hcl/x.hcl: open w16.hcl/x.hcl: not a directory.]	none
+read	w16.hcl/	[Failed to read configuration: Can't read w16.hcl/: open w16.hcl/: not a directory.]	none
+read	to_file.hcl	[]	"bar" baz="boop"
+read	to_other.json	[to_other.json 1:1:0-1:4:3; to_other.json 1:1:0-1:4:3]	none
+read	to_folder.hcl	[Failed to read configuration: Can't read to_folder.hcl: read to_folder.hcl: is a directory.]	none
+read	to_nothing.hcl	[Configuration file not found: The configuration file to_nothing.hcl does not exist.]	none
+read	to_itself.hcl	[Failed to read configuration: Can't read to_itself.hcl: open to_itself.hcl: too many levels of symbolic links.]	none
+read	nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.hcl	[Failed to read configuration: Can't read nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.hcl: open nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.hcl: file name too long.]	none
+read	é ".hcl	[Configuration file not found: The configuration file é ".hcl does not exist.]	none
+merge	w18.hcl w9.json	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] []	[w9.json 1:3:2-1:8:7]	none
+merge	w1.hcl	[]	[w1.hcl 1:2:1-1:2:1]	none
+merge	w3.json r2.hcl w3.json	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [r2.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w8.hcl r6.hcl w0.hcl r38.hcl	[w8.hcl 1:1:0-1:2:1] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[r38.hcl 1:1:0-1:4:3]	none
+merge	w1.json w10.hcl r35.json w1.json	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [w10.hcl 1:1:0-1:5:4] []	[r35.json 1:15:14-1:20:19]	none
+merge	w15.hcl w15.hcl	[w15.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r21.json r11.json r30.hcl w8.json	[] [] [] []	[r30.hcl 1:1:0-1:4:3; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	w8.json w16.hcl w10.json	[] [] [w10.json 1:1:0-1:5:4]	[]	"bar" baz="boop"
+merge	r23.json r9.json r5.json w1.hcl	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] [] [] []	[r5.json 1:2:1-1:7:6]	none
+merge	r18.hcl r23.json	[] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	w9.json w9.json	[]	[w9.json 1:17:16-1:22:21; w9.json 1:3:2-1:8:7]	none
+merge	w9.json r23.json r0.hcl	[] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3]	none
+merge	r30.hcl r30.hcl	[]	[r30.hcl 1:1:0-1:4:3; r30.hcl 3:1:13-3:6:18; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; r30.hcl 4:1:22-4:6:27]	none
+merge	w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[no place]	none
+merge	w7.json w18.hcl w7.json	[w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[]	""
+merge	r38.hcl r9.json w14.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [] [w14.hcl 1:1:0-1:2:1]	[r9.json 1:2:1-1:7:6]	none
+merge	r20.hcl r4.hcl r15.json	[r20.hcl 3:1:22-3:2:23] [r4.hcl 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; r20.hcl 1:1:0-1:6:5]	none
+merge	r36.hcl w2.hcl w10.json r16.hcl	[] [] [w10.json 1:1:0-1:5:4] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19]	[r16.hcl 1:1:0-1:4:3]	none
+merge	w10.hcl r11.json	[w10.hcl 1:1:0-1:5:4] []	[]	"bar"
+merge	w12.hcl w17.json w4.hcl r19.json	[w12.hcl 1:1:0-1:2:1] [] [] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2]	[w4.hcl 1:1:3-1:4:6]	none
+merge	w1.hcl w8.hcl r27.json w1.hcl	[] [w8.hcl 1:1:0-1:2:1] [r27.json 1:37:36-1:38:37]	[r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34]	none
+merge	w0.json r35.json r21.json r6.hcl	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [] [] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[r21.json 1:2:1-1:7:6; r35.json 1:15:14-1:20:19; r6.hcl 1:1:0-1:4:3]	none
+merge	r21.json w4.hcl	[] []	[]	"a"
+merge	w1.hcl w10.json w9.json	[] [w10.json 1:1:0-1:5:4] []	[]	"a" baz="b"
+merge	w3.hcl	[]	[w3.hcl 1:1:3-1:1:3]	none
+merge	r38.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[]	"bar"
+merge	r10.hcl	[r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[]	"bar"
+merge	r32.hcl w10.json r32.hcl	[r32.hcl 2:12:15-2:13:16] [w10.json 1:1:0-1:5:4]	[r32.hcl 2:1:4-2:4:7]	none
+merge	w9.json r35.json w9.json	[] []	[r35.json 1:15:14-1:20:19; r35.json 1:28:27-1:33:32; r35.json 1:2:1-1:7:6; w9.json 1:17:16-1:22:21; w9.json 1:3:2-1:8:7]	none
+merge	r0.hcl r21.json w17.json r24.hcl r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [] [] []	[r0.hcl 1:1:0-1:4:3; r24.hcl 1:1:0-1:4:3; w17.json 1:16:15-1:21:20; w17.json 1:2:1-1:7:6]	none
+merge	r22.hcl r11.json r15.json r22.hcl	[] [] [r15.json 1:20:19-1:21:20]	[r11.json 1:2:1-1:7:6; r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; r22.hcl 1:1:0-1:4:3]	none
+merge	w17.json r39.json w4.json	[] [] [w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1]	[r39.json 1:2:1-1:7:6]	none
+merge	r34.hcl w7.json r34.hcl	[] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[r34.hcl 2:1:4-2:4:7; r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	w0.json r7.json w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] []	[]	"é"
+merge	w12.json r33.json w4.json w12.json	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1]	[no place]	none
+merge	w18.json w18.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3]	[no place]	none
+merge	r1.json w9.json r30.hcl	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [] []	[r30.hcl 1:1:0-1:4:3; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	w12.json w13.json w13.hcl	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1] [w13.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r26.hcl w11.json	[r26.hcl 1:1:0-1:2:1] [w11.json 1:1:0-1:6:5]	[no place]	none
+merge	w4.json r29.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] []	[r29.json 1:16:15-1:21:20]	none
+merge	w9.json r37.json	[] []	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6]	none
+merge	w8.hcl w5.hcl r14.hcl w4.hcl	[w8.hcl 1:1:0-1:2:1] [w5.hcl 1:1:3-1:2:4] [r14.hcl 3:1:22-3:4:25] []	[r14.hcl 2:1:12-2:6:17; w4.hcl 1:1:3-1:4:6]	none
+merge	w15.hcl r1.json	[w15.hcl 1:1:0-1:2:1] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[no place]	none
+merge	w9.hcl w18.json	[w9.hcl 1:1:0-1:2:1] [w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3]	[no place]	none
+merge	r9.json w12.json w4.hcl	[] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] []	[w4.hcl 1:1:3-1:4:6]	none
+merge	r10.hcl	[r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[]	"bar"
+merge	r33.json r24.hcl r0.hcl r33.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3]	none
+merge	w7.hcl r33.json r15.json	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20]	none
+merge	w16.hcl r26.hcl r15.json w16.hcl	[] [r26.hcl 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; w16.hcl 1:1:0-1:4:3; w16.hcl 2:1:12-2:4:15]	none
+merge	r11.json r19.json w6.json r10.hcl	[] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[r10.hcl 1:1:0-1:4:3]	none
+merge	r28.hcl	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	[r28.hcl 2:1:12-2:6:17]	none
+merge	r16.hcl r23.json	[r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[]	"bar"
+merge	r29.json	[]	[r29.json 1:16:15-1:21:20]	none
+merge	w10.hcl r0.hcl w14.json	[w10.hcl 1:1:0-1:5:4] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] []	[]	"bar"
+merge	w12.hcl	[w12.hcl 1:1:0-1:2:1]	[w12.hcl 1:1:0-1:1:0]	none
+merge	w18.hcl r18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] []	[r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r16.hcl r6.hcl	[r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[r6.hcl 1:1:0-1:4:3]	none
+merge	r0.hcl w13.hcl r14.hcl r23.json	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [w13.hcl 1:1:0-1:2:1] [r14.hcl 3:1:22-3:4:25] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[r14.hcl 1:1:0-1:4:3; r14.hcl 2:1:12-2:6:17]	none
+merge	w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[no place]	none
+merge	w11.json	[w11.json 1:1:0-1:6:5]	[no place]	none
+merge	w5.hcl w5.hcl	[w5.hcl 1:1:3-1:2:4]	[no place]	none
+merge	w16.json w18.json r9.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3] []	[]	"bar"
+merge	r1.json w18.hcl r39.json w5.json	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [] [w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	[r39.json 1:2:1-1:7:6]	none
+merge	w18.hcl r27.json r19.json w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [r27.json 1:37:36-1:38:37] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2]	[r27.json 1:16:15-1:21:20; r27.json 1:2:1-1:7:6; r27.json 1:30:29-1:35:34; w18.hcl 1:1:0-1:4:3]	none
+merge	w13.hcl w13.hcl	[w13.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w6.json r32.hcl w9.hcl	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [r32.hcl 2:12:15-2:13:16] [w9.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w2.json w2.json	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[no place]	none
+merge	r23.json r28.hcl w8.hcl w10.hcl	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w8.hcl 1:1:0-1:2:1] [w10.hcl 1:1:0-1:5:4]	[r28.hcl 2:1:12-2:6:17]	none
+merge	r7.json	[]	[]	"é"
+merge	r3.json w17.json w8.hcl r3.json	[] [] [w8.hcl 1:1:0-1:2:1]	[r3.json 1:2:1-1:7:6; w17.json 1:2:1-1:7:6]	none
+merge	w5.json w8.hcl r35.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] [w8.hcl 1:1:0-1:2:1] []	[r35.json 1:15:14-1:20:19]	none
+merge	r37.json r34.hcl w12.json	[] [] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[r34.hcl 2:1:4-2:4:7; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	w13.json w13.json	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	[no place]	none
+merge	r28.hcl w13.hcl w17.json r28.hcl	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w13.hcl 1:1:0-1:2:1] []	[r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17; r28.hcl 2:1:12-2:6:17; w17.json 1:2:1-1:7:6]	none
+merge	w14.json r27.json w3.hcl r13.json	[] [r27.json 1:37:36-1:38:37] [] []	[r13.json 1:2:1-1:7:6; r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34]	none
+merge	r36.hcl r17.json r36.hcl	[] []	[r17.json 1:2:1-1:7:6; r36.hcl 1:1:0-1:4:3]	none
+merge	r35.json	[]	[r35.json 1:15:14-1:20:19]	none
+merge	r35.json w7.json	[] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[r35.json 1:15:14-1:20:19]	none
+merge	r12.hcl r14.hcl r31.json	[] [r14.hcl 3:1:22-3:4:25] []	[r14.hcl 1:1:0-1:4:3; r14.hcl 2:1:12-2:6:17; r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24; r31.json 1:2:1-1:7:6]	none
+merge	w5.json r15.json w5.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20]	none
+merge	w5.json w7.hcl r7.json r13.json w5.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [] []	[r13.json 1:2:1-1:7:6]	none
+merge	r25.json w14.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] []	[no place]	none
+merge	r28.hcl	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	[r28.hcl 2:1:12-2:6:17]	none
+merge	r34.hcl w11.json w2.hcl w16.hcl r34.hcl	[] [w11.json 1:1:0-1:6:5] [] []	[r34.hcl 2:1:4-2:4:7; r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17; w16.hcl 1:1:0-1:4:3]	none
+merge	w18.json w14.hcl r39.json r26.hcl w18.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3] [w14.hcl 1:1:0-1:2:1] [] [r26.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	r39.json r39.json	[]	[r39.json 1:2:1-1:7:6]	none
+merge	r13.json r3.json r28.hcl w1.json	[] [] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1]	[r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17; r3.json 1:2:1-1:7:6]	none
+merge	w11.hcl w11.hcl	[w11.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r26.hcl r35.json r26.hcl	[r26.hcl 1:1:0-1:2:1] []	[r35.json 1:15:14-1:20:19]	none
+merge	w9.json r25.json w4.hcl w15.json	[] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [] [w15.json 1:14:13-1:15:14]	[w15.json 1:2:1-1:7:6; w4.hcl 1:1:3-1:4:6]	none
+merge	w12.hcl r24.hcl w13.hcl r31.json w12.hcl	[w12.hcl 1:1:0-1:2:1] [] [w13.hcl 1:1:0-1:2:1] []	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24; r31.json 1:2:1-1:7:6]	none
+merge	w4.json w14.hcl r7.json r15.json w4.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [w14.hcl 1:1:0-1:2:1] [] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17]	none
+merge	w13.json r21.json r25.json w4.hcl w13.json	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1] [] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] []	[]	"a"
+merge	w9.json	[]	[]	"a" baz="b"
+merge	r21.json r5.json r21.json	[] []	[r21.json 1:2:1-1:7:6]	none
+merge	r18.hcl r18.hcl	[]	[r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28; r18.hcl 3:6:27-3:7:28]	none
+merge	w3.json	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	[no place]	none
+merge	w7.hcl w17.hcl w3.json w17.json w7.hcl	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [w17.hcl 1:1:0-1:2:1] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] []	[]	"bar" baz="boop"
+merge	w3.hcl	[]	[w3.hcl 1:1:3-1:1:3]	none
+merge	r20.hcl	[r20.hcl 3:1:22-3:2:23]	[r20.hcl 1:1:0-1:6:5]	none
+merge	w18.json r16.hcl w18.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19]	[]	"bar"
+merge	w9.json	[]	[]	"a" baz="b"
+merge	r33.json w10.hcl	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w10.hcl 1:1:0-1:5:4]	[no place]	none
+merge	r13.json w7.json	[] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[]	"bar" "a"=none "b"=2
+merge	r18.hcl r33.json w17.hcl	[] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w17.hcl 1:1:0-1:2:1]	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	w8.json	[]	[w8.json 1:1:0-1:2:1]	none
+merge	r33.json w8.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] []	[no place]	none
+merge	w1.hcl	[]	[w1.hcl 1:2:1-1:2:1]	none
+merge	r37.json r36.hcl r12.hcl w12.hcl	[] [] [] [w12.hcl 1:1:0-1:2:1]	[r12.hcl 1:1:0-1:4:3; r36.hcl 1:1:0-1:4:3; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	w14.json r10.hcl r28.hcl	[] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	[r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17]	none
+merge	w8.json r4.hcl w7.json r4.hcl	[] [r4.hcl 1:1:0-1:2:1] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[no place]	none
+merge	w7.hcl r5.json r3.json	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [] []	[r3.json 1:2:1-1:7:6]	none
+merge	w4.json w4.json w7.json r13.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] []	[]	"bar" "a"=none "b"=2
+merge	r32.hcl r32.hcl	[r32.hcl 2:12:15-2:13:16]	[r32.hcl 2:1:4-2:4:7]	none
+merge	w5.hcl w5.hcl	[w5.hcl 1:1:3-1:2:4]	[no place]	none
+merge	w3.json	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	[no place]	none
+merge	r13.json r11.json w7.json w17.json	[] [] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] []	[r11.json 1:2:1-1:7:6; w17.json 1:2:1-1:7:6]	none
+merge	w14.hcl	[w14.hcl 1:1:0-1:2:1]	[w14.hcl 1:1:0-1:1:0]	none
+merge	r38.hcl r15.json r38.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; r38.hcl 1:1:0-1:4:3]	none
+merge	w4.json w12.hcl r15.json r9.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [w12.hcl 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20] []	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20; r9.json 1:2:1-1:7:6]	none
+merge	r30.hcl r7.json r16.hcl w9.json	[] [] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] []	[r16.hcl 1:1:0-1:4:3; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; r7.json 1:2:1-1:7:6; w9.json 1:3:2-1:8:7]	none
+merge	r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[]	"bar"
+merge	r1.json r20.hcl r1.json	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [r20.hcl 3:1:22-3:2:23]	[r20.hcl 1:1:0-1:6:5]	none
+merge	w13.json	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	[no place]	none
+merge	r22.hcl r9.json w5.json	[] [] [w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	[r9.json 1:2:1-1:7:6]	none
+merge	r6.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[]	"bar"
+merge	r18.hcl	[]	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r26.hcl r23.json w3.hcl r26.hcl	[r26.hcl 1:1:0-1:2:1] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] []	[no place]	none
+merge	w13.json r21.json r35.json r21.json	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1] [] []	[r21.json 1:2:1-1:7:6; r35.json 1:15:14-1:20:19; r35.json 1:2:1-1:7:6]	none
+merge	r6.hcl r15.json w8.hcl r6.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [r15.json 1:20:19-1:21:20] [w8.hcl 1:1:0-1:2:1]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; r6.hcl 1:1:0-1:4:3]	none
+merge	w17.json	[]	[]	"bar" baz="boop"
+merge	w11.json r12.hcl r28.hcl w15.json w11.json	[w11.json 1:1:0-1:6:5] [] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w15.json 1:14:13-1:15:14]	[r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17; w15.json 1:2:1-1:7:6]	none
+merge	w18.hcl r3.json w12.hcl w10.json w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [] [w12.hcl 1:1:0-1:2:1] [w10.json 1:1:0-1:5:4]	[r3.json 1:2:1-1:7:6; w18.hcl 1:1:0-1:4:3]	none
+merge	r39.json r39.json	[]	[r39.json 1:2:1-1:7:6]	none
+merge	r8.hcl	[r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15]	[]	"bar"
+merge	w8.hcl r25.json	[w8.hcl 1:1:0-1:2:1] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	r0.hcl w1.hcl w12.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [] [w12.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	r14.hcl	[r14.hcl 3:1:22-3:4:25]	[r14.hcl 2:1:12-2:6:17]	none
+merge	w0.json r0.hcl w13.hcl r27.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [w13.hcl 1:1:0-1:2:1] [r27.json 1:37:36-1:38:37]	[r27.json 1:16:15-1:21:20; r27.json 1:2:1-1:7:6; r27.json 1:30:29-1:35:34]	none
+merge	w10.json r0.hcl	[w10.json 1:1:0-1:5:4] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[]	"bar"
+merge	r38.hcl w13.hcl r19.json	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [w13.hcl 1:1:0-1:2:1] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2]	[]	"bar"
+merge	r20.hcl w9.hcl	[r20.hcl 3:1:22-3:2:23] [w9.hcl 1:1:0-1:2:1]	[r20.hcl 1:1:0-1:6:5]	none
+merge	w2.hcl r3.json w12.json	[] [] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[]	"bar"
+merge	r8.hcl w10.hcl r32.hcl r8.hcl	[r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15] [w10.hcl 1:1:0-1:5:4] [r32.hcl 2:12:15-2:13:16]	[r32.hcl 2:1:4-2:4:7; r8.hcl 1:1:0-1:4:3]	none
+merge	w9.hcl r36.hcl r0.hcl	[w9.hcl 1:1:0-1:2:1] [] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3]	none
+merge	r38.hcl r28.hcl r12.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] []	[r12.hcl 1:1:0-1:4:3; r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17]	none
+merge	r35.json w7.hcl r2.hcl r8.hcl	[] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [r2.hcl 1:1:0-1:2:1] [r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15]	[r35.json 1:15:14-1:20:19; r8.hcl 1:1:0-1:4:3]	none
+merge	w7.hcl r25.json	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	w8.hcl r12.hcl w4.hcl w0.json	[w8.hcl 1:1:0-1:2:1] [] [] [w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[w4.hcl 1:1:3-1:4:6]	none
+merge	w17.hcl	[w17.hcl 1:1:0-1:2:1]	[w17.hcl 1:1:0-1:1:0]	none
+merge	w18.hcl w7.hcl w9.json w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] []	[w18.hcl 1:1:0-1:4:3; w9.json 1:3:2-1:8:7]	none
+merge	w2.json w15.hcl r37.json	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1] [w15.hcl 1:1:0-1:2:1] []	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	w6.json r23.json w12.hcl w10.hcl	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] [w12.hcl 1:1:0-1:2:1] [w10.hcl 1:1:0-1:5:4]	[no place]	none
+merge	r29.json w10.json r10.hcl r29.json	[] [w10.json 1:1:0-1:5:4] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[r10.hcl 1:1:0-1:4:3; r29.json 1:16:15-1:21:20; r29.json 1:16:15-1:21:20; r29.json 1:2:1-1:7:6]	none
+merge	r29.json w15.json w1.json r30.hcl	[] [w15.json 1:14:13-1:15:14] [w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] []	[r29.json 1:16:15-1:21:20; r30.hcl 1:1:0-1:4:3; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; w15.json 1:2:1-1:7:6]	none
+merge	r8.hcl w9.json w3.hcl r8.hcl	[r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15] [] []	[r8.hcl 1:1:0-1:4:3; w9.json 1:3:2-1:8:7]	none
+merge	w14.hcl	[w14.hcl 1:1:0-1:2:1]	[w14.hcl 1:1:0-1:1:0]	none
+merge	w7.hcl w9.hcl r25.json	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [w9.hcl 1:1:0-1:2:1] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	r30.hcl r20.hcl w17.json w15.json	[] [r20.hcl 3:1:22-3:2:23] [] [w15.json 1:14:13-1:15:14]	[r20.hcl 1:1:0-1:6:5; r20.hcl 2:1:10-2:4:13; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; w15.json 1:2:1-1:7:6; w17.json 1:2:1-1:7:6]	none
+merge	r9.json r19.json w3.json w17.json	[] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] []	[w17.json 1:2:1-1:7:6]	none
+merge	w7.hcl w7.hcl	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r33.json r0.hcl w12.json r33.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[]	"bar"
+merge	r31.json r24.hcl w7.json	[] [] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[r24.hcl 1:1:0-1:4:3; r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24]	none
+merge	r16.hcl r5.json	[r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] []	[r5.json 1:2:1-1:7:6]	none
+merge	r37.json r37.json	[]	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6]	none
+merge	r31.json w7.json	[] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24]	none
+merge	w14.hcl w1.hcl	[w14.hcl 1:1:0-1:2:1] []	[no place]	none
+merge	r25.json w9.json r23.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[]	"a" baz="b"
+merge	w18.hcl r14.hcl r13.json w15.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [r14.hcl 3:1:22-3:4:25] [] [w15.hcl 1:1:0-1:2:1]	[r13.json 1:2:1-1:7:6; r14.hcl 1:1:0-1:4:3; r14.hcl 2:1:12-2:6:17]	none
+merge	w1.json r4.hcl r0.hcl	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [r4.hcl 1:1:0-1:2:1] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[]	"bar"
+merge	w6.hcl	[w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8]	[w6.hcl 1:1:0-1:1:0]	none
+merge	r34.hcl w11.json	[] [w11.json 1:1:0-1:6:5]	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	w1.json w12.hcl	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [w12.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r25.json r25.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	r26.hcl w9.hcl	[r26.hcl 1:1:0-1:2:1] [w9.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w10.hcl r3.json r22.hcl w15.hcl	[w10.hcl 1:1:0-1:5:4] [] [] [w15.hcl 1:1:0-1:2:1]	[r22.hcl 1:1:0-1:4:3]	none
+merge	r22.hcl r22.hcl	[]	[r22.hcl 1:1:0-1:4:3]	none
+merge	r15.json	[r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20]	none
+merge	r7.json	[]	[]	"é"
+merge	w4.json w14.hcl r28.hcl	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [w14.hcl 1:1:0-1:2:1] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	[r28.hcl 2:1:12-2:6:17]	none
+merge	r17.json r4.hcl r21.json w7.json	[] [r4.hcl 1:1:0-1:2:1] [] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[]	"bar"
+merge	w8.json	[]	[w8.json 1:1:0-1:2:1]	none
+merge	r32.hcl r22.hcl r32.hcl	[r32.hcl 2:12:15-2:13:16] []	[r22.hcl 1:1:0-1:4:3; r32.hcl 2:1:4-2:4:7]	none
+merge	r6.hcl w15.hcl r24.hcl r3.json	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [w15.hcl 1:1:0-1:2:1] [] []	[r24.hcl 1:1:0-1:4:3; r3.json 1:2:1-1:7:6]	none
+merge	w2.hcl r33.json w12.hcl r2.hcl	[] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w12.hcl 1:1:0-1:2:1] [r2.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w8.hcl	[w8.hcl 1:1:0-1:2:1]	[w8.hcl 1:1:0-1:1:0]	none
+merge	r10.hcl	[r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[]	"bar"
+merge	w4.json r34.hcl	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] []	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	w12.json r31.json r5.json w6.json	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [] [] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24; r5.json 1:2:1-1:7:6]	none
+merge	r32.hcl w14.hcl	[r32.hcl 2:12:15-2:13:16] [w14.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w6.json	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	[no place]	none
+merge	w12.hcl w17.json	[w12.hcl 1:1:0-1:2:1] []	[]	"bar" baz="boop"
+merge	w12.hcl r8.hcl r7.json	[w12.hcl 1:1:0-1:2:1] [r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15] []	[r7.json 1:2:1-1:7:6]	none
+merge	r3.json w0.hcl w14.json	[] [] []	[]	"bar"
+merge	r2.hcl r27.json r4.hcl r2.hcl	[r2.hcl 1:1:0-1:2:1] [r27.json 1:37:36-1:38:37] [r4.hcl 1:1:0-1:2:1]	[r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34]	none
+merge	w8.json w16.json	[] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	[no place]	none
+merge	r5.json w0.json w7.json w1.json r5.json	[] [w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] [w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1]	[r5.json 1:2:1-1:7:6]	none
+merge	w15.hcl w3.json w15.hcl	[w15.hcl 1:1:0-1:2:1] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	[no place]	none
+merge	r2.hcl r12.hcl	[r2.hcl 1:1:0-1:2:1] []	[]	"bar"
+merge	w13.hcl w10.json r25.json	[w13.hcl 1:1:0-1:2:1] [w10.json 1:1:0-1:5:4] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	r23.json	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[no place]	none
+merge	r34.hcl	[]	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	w4.hcl r22.hcl r38.hcl	[] [] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[r22.hcl 1:1:0-1:4:3; r38.hcl 1:1:0-1:4:3]	none
+merge	w6.hcl r20.hcl r39.json	[w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8] [r20.hcl 3:1:22-3:2:23] []	[r20.hcl 1:1:0-1:6:5; r39.json 1:2:1-1:7:6]	none
+merge	w4.json w4.json r26.hcl w4.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [r26.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r3.json w13.hcl	[] [w13.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w17.hcl w16.json	[w17.hcl 1:1:0-1:2:1] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	[no place]	none
+merge	w16.json r1.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[no place]	none
+merge	r39.json	[]	[]	"bar"
+merge	r29.json	[]	[r29.json 1:16:15-1:21:20]	none
+merge	r34.hcl	[]	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	w12.hcl r18.hcl w11.json w12.hcl	[w12.hcl 1:1:0-1:2:1] [] [w11.json 1:1:0-1:6:5]	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r27.json w5.hcl	[r27.json 1:37:36-1:38:37] [w5.hcl 1:1:3-1:2:4]	[r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34]	none
+merge	w17.hcl r35.json w8.json w5.json w17.hcl	[w17.hcl 1:1:0-1:2:1] [] [] [w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	[r35.json 1:15:14-1:20:19]	none
+merge	r33.json w2.json r33.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[no place]	none
+merge	r30.hcl w1.json w15.json w9.hcl	[] [w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [w15.json 1:14:13-1:15:14] [w9.hcl 1:1:0-1:2:1]	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; w15.json 1:2:1-1:7:6]	none
+merge	w12.json w7.hcl r14.hcl	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [r14.hcl 3:1:22-3:4:25]	[r14.hcl 2:1:12-2:6:17]	none
+merge	w6.hcl w0.json	[w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8] [w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[no place]	none
+merge	w10.hcl w8.hcl r18.hcl r34.hcl	[w10.hcl 1:1:0-1:5:4] [w8.hcl 1:1:0-1:2:1] [] []	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28; r34.hcl 2:1:4-2:4:7]	none
+merge	w12.json w12.json	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[no place]	none
+merge	r22.hcl r22.hcl	[]	[r22.hcl 1:1:0-1:4:3]	none
+merge	r0.hcl w11.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [w11.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	r30.hcl w11.hcl	[] [w11.hcl 1:1:0-1:2:1]	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	w3.json w14.hcl r25.json r34.hcl w3.json	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [w14.hcl 1:1:0-1:2:1] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] []	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	r11.json w6.hcl w12.hcl r25.json	[] [w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8] [w12.hcl 1:1:0-1:2:1] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[]	"bar"
+merge	w3.json w7.hcl	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r25.json w5.hcl r35.json r18.hcl	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [w5.hcl 1:1:3-1:2:4] [] []	[r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28; r35.json 1:15:14-1:20:19]	none
+merge	w4.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1]	[no place]	none
+merge	r15.json r31.json	[r15.json 1:20:19-1:21:20] []	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20; r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24; r31.json 1:2:1-1:7:6]	none
+merge	r2.hcl r1.json r2.hcl	[r2.hcl 1:1:0-1:2:1] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[no place]	none
+merge	r28.hcl w6.json	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	[r28.hcl 2:1:12-2:6:17]	none
+merge	w6.json r12.hcl w5.hcl w16.json w6.json	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [] [w5.hcl 1:1:3-1:2:4] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	[]	"bar"
+merge	r17.json w9.json r17.json	[] []	[r17.json 1:2:1-1:7:6; w9.json 1:3:2-1:8:7]	none
+merge	r38.hcl w3.hcl w9.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [] [w9.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w0.json r3.json r39.json w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [] []	[r39.json 1:2:1-1:7:6]	none
+merge	r22.hcl r33.json w7.json r11.json	[] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] []	[r11.json 1:2:1-1:7:6]	none
+merge	r3.json r39.json r13.json r13.json	[] [] []	[r13.json 1:2:1-1:7:6; r13.json 1:2:1-1:7:6; r39.json 1:2:1-1:7:6]	none
+merge	w18.json w18.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3]	[no place]	none
+merge	w1.hcl	[]	[w1.hcl 1:2:1-1:2:1]	none
+merge	w0.hcl w0.hcl	[]	[no place]	none
+merge	r35.json	[]	[r35.json 1:15:14-1:20:19]	none
+merge	w4.hcl w4.hcl	[]	[w4.hcl 1:1:3-1:4:6]	none
+merge	r13.json r34.hcl w17.hcl r35.json	[] [] [w17.hcl 1:1:0-1:2:1] []	[r34.hcl 2:1:4-2:4:7; r35.json 1:15:14-1:20:19; r35.json 1:28:27-1:33:32]	none
+merge	w4.json w6.json w3.json r15.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20]	none
+merge	w0.hcl	[]	[w0.hcl 1:1:0-1:1:0]	none
+merge	w7.hcl r31.json	[w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] []	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24]	none
+merge	r33.json	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1]	[no place]	none
+merge	w11.json w2.hcl w11.json	[w11.json 1:1:0-1:6:5] []	[no place]	none
+merge	w1.json w18.hcl w1.json	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[]	""
+merge	r38.hcl r3.json	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] []	[r3.json 1:2:1-1:7:6]	none
+merge	w11.json w1.json r24.hcl w10.hcl	[w11.json 1:1:0-1:6:5] [w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [] [w10.hcl 1:1:0-1:5:4]	[]	"bar"
+merge	r28.hcl w3.hcl r36.hcl	[r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [] []	[r28.hcl 2:1:12-2:6:17; r36.hcl 1:1:0-1:4:3]	none
+merge	r6.hcl w7.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w18.hcl w7.hcl r35.json w0.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [] []	[r35.json 1:15:14-1:20:19; r35.json 1:28:27-1:33:32]	none
+merge	w10.json r36.hcl	[w10.json 1:1:0-1:5:4] []	[]	"bar" "b"=none
+merge	w12.json r6.hcl r21.json r24.hcl w12.json	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [] []	[r24.hcl 1:1:0-1:4:3]	none
+merge	r5.json w17.json	[] []	[w17.json 1:2:1-1:7:6]	none
+merge	r38.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[]	"bar"
+merge	r27.json w2.json r7.json	[r27.json 1:37:36-1:38:37] [w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1] []	[r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34; r7.json 1:2:1-1:7:6]	none
+merge	r39.json w11.json w5.hcl w0.json r39.json	[] [w11.json 1:1:0-1:6:5] [w5.hcl 1:1:3-1:2:4] [w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[r39.json 1:2:1-1:7:6]	none
+merge	r14.hcl	[r14.hcl 3:1:22-3:4:25]	[r14.hcl 2:1:12-2:6:17]	none
+merge	w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[]	""
+merge	r25.json r19.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2]	[no place]	none
+merge	r2.hcl r2.hcl	[r2.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r21.json w1.hcl w16.json w8.json	[] [] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] []	[no place]	none
+merge	w16.hcl w10.json w10.json	[] [w10.json 1:1:0-1:5:4]	[]	"bar" baz="boop"
+merge	w3.hcl w16.json w12.json	[] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[no place]	none
+merge	w15.json w11.hcl r17.json w15.json	[w15.json 1:14:13-1:15:14] [w11.hcl 1:1:0-1:2:1] []	[r17.json 1:2:1-1:7:6; w15.json 1:2:1-1:7:6]	none
+merge	r0.hcl r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3]	none
+merge	r21.json r21.json r21.json	[]	[no place; r21.json 1:2:1-1:7:6; r21.json 1:2:1-1:7:6]	none
+merge	r21.json	[]	[r21.json 1:13:12-1:14:13]	none
+merge	w2.json r4.hcl	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1] [r4.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r38.hcl w4.json r33.json w11.hcl	[r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w11.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	r23.json w5.json r20.hcl r24.hcl	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1] [w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] [r20.hcl 3:1:22-3:2:23] []	[r20.hcl 1:1:0-1:6:5; r24.hcl 1:1:0-1:4:3]	none
+merge	w18.hcl w12.json r37.json w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] []	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6; w18.hcl 1:1:0-1:4:3]	none
+merge	w10.hcl r10.hcl	[w10.hcl 1:1:0-1:5:4] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[]	"bar"
+merge	w8.json w8.json	[]	[no place]	none
+merge	w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0]	[no place]	none
+merge	w16.json r22.hcl w2.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [] [w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[]	"bar"
+merge	w10.hcl r4.hcl w2.hcl r17.json	[w10.hcl 1:1:0-1:5:4] [r4.hcl 1:1:0-1:2:1] [] []	[]	"bar"
+merge	w8.hcl w18.hcl w8.hcl	[w8.hcl 1:1:0-1:2:1] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[]	""
+merge	r29.json r29.json	[]	[r29.json 1:16:15-1:21:20; r29.json 1:16:15-1:21:20; r29.json 1:2:1-1:7:6]	none
+merge	r21.json r13.json r21.json	[] []	[r21.json 1:2:1-1:7:6]	none
+merge	r25.json r25.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18]	[no place]	none
+merge	w12.hcl r22.hcl	[w12.hcl 1:1:0-1:2:1] []	[]	"bar"
+merge	w15.hcl	[w15.hcl 1:1:0-1:2:1]	[w15.hcl 1:1:0-1:1:0]	none
+merge	r32.hcl	[r32.hcl 2:12:15-2:13:16]	[]	"bar"
+merge	w7.json w2.hcl r11.json r10.hcl w7.json	[w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] [] [] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[r10.hcl 1:1:0-1:4:3]	none
+merge	w10.hcl r6.hcl	[w10.hcl 1:1:0-1:5:4] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[]	"bar"
+merge	w18.hcl r15.json w16.hcl w13.hcl w18.hcl	[w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11] [r15.json 1:20:19-1:21:20] [] [w13.hcl 1:1:0-1:2:1]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; w16.hcl 1:1:0-1:4:3; w18.hcl 1:1:0-1:4:3]	none
+merge	w9.hcl r7.json w3.json	[w9.hcl 1:1:0-1:2:1] [] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	[]	"é"
+merge	r27.json	[r27.json 1:37:36-1:38:37]	[r27.json 1:16:15-1:21:20; r27.json 1:30:29-1:35:34]	none
+merge	r14.hcl w4.hcl r18.hcl w1.hcl	[r14.hcl 3:1:22-3:4:25] [] [] []	[r14.hcl 2:1:12-2:6:17; r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28; w4.hcl 1:1:3-1:4:6]	none
+merge	r17.json r6.hcl	[] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[r6.hcl 1:1:0-1:4:3]	none
+merge	r3.json	[]	[]	"bar"
+merge	r15.json r18.hcl r15.json	[r15.json 1:20:19-1:21:20] []	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17; r15.json 1:20:19-1:21:20; r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r20.hcl	[r20.hcl 3:1:22-3:2:23]	[r20.hcl 1:1:0-1:6:5]	none
+merge	w5.hcl w16.json r38.hcl r3.json	[w5.hcl 1:1:3-1:2:4] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] []	[r3.json 1:2:1-1:7:6]	none
+merge	r30.hcl w15.hcl w11.json w6.json	[] [w15.hcl 1:1:0-1:2:1] [w11.json 1:1:0-1:6:5] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	r9.json w2.json	[] [w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[]	"bar"
+merge	r29.json w5.hcl	[] [w5.hcl 1:1:3-1:2:4]	[r29.json 1:16:15-1:21:20]	none
+merge	r32.hcl r21.json w5.json r32.hcl	[r32.hcl 2:12:15-2:13:16] [] [w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	[r32.hcl 2:1:4-2:4:7]	none
+merge	w12.hcl r13.json r25.json w18.json	[w12.hcl 1:1:0-1:2:1] [] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3]	[]	"bar" "a"=none "b"=2
+merge	r26.hcl	[r26.hcl 1:1:0-1:2:1]	[r26.hcl 1:1:0-1:1:0]	none
+merge	r17.json	[]	[]	"bar"
+merge	r25.json w12.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1]	[no place]	none
+merge	r26.hcl r28.hcl r5.json	[r26.hcl 1:1:0-1:2:1] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] []	[r28.hcl 2:1:12-2:6:17; r5.json 1:2:1-1:7:6]	none
+merge	w5.json r18.hcl	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] []	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r13.json	[]	[]	"bar" "a"=none "b"=2
+merge	w8.json r26.hcl w8.json	[] [r26.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w3.json r28.hcl r5.json r0.hcl	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17; r5.json 1:2:1-1:7:6]	none
+merge	r37.json w16.hcl r34.hcl w11.hcl r37.json	[] [] [] [w11.hcl 1:1:0-1:2:1]	[r34.hcl 2:1:4-2:4:7; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6; w16.hcl 1:1:0-1:4:3]	none
+merge	w18.json r9.json	[w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3] []	[]	"bar"
+merge	w3.hcl w9.json r12.hcl w1.hcl	[] [] [] []	[r12.hcl 1:1:0-1:4:3]	none
+merge	r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[]	"bar"
+merge	r37.json r19.json r13.json	[] [r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2] []	[r13.json 1:2:1-1:7:6; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	r24.hcl r20.hcl	[] [r20.hcl 3:1:22-3:2:23]	[r20.hcl 1:1:0-1:6:5; r20.hcl 2:1:10-2:4:13]	none
+merge	r6.hcl r3.json r38.hcl w3.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] []	[r3.json 1:2:1-1:7:6; r38.hcl 1:1:0-1:4:3]	none
+merge	r37.json w6.hcl w18.hcl r37.json r37.json	[] [w6.hcl 1:1:0-1:2:1; w6.hcl 1:1:0-1:2:1; w6.hcl 1:4:3-1:5:4; w6.hcl 1:6:5-1:7:6; w6.hcl 1:8:7-1:9:8] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6; r37.json 1:2:1-1:7:6; w18.hcl 1:1:0-1:4:3]	none
+merge	r1.json r0.hcl r16.hcl r1.json	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19]	[r16.hcl 1:1:0-1:4:3]	none
+merge	w2.hcl r37.json w13.json	[] [] [w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	r5.json w2.hcl r34.hcl	[] [] []	[r34.hcl 2:1:4-2:4:7]	none
+merge	r14.hcl r18.hcl r21.json	[r14.hcl 3:1:22-3:4:25] [] []	[r14.hcl 2:1:12-2:6:17; r18.hcl 1:1:0-1:4:3; r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	w0.json r30.hcl w1.hcl w3.hcl	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [] [] []	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	r25.json w5.hcl r25.json	[r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [w5.hcl 1:1:3-1:2:4]	[no place]	none
+merge	w13.json r0.hcl r33.json w9.hcl	[w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w9.hcl 1:1:0-1:2:1]	[]	"bar"
+merge	w2.json	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[no place]	none
+merge	r14.hcl r14.hcl w12.json r1.json	[r14.hcl 3:1:22-3:4:25] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[r14.hcl 1:1:0-1:4:3; r14.hcl 2:1:12-2:6:17; r14.hcl 2:1:12-2:6:17]	none
+merge	w2.json	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1]	[no place]	none
+merge	r34.hcl	[]	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	r23.json	[r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[no place]	none
+merge	w11.json r37.json r5.json r38.hcl w11.json	[w11.json 1:1:0-1:6:5] [] [] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r38.hcl 1:1:0-1:4:3; r5.json 1:2:1-1:7:6]	none
+merge	r32.hcl w17.json r32.hcl	[r32.hcl 2:12:15-2:13:16] []	[r32.hcl 2:1:4-2:4:7; w17.json 1:2:1-1:7:6]	none
+merge	r6.hcl r5.json	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] []	[r5.json 1:2:1-1:7:6]	none
+merge	w0.json w7.hcl	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r4.hcl w7.hcl r18.hcl w2.hcl	[r4.hcl 1:1:0-1:2:1] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1] [] []	[r18.hcl 2:1:12-2:6:17; r18.hcl 3:6:27-3:7:28]	none
+merge	r27.json r27.json	[r27.json 1:37:36-1:38:37]	[r27.json 1:16:15-1:21:20; r27.json 1:16:15-1:21:20; r27.json 1:2:1-1:7:6; r27.json 1:30:29-1:35:34; r27.json 1:30:29-1:35:34; r27.json 1:39:38-1:44:43]	none
+merge	r34.hcl	[]	[r34.hcl 2:7:10-2:14:17; r34.hcl 2:7:10-2:14:17]	none
+merge	r1.json r15.json r10.hcl	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [r15.json 1:20:19-1:21:20] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[r10.hcl 1:1:0-1:4:3; r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20]	none
+merge	w9.json	[]	[]	"a" baz="b"
+merge	w4.json r4.hcl w7.json	[w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1] [r4.hcl 1:1:0-1:2:1] [w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1]	[no place]	none
+merge	r30.hcl w8.hcl	[] [w8.hcl 1:1:0-1:2:1]	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	r11.json r36.hcl	[] []	[r36.hcl 1:1:0-1:4:3]	none
+merge	r14.hcl	[r14.hcl 3:1:22-3:4:25]	[r14.hcl 2:1:12-2:6:17]	none
+merge	w6.json w3.json r12.hcl	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] []	[]	"bar"
+merge	w9.json	[]	[]	"a" baz="b"
+merge	r20.hcl r11.json w10.json	[r20.hcl 3:1:22-3:2:23] [] [w10.json 1:1:0-1:5:4]	[r11.json 1:2:1-1:7:6; r20.hcl 1:1:0-1:6:5]	none
+merge	r9.json r27.json r22.hcl w18.hcl	[] [r27.json 1:37:36-1:38:37] [] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[r22.hcl 1:1:0-1:4:3; r27.json 1:16:15-1:21:20; r27.json 1:2:1-1:7:6; r27.json 1:30:29-1:35:34; w18.hcl 1:1:0-1:4:3]	none
+merge	r21.json r20.hcl r21.json	[] [r20.hcl 3:1:22-3:2:23]	[r20.hcl 1:1:0-1:6:5; r21.json 1:2:1-1:7:6]	none
+merge	w12.hcl w14.hcl	[w12.hcl 1:1:0-1:2:1] [w14.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w12.json w14.json r30.hcl r28.hcl	[w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [] [] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25]	[r28.hcl 1:1:0-1:4:3; r28.hcl 2:1:12-2:6:17; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	w11.json	[w11.json 1:1:0-1:6:5]	[no place]	none
+merge	w0.json r16.hcl w3.json r34.hcl	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] []	[r34.hcl 2:1:4-2:4:7]	none
+merge	w16.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	[no place]	none
+merge	w7.json r28.hcl w7.json w15.hcl w7.json	[w7.json 1:1:0-1:2:1; w7.json 1:1:0-1:2:1] [r28.hcl 3:1:22-3:2:25; r28.hcl 3:1:22-3:2:25] [w15.hcl 1:1:0-1:2:1]	[r28.hcl 2:1:12-2:6:17]	none
+merge	w3.json r33.json w18.hcl	[w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[]	""
+merge	w11.hcl r30.hcl w11.json r6.hcl	[w11.hcl 1:1:0-1:2:1] [] [w11.json 1:1:0-1:6:5] [r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15]	[r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27; r6.hcl 1:1:0-1:4:3]	none
+merge	w1.hcl w15.json w1.hcl	[] [w15.json 1:14:13-1:15:14]	[]	"a"
+merge	r13.json r25.json r2.hcl r23.json	[] [r25.json 1:1:0-1:2:1; r25.json 2:1:17-2:2:18; r25.json 2:1:17-2:2:18] [r2.hcl 1:1:0-1:2:1] [r23.json 1:14:13-1:15:14; r23.json 1:1:0-1:2:1]	[]	"bar" "a"=none "b"=2
+merge	w5.hcl w5.hcl	[w5.hcl 1:1:3-1:2:4]	[no place]	none
+merge	w6.json r39.json	[w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1] []	[]	"bar"
+merge	r20.hcl w1.hcl	[r20.hcl 3:1:22-3:2:23] []	[r20.hcl 1:1:0-1:6:5]	none
+merge	w2.json w12.json r38.hcl	[w2.json 2:1:1-2:1:1; w2.json 2:1:1-2:1:1] [w12.json 1:1:0-1:2:1; w12.json 1:2:1-1:2:1; w12.json 1:2:1-1:2:1] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15]	[]	"bar"
+merge	w8.hcl r24.hcl r38.hcl w4.json	[w8.hcl 1:1:0-1:2:1] [] [r38.hcl 2:1:12-2:2:15; r38.hcl 2:1:12-2:2:15] [w4.json 1:1:0-1:2:1; w4.json 1:1:0-1:2:1]	[r38.hcl 1:1:0-1:4:3]	none
+merge	w4.hcl r16.hcl w13.hcl w4.hcl	[] [r16.hcl 2:1:12-2:4:15; r16.hcl 2:7:18-3:1:19] [w13.hcl 1:1:0-1:2:1]	[r16.hcl 1:1:0-1:4:3; w4.hcl 1:1:3-1:4:6]	none
+merge	w0.json w14.json w0.json	[w0.json 1:1:0-1:1:0; w0.json 1:1:0-1:1:0] []	[no place]	none
+merge	w11.hcl w14.hcl	[w11.hcl 1:1:0-1:2:1] [w14.hcl 1:1:0-1:2:1]	[no place]	none
+merge	w8.hcl	[w8.hcl 1:1:0-1:2:1]	[w8.hcl 1:1:0-1:1:0]	none
+merge	r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[]	"bar"
+merge	w11.json	[w11.json 1:1:0-1:6:5]	[no place]	none
+merge	r33.json r10.hcl	[r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1] [r10.hcl 3:12:24-3:16:28; r10.hcl 3:1:13-3:4:16]	[]	"bar"
+merge	r2.hcl r37.json w18.json w13.json r2.hcl	[r2.hcl 1:1:0-1:2:1] [] [w18.json 1:1:0-1:4:3; w18.json 1:1:0-1:4:3] [w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	[r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24]	none
+merge	w5.hcl w11.json w6.json w6.json	[w5.hcl 1:1:3-1:2:4] [w11.json 1:1:0-1:6:5] [w6.json 1:1:0-1:2:1; w6.json 1:1:0-1:2:1]	[no place]	none
+merge	r19.json w16.json r39.json w3.hcl	[r19.json 1:1:0-1:2:1; r19.json 1:2:1-1:3:2; r19.json 1:2:1-1:3:2] [w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3] [] []	[]	"bar"
+merge	r6.hcl r14.hcl r27.json r1.json	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [r14.hcl 3:1:22-3:4:25] [r27.json 1:37:36-1:38:37] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[r14.hcl 1:1:0-1:4:3; r14.hcl 2:1:12-2:6:17; r27.json 1:16:15-1:21:20; r27.json 1:2:1-1:7:6; r27.json 1:30:29-1:35:34]	none
+merge	r24.hcl w14.json w18.hcl	[] [] [w18.hcl 2:1:10-2:2:11; w18.hcl 2:1:10-2:2:11]	[w18.hcl 1:1:0-1:4:3]	none
+merge	r6.hcl r20.hcl w12.hcl w10.hcl	[r6.hcl 2:1:12-2:2:13; r6.hcl 3:1:14-3:2:15] [r20.hcl 3:1:22-3:2:23] [w12.hcl 1:1:0-1:2:1] [w10.hcl 1:1:0-1:5:4]	[r20.hcl 1:1:0-1:6:5; r20.hcl 2:1:10-2:4:13]	none
+merge	w17.hcl r5.json r13.json r34.hcl	[w17.hcl 1:1:0-1:2:1] [] [] []	[r13.json 1:2:1-1:7:6; r34.hcl 2:1:4-2:4:7]	none
+merge	w10.hcl	[w10.hcl 1:1:0-1:5:4]	[w10.hcl 1:1:0-1:1:0]	none
+merge	r0.hcl r0.hcl	[r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3]	none
+merge	w5.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1]	[no place]	none
+merge	r3.json r3.json	[]	[r3.json 1:2:1-1:7:6]	none
+merge	w15.json r5.json w15.json	[w15.json 1:14:13-1:15:14] []	[r5.json 1:2:1-1:7:6; w15.json 1:2:1-1:7:6]	none
+merge	w14.json r26.hcl r33.json	[] [r26.hcl 1:1:0-1:2:1] [r33.json 1:14:13-1:15:14; r33.json 1:1:0-1:2:1]	[no place]	none
+merge	r26.hcl	[r26.hcl 1:1:0-1:2:1]	[r26.hcl 1:1:0-1:1:0]	none
+merge	w16.json	[w16.json 1:1:0-1:4:3; w16.json 1:1:0-1:4:3]	[no place]	none
+merge	w17.hcl r30.hcl r11.json	[w17.hcl 1:1:0-1:2:1] [] []	[r11.json 1:2:1-1:7:6; r30.hcl 3:1:13-3:6:18; r30.hcl 4:1:22-4:6:27]	none
+merge	w1.json w3.json	[w1.json 1:2:1-1:2:1; w1.json 1:2:1-1:2:1] [w3.json 1:1:0-1:2:1; w3.json 1:1:0-1:2:1]	[no place]	none
+merge	w10.hcl w15.json	[w10.hcl 1:1:0-1:5:4] [w15.json 1:14:13-1:15:14]	[]	"a"
+merge	w1.hcl w3.hcl w7.hcl	[] [] [w7.hcl 1:1:0-1:2:1; w7.hcl 1:1:0-1:2:1]	[no place]	none
+merge	r15.json r37.json w15.hcl	[r15.json 1:20:19-1:21:20] [] [w15.hcl 1:1:0-1:2:1]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:20:19-1:21:20; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6]	none
+merge	w4.hcl r35.json r37.json	[] [] []	[r35.json 1:15:14-1:20:19; r35.json 1:28:27-1:33:32; r37.json 1:24:23-1:25:24; r37.json 1:24:23-1:25:24; r37.json 1:2:1-1:7:6]	none
+merge	w12.hcl w5.hcl	[w12.hcl 1:1:0-1:2:1] [w5.hcl 1:1:3-1:2:4]	[no place]	none
+merge	w3.hcl	[]	[w3.hcl 1:1:3-1:1:3]	none
+merge	w5.json r31.json w13.json	[w5.json 1:1:0-1:2:1; w5.json 1:1:0-1:2:1] [] [w13.json 1:1:0-1:2:1; w13.json 1:1:0-1:2:1]	[r31.json 1:24:23-1:25:24; r31.json 1:24:23-1:25:24]	none
+merge	r1.json	[r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45]	[no place]	none
+merge	w13.hcl r26.hcl r8.hcl w2.hcl w13.hcl	[w13.hcl 1:1:0-1:2:1] [r26.hcl 1:1:0-1:2:1] [r8.hcl 2:12:23-2:15:26; r8.hcl 2:1:12-2:4:15] []	[]	"bar"
+merge	w8.hcl	[w8.hcl 1:1:0-1:2:1]	[w8.hcl 1:1:0-1:1:0]	none
+merge	w17.hcl w15.json r1.json r15.json	[w17.hcl 1:1:0-1:2:1] [w15.json 1:14:13-1:15:14] [r1.json 1:1:0-1:2:1; r1.json 1:45:44-1:46:45] [r15.json 1:20:19-1:21:20]	[r15.json 1:10:9-1:11:10; r15.json 1:10:9-1:11:10; r15.json 1:13:12-1:18:17]	none
+merge	w4.hcl r32.hcl r0.hcl	[] [r32.hcl 2:12:15-2:13:16] [r0.hcl 2:1:12-2:2:13; r0.hcl 2:3:14-2:4:15]	[r0.hcl 1:1:0-1:4:3; r32.hcl 2:1:4-2:4:7]	none

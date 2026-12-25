@@ -107,6 +107,7 @@ priv struct ReadBody {
 }
 
 /// A body that is not read yet, and its index in the result.
+@derive(Copy)
 priv struct WaitingBody<B> { body: B, at: u64 }
 
 /// Adds all of the diagnostics, and gives the number of the list.

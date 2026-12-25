@@ -110,7 +110,7 @@ priv fn cycles_of(g: Graph) -> Vec<Vec<u64>> {
 priv fn short_name(name: str) -> str {
     if !name.starts_with("blood$") { return name.clone() }
     let rest = name.split("$")[1]
-    let i = rest.find("_") catch { _ => { return rest.clone() } }
+    let i = rest.find("_") catch { std.NotFound => { return rest.clone() } }
     if rest[i + 1..].starts_with(rest[0..i]) { rest[i + 1..].clone() } else { rest.clone() }
 }
 
@@ -145,7 +145,16 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() < 2 { return 2 }
         let code: Vec<str> = [args[i].clone() for i in 1..args.len()]
-        let unknown = run(args[0], code) catch { _ => { return 2 } }
+        let unknown = run(args[0], code) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.write_out("Cannot read or write a file: ${kind.message()}\n") ?? {}
+                return 2
+            },
+            std.Malformed => {
+                std.sys.Stdio.write_out("A file is not valid UTF-8.\n") ?? {}
+                return 2
+            },
+        }
         if unknown == 0 { 0 } else { 1 }
     }
 }

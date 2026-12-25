@@ -1,0 +1,51 @@
+/// The contents of a file in either syntax.
+namespace hcl.file
+
+/// The body of a file, or of a block in it. Read it with a schema, as
+/// [[hcl.AnyBody]] describes, or decode it.
+///
+/// Bodies of both syntaxes have this one type, so [[hcl.Merged]] can join files of
+/// both.
+pub enum FileBody { Native(hcl.Body), Json(hcl.JsonBody) }
+
+/// The body of one syntax.
+priv trait InFile { fn in_file(move b: Self) -> FileBody from { b } }
+
+impl InFile for hcl.Body { fn in_file(move b: hcl.Body) -> FileBody { .Native(move b) } }
+
+impl InFile for hcl.JsonBody { fn in_file(move b: hcl.JsonBody) -> FileBody { .Json(move b) } }
+
+impl hcl.AnyBody for FileBody {
+    fn content(move b: FileBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<FileBody>> { match move b { .Native(body) => content_in_file<hcl.Body>(move body, schema), .Json(body) => content_in_file<hcl.JsonBody>(move body, schema) } }
+
+    fn partial_content(move b: FileBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<FileBody>> { match move b { .Native(body) => partial_in_file<hcl.Body>(move body, schema), .Json(body) => partial_in_file<hcl.JsonBody>(move body, schema) } }
+
+    fn just_attributes(move b: FileBody) -> hcl.Outcome<Vec<hcl.Attribute>> { match move b { .Native(body) => hcl.Body.just_attributes(move body), .Json(body) => hcl.JsonBody.just_attributes(move body) } }
+
+    fn missing_item_range(b: FileBody) -> Option<hcl.Range> { match b { .Native(body) => body.missing_item_range(), .Json(body) => body.missing_item_range() } }
+
+    fn is_unknown(b: FileBody) -> bool { match b { .Native(body) => body.is_unknown(), .Json(body) => body.is_unknown() } }
+
+    fn value_marks(b: FileBody) -> cty.Marks { match b { .Native(body) => body.value_marks(), .Json(body) => body.value_marks() } }
+}
+
+priv fn content_in_file<B: hcl.AnyBody + InFile>(move body: B, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<FileBody>> from { body } {
+    let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<B>(move body, schema)
+    hcl.Outcome { value: contents_in_file<B>(move value), diagnostics }
+}
+
+priv fn partial_in_file<B: hcl.AnyBody + InFile>(move body: B, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<FileBody>> from { body } {
+    let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<B>(move body, schema)
+    hcl.Outcome { value: hcl.Partial { content: contents_in_file<B>(move content), rest: InFile.in_file<B>(move rest) }, diagnostics }
+}
+
+/// The same contents, but each block has a body of the type [[FileBody]].
+priv fn contents_in_file<B: InFile>(move content: hcl.Content<B>) -> hcl.Content<FileBody> from { content } {
+    let hcl.Content { attributes, blocks } = move content
+    let out: Vec<hcl.Block<FileBody>> = Vec.with_capacity(blocks.len())
+    for block in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+        out.push(hcl.Block { type_name, labels, body: InFile.in_file<B>(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}

@@ -1,0 +1,39 @@
+/// The two syntaxes of configuration files.
+namespace hcl.file
+
+/// A syntax of configuration files.
+@derive(Copy, Eq, Show)
+pub enum Syntax {
+    /// The native syntax of HCL. See [[hcl.parse]].
+    Native,
+    /// The JSON syntax. See [[hcl.parse_json]].
+    Json,
+}
+
+/// The syntax that the extension of the file name selects: `.hcl` for the native
+/// syntax, and `.json` for the JSON syntax. The case of the letters does not
+/// matter. Another extension gives an error diagnostic without a place.
+pub fn Syntax.of_file(filename: str) -> Syntax fails { hcl.Diagnostic } {
+    let suffix = std.text.lower(extension(filename))
+    match suffix {
+        ".hcl" => .Native,
+        ".json" => .Json,
+        _ => fail file_error("Unsupported file format", "Cannot read from $filename: unrecognized file format suffix ${cty.quoted(suffix)}."),
+    }
+}
+
+/// The last part of the path from its last dot, or nothing if it has no dot. The
+/// functions for paths in `std` give no extension for a name such as `.hcl`.
+priv fn extension(path: str) -> str from {} {
+    let bytes: [u8] = path
+    let at = bytes.len()
+    while at > 0 {
+        at = at - 1
+        if bytes[at] == '/' { break }
+        if bytes[at] == '.' { return path[at..].clone() }
+    }
+    ""
+}
+
+/// An error about a whole file, so it has no place in the source.
+priv fn file_error(move summary: str, move detail: str) -> hcl.Diagnostic from {} { hcl.Diagnostic { severity: .Error, summary, detail, subject: .None, context: .None } }

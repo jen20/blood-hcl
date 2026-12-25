@@ -1,0 +1,61 @@
+/// Decodes a file to a struct in one call.
+namespace hcl.file
+
+/// The result of a decode of a file to a struct.
+pub struct DecodedFile<T> {
+    /// It is none if and only if there is an error.
+    pub value: Option<T>,
+    /// The bodies for the fields of the type [[hcl.KeptBody]].
+    pub kept: hcl.KeptBodies<FileBody>,
+    pub diagnostics: hcl.Diagnostics,
+    /// The file, so that a [[hcl.DiagnosticWriter]] can show its lines. It is none
+    /// if there are no diagnostics, or if the file was not read or parsed.
+    pub source: Option<hcl.SourceFile>,
+}
+
+/// The struct. If there is an error, this fails with all the diagnostics. Without
+/// an error, it drops the warnings and the kept bodies.
+pub fn DecodedFile.get<T>(move d: DecodedFile<T>) -> T from { d } fails { hcl.Diagnostics } {
+    let DecodedFile { value, diagnostics, .. } = move d
+    let .Some(made) = value else { fail move diagnostics }
+    move made
+}
+
+/// Reads a file, and decodes it to a struct with `@derive(hcl.Decode)`. The
+/// extension of the file selects the syntax, as [[Syntax.of_file]] describes.
+///
+/// ```blood
+/// let config: Config = hcl.file.decode_file<Config>("main.hcl", hcl.EvalContext.new()).get()?
+/// ```
+///
+/// If the source has errors, the result has only those, and the decode does not
+/// start.
+pub fn decode_file<T: hcl.Decode + std.Storable>(path: str, ctx: hcl.EvalContext) -> DecodedFile<T> from {} needs { std.sys.Fs } { decode_file_with<T, hcl.NoFunctions>(path, ctx, hcl.NoFunctions {}) }
+
+/// The same as [[decode_file]], but the expressions can call functions.
+pub fn decode_file_with<T: hcl.Decode + std.Storable, F: hcl.Functions>(path: str, ctx: hcl.EvalContext, functions: F) -> DecodedFile<T> from {} needs { std.sys.Fs } {
+    let src = read(path) catch { d => { return without_file<T>(move d) } }
+    decode_with<T, F>(src, path, ctx, functions)
+}
+
+/// Decodes the source of a file, as [[decode_file]] does. This does not open the
+/// file. Its name selects the syntax, and is in the diagnostics.
+pub fn decode<T: hcl.Decode + std.Storable>(src: [u8], filename: str, ctx: hcl.EvalContext) -> DecodedFile<T> from {} { decode_with<T, hcl.NoFunctions>(src, filename, ctx, hcl.NoFunctions {}) }
+
+/// The same as [[decode]], but the expressions can call functions.
+pub fn decode_with<T: hcl.Decode + std.Storable, F: hcl.Functions>(src: [u8], filename: str, ctx: hcl.EvalContext, functions: F) -> DecodedFile<T> from {} {
+    let syntax = Syntax.of_file(filename) catch { d => { return without_file<T>(move d) } }
+    let hcl.Outcome { value: body, diagnostics } = parse(src, filename, syntax)
+    if diagnostics.has_errors() {
+        let source = source_file(src, body)
+        return DecodedFile { value: .None, kept: hcl.KeptBodies.new<FileBody>(), diagnostics, source: .Some(move source) }
+    }
+    let hcl.DecodedStruct { value, kept, diagnostics: found } = hcl.decode_with<T, FileBody, F>(move body, ctx, functions)
+    diagnostics.items.append_move(move found.items)
+    // The decode took the body apart. A copy for each decode would cost more than
+    // a second parse for those with diagnostics.
+    let source: Option<hcl.SourceFile> = if diagnostics.items.len() == 0 { .None } else { .Some(source_file(src, parse(src, filename, syntax).value)) }
+    DecodedFile { value, kept, diagnostics, source }
+}
+
+priv fn without_file<T>(move d: hcl.Diagnostic) -> DecodedFile<T> from {} { DecodedFile { value: .None, kept: hcl.KeptBodies.new<FileBody>(), diagnostics: hcl.Diagnostics { items: [move d] }, source: .None } }

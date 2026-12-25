@@ -1,0 +1,338 @@
+/// Building a value from its parts.
+namespace cty
+
+/// Builds a value of a given type from its parts, in the order in which a decoder
+/// reads them. There is one call for each part, so nested input needs no
+/// recursion:
+///
+/// ```blood
+/// let b = cty.ValueBuilder.new(.List(.String))
+/// b.open()?
+/// b.put(cty.Value.string("a"))?
+/// b.close()?
+/// let list = b.finish()?
+/// ```
+///
+/// The parts share one table of types, and none of them has a copy of its type. So
+/// the memory grows with the number of parts and the size of the type, and not
+/// with the product of both. The parts cannot have marks.
+pub struct ValueBuilder {
+    priv table: TypeTable,
+    /// The type of the next value, or none if there can be no value now.
+    priv next: Option<u64>,
+    priv open: Vec<OpenPart>,
+    /// The type and the contents of the whole value.
+    priv done: Option<(u64, Data)>,
+    /// How many elements can still come from the lengths of unknown lists.
+    priv spare: u64,
+}
+
+/// A list, map, set, tuple or object that is not complete.
+priv struct OpenPart {
+    ty: u64,
+    /// The values in it that are done, and their types. For an object, there is a
+    /// place for each attribute from the start.
+    items: Vec<Data>,
+    types: Vec<u64>,
+    /// The keys of a map.
+    keys: Vec<str>,
+    /// Which attributes of an object are done.
+    has: Vec<bool>,
+    /// The attribute of an object that is next, or was the last one.
+    at: u64,
+}
+
+/// What the type of the next value of a [[ValueBuilder]] is.
+@derive(Copy, Eq)
+pub enum Wanted {
+    /// Any value. [[ValueBuilder.set_type]] gives its type.
+    Dynamic,
+    String,
+    Number,
+    Bool,
+    List,
+    Map,
+    Set,
+    /// A tuple with this number of elements.
+    Tuple(u64),
+    /// An object with this number of attributes.
+    Object(u64),
+}
+
+/// The reason why a [[ValueBuilder]] does not accept a call.
+@derive(Eq)
+pub enum BuildError {
+    /// The type does not allow this part, or it is not the turn of such a part.
+    WrongType,
+    /// The value has marks.
+    Marked,
+    /// The object type has no attribute with that name.
+    NoSuchAttribute,
+    /// The object already has that attribute.
+    DuplicateAttribute,
+    /// Some parts are missing.
+    Incomplete,
+    /// The elements of a collection have different types. These are the first two
+    /// that differ.
+    Mixed { first: Type, second: Type },
+}
+
+/// Starts a value of the type. Optional attributes in the type do not matter: the
+/// value needs all of them.
+pub fn ValueBuilder.new(ty: Type) -> ValueBuilder {
+    let table = new_table()
+    let next = add_type(mut table, ty.without_optional_attributes())
+    ValueBuilder { table: move table, next: .Some(next), open: [], done: .None, spare: MAX_LIST_FROM_LENGTH }
+}
+
+/// The type of the next value. There is none if the next call has to be
+/// [[ValueBuilder.key]], [[ValueBuilder.close]] or [[ValueBuilder.finish]].
+pub fn ValueBuilder.wanted(b: ValueBuilder) -> Option<Wanted> {
+    let .Some(id) = b.next else { return .None }
+    .Some(match node_at(b.table, id) {
+        .Dynamic => .Dynamic,
+        .String => .String,
+        .Number => .Number,
+        .Bool => .Bool,
+        .List(_) => .List,
+        .Map(_) => .Map,
+        .Set(_) => .Set,
+        .Tuple(types) => .Tuple(types.len()),
+        .Object { types, .. } => .Object(types.len()),
+    })
+}
+
+/// Gives the type of the next value, where the type is dynamic so far. The other
+/// type can be or contain the dynamic type.
+pub fn ValueBuilder.set_type(mut b: ValueBuilder, ty: Type) fails { BuildError } {
+    if !(b.wanted() is .Some(.Dynamic)) { fail BuildError.WrongType }
+    b.next = .Some(add_type(mut b.table, ty.without_optional_attributes()))
+}
+
+/// Takes a known string, number or bool as the next value.
+pub fn ValueBuilder.put(mut b: ValueBuilder, move v: Value) fails { BuildError } {
+    let fits = match b.wanted() { .Some(.String) => v.ty is .String, .Some(.Number) => v.ty is .Number, .Some(.Bool) => v.ty is .Bool, _ => false }
+    if !fits { fail BuildError.WrongType }
+    if v.is_marked() { fail BuildError.Marked }
+    if v.is_null() || !v.is_known() { fail BuildError.WrongType }
+    let Value { data, .. } = move v
+    b.put_data(move data)?
+}
+
+/// Takes a null value of the wanted type as the next value.
+pub fn ValueBuilder.put_null(mut b: ValueBuilder) fails { BuildError } { b.put_data(.Null)? }
+
+/// Takes an unknown value of the wanted type as the next value.
+pub fn ValueBuilder.put_unknown(mut b: ValueBuilder) fails { BuildError } { b.put_data(.Unknown(no_refinement()))? }
+
+/// Takes the result of [[Refinements.finish]] as the next value. The refinements
+/// must come from [[ValueBuilder.refine]].
+///
+/// Refinements can turn an unknown list into a known one with up to 1024 unknown
+/// elements, so a few bytes of input for each list could need a lot of memory. In
+/// one builder, at most 1024 elements come from this. After that, such a list
+/// stays unknown, but its length is known.
+pub fn ValueBuilder.put_refined(mut b: ValueBuilder, move r: Refinements) fails { BuildError } {
+    let kind = b.next_kind()?
+    if r.value.ty != kind || r.value.is_known() { fail BuildError.WrongType }
+    if !r.marks.is_empty() { fail BuildError.Marked }
+    if r.null is .Some(false) && kind is .List(_) {
+        if r.limits is .Some(.Length { min, max: .Some(max) }) && min == max && min <= MAX_LIST_FROM_LENGTH {
+            if min > b.spare {
+                b.put_data(.Unknown(Refinement { not_null: true, limits: [.Length { min, max: .Some(max) }] }))?
+                return
+            }
+            b.spare = b.spare - min
+        }
+    }
+    let Value { data, .. } = r.finish()
+    b.put_data(move data)?
+}
+
+/// Starts the refinements of an unknown value for [[ValueBuilder.put_refined]].
+/// The type of this value shows only the kind of the wanted type, so that this
+/// takes the same time for each type.
+pub fn ValueBuilder.refine(b: ValueBuilder) -> Refinements fails { BuildError } { Value.unknown(b.next_kind()?).refine() }
+
+/// A small type of the same kind as the wanted one.
+priv fn ValueBuilder.next_kind(b: ValueBuilder) -> Type fails { BuildError } {
+    match b.wanted() {
+        .Some(.Dynamic) => .Dynamic,
+        .Some(.String) => .String,
+        .Some(.Number) => .Number,
+        .Some(.Bool) => .Bool,
+        .Some(.List) => .List(Type.Dynamic),
+        .Some(.Map) => .Map(Type.Dynamic),
+        .Some(.Set) => .Set(Type.Dynamic),
+        .Some(.Tuple(_)) => .Tuple([]),
+        .Some(.Object(_)) => Type.object([]),
+        .None => fail BuildError.WrongType,
+    }
+}
+
+/// Starts a list, map, set, tuple or object as the next value. The calls after this
+/// give its parts, up to [[ValueBuilder.close]]. In a map or object, each value
+/// needs a [[ValueBuilder.key]] before it.
+pub fn ValueBuilder.open(mut b: ValueBuilder) fails { BuildError } {
+    let .Some(ty) = b.next else { fail BuildError.WrongType }
+    let part = OpenPart { ty, items: [], types: [], keys: [], has: [], at: 0 }
+    match b.wanted() {
+        .Some(.List) | .Some(.Set) | .Some(.Map) | .Some(.Tuple(_)) => (),
+        .Some(.Object(n)) => {
+            part.items = Vec.with_capacity<Data>(n)
+            for _ in 0..n { part.items.push(Data.Null) }
+            part.types = Vec.filled(n, 0u64)
+            part.has = Vec.filled(n, false)
+        },
+        _ => fail BuildError.WrongType,
+    }
+    b.open.push(move part)
+    b.next = next_part(b.table, b.open[b.open.len() - 1])
+}
+
+/// The type of the next value in an open one, if it needs no key.
+priv fn next_part(table: TypeTable, part: OpenPart) -> Option<u64> {
+    match node_at(table, part.ty) {
+        .List(e) => .Some(e),
+        .Set(e) => .Some(e),
+        .Tuple(types) => if part.items.len() < types.len() { .Some(types[part.items.len()]) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Gives the key of the next value in a map, or its name in an object. A map gets
+/// its keys in NFC, and the last value for a key counts. A name must be the same as
+/// in the type, which is in NFC.
+pub fn ValueBuilder.key(mut b: ValueBuilder, name: str) fails { BuildError } {
+    if b.open.len() == 0 || b.next.is_some() { fail BuildError.WrongType }
+    let last = b.open.len() - 1
+    match node_at(b.table, b.open[last].ty) {
+        .Map(e) => {
+            b.next = .Some(e)
+            b.open[last].keys.push(name.clone())
+        },
+        .Object { names, types, .. } => {
+            let .Some(at) = find_normal_name(names, name) else { fail BuildError.NoSuchAttribute }
+            if b.open[last].has[at] { fail BuildError.DuplicateAttribute }
+            b.next = .Some(types[at])
+            b.open[last].at = at
+        },
+        _ => fail BuildError.WrongType,
+    }
+}
+
+priv fn ValueBuilder.put_data(mut b: ValueBuilder, move data: Data) fails { BuildError } {
+    let .Some(ty) = b.next else { fail BuildError.WrongType }
+    b.store(ty, move data)
+}
+
+/// Puts a value in its place, in the value around it if there is one.
+priv fn ValueBuilder.store(mut b: ValueBuilder, ty: u64, move data: Data) {
+    if b.open.len() == 0 {
+        b.done = .Some((ty, move data))
+        b.next = .None
+        return
+    }
+    let last = b.open.len() - 1
+    let at = b.open[last].at
+    if at < b.open[last].has.len() {
+        b.open[last].items[at] = move data
+        b.open[last].types[at] = ty
+        b.open[last].has[at] = true
+    } else {
+        b.open[last].items.push(move data)
+        b.open[last].types.push(ty)
+    }
+    b.next = next_part(b.table, b.open[last])
+}
+
+/// Ends the value that [[ValueBuilder.open]] started last. An element of the
+/// dynamic type is null or unknown, and it takes the type of the others, as for
+/// [[Value.list]].
+pub fn ValueBuilder.close(mut b: ValueBuilder) fails { BuildError } {
+    if b.open.len() == 0 { fail BuildError.WrongType }
+    let last = b.open.len() - 1
+    let complete = match node_at(b.table, b.open[last].ty) {
+        .Tuple(types) => b.open[last].items.len() == types.len(),
+        .Object { .. } => !b.open[last].has.contains(false),
+        .Map(_) => b.next.is_none(),
+        _ => true,
+    }
+    if !complete { fail BuildError.Incomplete }
+    let part = b.open.pop() ?? { fail BuildError.WrongType }
+    let (ty, data) = b.closed(move part)?
+    b.store(ty, move data)
+}
+
+/// The type and the contents of a complete value.
+priv fn ValueBuilder.closed(mut b: ValueBuilder, move part: OpenPart) -> (u64, Data) fails { BuildError } {
+    let OpenPart { ty, items, types, keys, .. } = move part
+    let kind = b.closed_kind(ty)
+    if kind is .Tuple(_) | .Object(_) {
+        let same = match node_at(b.table, ty) { .Tuple(old) => old == types, .Object { types: old, .. } => old == types, _ => true }
+        if same { return (ty, .Items(move items)) }
+        let node: Node = match node_at(b.table, ty) {
+            .Object { names, .. } => .Object { names: names.clone(), types: move types, optional: [] },
+            _ => .Tuple(move types),
+        }
+        return (type_id(mut b.table, move node), .Items(move items))
+    }
+    if kind == .Map {
+        let (names, kept, contents) = sorted_entries(move keys, move types, move items)
+        let element = b.common_type(ty, kept)?
+        return (type_id(mut b.table, .Map(element)), .Entries { keys: move names, items: move contents })
+    }
+    let element = b.common_type(ty, types)?
+    if kind == .List { return (type_id(mut b.table, .List(element)), .Items(move items)) }
+    let (members, slots) = make_members(.Numbered { table: b.table, id: element }, move items)
+    (type_id(mut b.table, .Set(element)), members_data(move members, move slots))
+}
+
+/// Which kind of value an open one is.
+priv fn ValueBuilder.closed_kind(b: ValueBuilder, ty: u64) -> Wanted {
+    match node_at(b.table, ty) { .Tuple(_) => .Tuple(0), .Object { .. } => .Object(0), .Map(_) => .Map, .Set(_) => .Set, _ => .List }
+}
+
+/// The entries of a map in the order of their keys.
+priv fn sorted_entries(move keys: Vec<str>, move types: Vec<u64>, move items: Vec<Data>) -> (Vec<str>, Vec<u64>, Vec<Data>) {
+    let pairs = Vec.with_capacity<(str, (u64, Data))>(items.len())
+    let names = Vec.with_capacity<str>(items.len())
+    for item in move items {
+        let i = pairs.len()
+        let key = ""
+        std.mem.swap(mut keys[i], mut key)
+        pairs.push((move key, (types[i], move item)))
+    }
+    let kept = Vec.with_capacity<u64>(pairs.len())
+    let contents = Vec.with_capacity<Data>(pairs.len())
+    let sorted = sorted_by_name<(u64, Data)>(move pairs)
+    for pair in move sorted {
+        let (name, (ty, item)) = move pair
+        names.push(move name)
+        kept.push(ty)
+        contents.push(move item)
+    }
+    (move names, move kept, move contents)
+}
+
+/// The type of the elements of a collection of the type `ty`.
+priv fn ValueBuilder.common_type(b: ValueBuilder, ty: u64, types: [u64]) -> u64 fails { BuildError } {
+    let common = element_of(node_at(b.table, ty)) ?? ty
+    if types.len() == 0 { return common }
+    common = types[0]
+    for t in types {
+        if t == common || node_at(b.table, t) is .Dynamic { continue }
+        if !(node_at(b.table, common) is .Dynamic) {
+            fail BuildError.Mixed { first: type_with_id(b.table, common), second: type_with_id(b.table, t) }
+        }
+        common = t
+    }
+    common
+}
+
+/// The value, if all of it is there.
+pub fn ValueBuilder.finish(move b: ValueBuilder) -> Value fails { BuildError } {
+    let ValueBuilder { table, done, .. } = move b
+    let .Some((ty, data)) = move done else { fail BuildError.Incomplete }
+    Value { ty: type_with_id(table, ty), data: move data }
+}

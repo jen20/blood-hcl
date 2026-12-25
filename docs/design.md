@@ -51,6 +51,12 @@ Blood stops the program if a shift of a `BigInt` is too large, so no operation s
 
 `==` on two numbers follows `go-cty`. Two numbers that are not whole are equal if they have the same shortest decimal text. The order of two numbers uses their exact values, also as in `go-cty`.
 
+### Syntax tree
+
+The nodes of an expression are in one `Vec`, and a node names the nodes in it by their index. The parser adds a node after the nodes in it. Copy and release thus need no recursion, and the pending steps of the evaluator are numbers, not borrowed data.
+
+A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
+
 ### Capsules and marks
 
 A capsule holds a type name and a `u64`. The number is an index into a table that the caller owns. A mark is a string.
@@ -79,7 +85,7 @@ Each stage adds a test that runs its operations on input with 1,000,000 levels a
 
 ### Text
 
-`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL, and tables of Unicode 17.0.0 to count the characters in a column. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
 
 ### Editing
 

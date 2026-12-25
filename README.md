@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects and tuples of `cty` exist. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects and tuples of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -35,6 +35,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 - The contents of a null value, an unknown value or a value of a different type give an error. Go panics.
 - An index that is negative, not a whole number or too large gives an error, and so does an attribute that the object does not have. Go panics. As in Go, a key that a map does not have gives a null value.
 - The length of an unknown object, or of a value that has no length, gives an error. Go panics.
+
+### Native syntax
+
+- The errors and their source ranges match Go, but the text of the messages can differ.
+- An identifier always holds valid UTF-8. Go accepts some invalid bytes in one, and parses the bytes `61 C4 20 3D 20 31` as an attribute with the name `61 C4 20`. Here, the byte `C4` gives the error "Invalid character encoding".
+- Columns always count characters by the rules of Unicode 17.0.0. Go HCL does the same if the compiler is Go 1.27 or later. With an older compiler, it uses Unicode 15.0.0.
 
 ## License
 

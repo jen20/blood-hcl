@@ -41,6 +41,8 @@ A value is a type together with contents. The contents of an element hold no typ
 
 `==` on two values is the raw equality of Go. `Value.equals` is the equality of the HCL language, and it can give an unknown bool.
 
+An unknown value can hold refinements: that it is not null, and one limit that depends on its type (a string prefix, a range of numbers or a range of lengths). `Value.refine` adds them, and `Value.range` reads them. A length never decides how much memory the program uses: a list becomes known from its length alone only up to 1024 elements.
+
 Types and contents are enums that hold nested types and contents directly or in a `Vec`. The attributes of an object are a sorted `Vec` of names and a `Vec` of types or contents with the same indexes. A `Map` or a separate struct for an attribute is not safe: the derived `==` then uses the stack for each level.
 
 ### Numbers

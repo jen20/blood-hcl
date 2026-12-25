@@ -81,7 +81,7 @@ Go (the Go standard library, src/math/big)
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Go text packages (golang.org/x/text, unicode/norm)
-  Location: cty/nfc.blood, cty/nfc_tables.blood
+  Location: cty/nfc.blood, cty/nfc_tables.blood, cty/string_prefix.blood
   License:  BSD-3-Clause (the notice for Go, above, with "Google Inc." in
             place of "Google LLC")
   Source:   https://pkg.go.dev/golang.org/x/text (v0.11.0)

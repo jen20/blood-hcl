@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples and marks of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples, marks, refinements and operations of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -44,6 +44,21 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 - `Value.rewrite_marks` takes one function, which cannot fail. Go takes a list of functions that can fail. The function sees only the marks that the value had before. In Go, if the function replaces a mark with a second mark that the value also has, the order of the marks decides if the second mark goes too, and that order is random.
 - There is no type for a set of paths, such as `PathSet` in Go.
 - The names in a path are in NFC. In Go, a path with a name that is not in NFC never matches an attribute.
+
+### Refinements and ranges
+
+- A bound of a number range is a number. In Go, it is a value that can also be unknown, null or marked.
+- A refinement that does not agree with the value, or that its type cannot have, gives an error. Go panics.
+- A list that is not null and has exactly one possible length becomes a list of unknown elements only if the length is at most 1024. A longer list stays unknown, but its length is known. Go makes a list of any length, so a few bytes of input can use gigabytes of memory.
+- A refinement that says nothing, such as an empty prefix, leaves the value equal to an unknown value without refinements. In Go, `RawEquals` finds a difference.
+- An unknown number with a refinement can be an infinity. In Go, `Equals` and `Range().Includes` say that it cannot be one, although `1 / 0` is an infinity.
+- The range of a marked value gives the error `Marked`. Go panics. The value that `ValueRange.includes` takes can have marks, and the result has them too.
+- Characters in a string prefix always follow the rules of Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later.
+
+### Operations
+
+- An operand that is null or has a different type gives an error where Go panics. For the remainder of null and zero, Go gives null, and here it is an error.
+- Zero times an unknown number is zero only if the number has two finite bounds, because zero times infinity does not exist. Go gives zero for its own `Zero` object, but not for other zeros.
 
 ### Native syntax
 

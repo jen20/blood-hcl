@@ -1,0 +1,125 @@
+namespace hcl
+
+/// Reads a schema from text such as `a b! / b c:name,kind`: attributes, `!` for
+/// a required one, and the types of blocks with the names of their labels.
+priv fn read_schema(text: str) -> BodySchema {
+    let schema = BodySchema { attributes: [], blocks: [] }
+    let parts = text.split("/")
+    for name in parts[0].split(" ") {
+        if name != "" { schema.attributes.push(AttributeSchema { name: name.replace("!", ""), required: name.ends_with("!") }) }
+    }
+    for block in parts[1].split(" ") {
+        if block == "" { continue }
+        let header = block.split(":")
+        let label_names: Vec<str> = if header.len() > 1 { header[1].split(",") } else { [] }
+        schema.blocks.push(BlockSchema { type_name: header[0].clone(), label_names })
+    }
+    schema
+}
+
+priv fn show_attributes(list: [Attribute]) -> str {
+    if list.len() == 0 { return "none" }
+    std.text.join(["${a.name()} ${show_range(a.range())}" for a in list], ";")
+}
+
+priv fn show_place(r: Option<Range>) -> str { if r is .Some(x) { show_range(x) } else { "none" } }
+
+priv fn show_content<B: AnyBody>(c: Content<B>) -> str {
+    let rows: Vec<str> = [show_attributes(c.attributes)]
+    for b in c.blocks {
+        rows.push("${b.type_name} ${show_span(b.definition_span)} ${show_span(b.type_span)} ${show_place(b.body.missing_item_range())}${show_labels(b.labels)}")
+    }
+    std.text.join(rows, "|")
+}
+
+/// The results of all operations, as the fixture program writes them.
+priv fn read_all_ways<B: AnyBody + std.Clone>(move body: B, first: BodySchema, second: BodySchema) -> str {
+    let rows: Vec<str> = [show_place(body.missing_item_range())]
+    let whole = AnyBody.content<B>(body.clone(), first)
+    rows.push(show_diagnostics(whole.diagnostics))
+    rows.push(show_content(whole.value))
+    let Outcome { value: Partial { content, rest }, diagnostics } = AnyBody.partial_content<B>(move body, first)
+    rows.push(show_diagnostics(diagnostics))
+    rows.push(show_content(content))
+    let after = AnyBody.content<B>(rest.clone(), second)
+    rows.push(show_diagnostics(after.diagnostics))
+    rows.push(show_content(after.value))
+    let last = AnyBody.just_attributes<B>(move rest)
+    rows.push(show_diagnostics(last.diagnostics))
+    rows.push(show_attributes(last.value))
+    std.text.join(rows, "\t")
+}
+
+test "content with a schema, the rest of a body and merged bodies agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/schemas.tsv")?.lines() {
+            let f = line.split("\t")
+            let bodies: Vec<Body> = []
+            for source in f[0].split(",") {
+                let start = Pos { line: 1, column: 1, byte: bodies.len() * 1000 }
+                let Outcome { value, .. } = parse_at(read_hex(source)?, "f", start)
+                bodies.push(move value)
+            }
+            let first = read_schema(f[1])
+            let second = read_schema(f[2])
+            let result = if bodies.len() == 1 { read_all_ways(bodies.pop()?, first, second) } else { read_all_ways(Merged.new(move bodies), first, second) }
+            let key = "${f[0]} ${f[1]} ${f[2]}"
+            assert "$key $result" == "$key ${std.text.join(f[3..].to_vec(), "\t")}"
+            rows = rows + 1
+        }
+        assert rows == 858
+    }
+}
+
+test "a caller reads attributes and nested blocks with a schema" {
+    let src = b"zone = 1\nservice \"web\" {\n  port = 80\n}\nservice \"db\" {\n  port = (5432)\n}\nextra = true\n"
+    let schema = read_schema("zone! / service:name")
+    let Partial { content, rest } = parse(src, "main.hcl").get()?.partial_content(schema).get()?
+    let .Some(zone) = content.attribute("zone") else { fail cty.Error.NoSuchElement }
+    assert zone.value().get()? == cty.Value.number(cty.Number.from_i64(1))
+    assert content.attribute("extra").is_none()
+    let ports: Vec<str> = []
+    for service in move content.blocks {
+        let Block { labels, body, .. } = move service
+        let inner = body.content(read_schema("port! /")).get()?
+        let .Some(port) = inner.attribute("port") else { fail cty.Error.NoSuchElement }
+        ports.push("${labels[0].text} ${show_value(port.value().get()?)?}")
+    }
+    assert std.text.join(ports, ", ") == "web 80, db 5432"
+    let extra = rest.just_attributes().get()?
+    assert extra.len() == 1
+    assert extra[0].name() == "extra"
+}
+
+test "a syntax error in a block leaves the rest of the file" {
+    let result = parse(b"a {\n  b = )\n  c = 1\n}\nd {\n  e = 2\n}\nf = 3\n", "f")
+    assert result.diagnostics.items.len() == 1
+    let body = result.value
+    assert body.attribute("f").is_some()
+    assert body.blocks().len() == 2
+    assert body.blocks()[0].body.attribute("c").is_some()
+    assert body.blocks()[1].body.attribute("e").is_some()
+}
+
+test "a diagnostic suggests a similar name" {
+    let body = parse(b"contaner {}\nimag = 1\nport {}\nservice = 1\nother = 1\n", "f").get()?
+    let result = body.content(read_schema("port image / service container"))
+    let all = std.text.join([d.detail.clone() for d in result.diagnostics.items], "\n")
+    let expected = [
+        "An argument with the name \"imag\" cannot be here. Did you mean \"image\"?",
+        "An argument with the name \"service\" cannot be here. Did you mean a block of the type \"service\"?",
+        "An argument with the name \"other\" cannot be here.",
+        "A block of the type \"contaner\" cannot be here. Did you mean \"container\"?",
+        "A block of the type \"port\" cannot be here. Did you mean the argument \"port\"? If so, write an equals sign before its value.",
+    ]
+    assert all == std.text.join(expected.to_vec(), "\n")
+}
+
+test "merged bodies can be empty" {
+    let none: Vec<Body> = []
+    let merged = Merged.new(move none)
+    assert merged.missing_item_range().is_none()
+    let result = merged.content(read_schema("a! /"))
+    assert show_diagnostics(result.diagnostics) == "Missing required argument@none@none"
+}

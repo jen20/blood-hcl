@@ -197,14 +197,24 @@ impl Convertible for Value {
     fn keeps_null() -> bool { true }
 }
 
+/// The type of the values that come from the type of the caller. Only a type for
+/// a conversion can have optional attributes.
+priv fn value_type<T: Convertible>() -> Type from {} { T.implied_type().without_optional_attributes() }
+
 /// A null value is none, if `T` has no use for it.
 impl<T: Convertible> Convertible for Option<T> {
     fn implied_type() -> Type { T.implied_type() }
     fn from_value(move v: ValueView) -> Option<T> fails { PathError } {
-        if v.is_null() && !v.is_marked() && !T.keeps_null() { return .None }
+        if v.is_null() && !v.is_marked() && !T.keeps_null() {
+            // As in Go, a null list or map must be for a type that is one.
+            let wanted = T.implied_type()
+            let fits = match v.ty { .Some(.List(_)) => wanted is .List(_), .Some(.Map(_)) => wanted is .Map(_), _ => true }
+            if !fits { fail conversion_error("${wanted.constraint_name()} is required") }
+            return .None
+        }
         .Some(T.from_value(v)?)
     }
-    fn to_value(x: Option<T>) -> Value fails { PathError } { match x { .Some(some) => T.to_value(some)?, .None => Value.null(T.implied_type()) } }
+    fn to_value(x: Option<T>) -> Value fails { PathError } { match x { .Some(some) => T.to_value(some)?, .None => Value.null(value_type<T>()) } }
     fn absent() -> Option<Option<T>> { .Some(.None) }
 }
 
@@ -240,7 +250,7 @@ impl<T: Convertible> Convertible for Vec<T> {
     fn to_value(x: Vec<T>) -> Value fails { PathError } {
         let elements: Vec<Value> = Vec.with_capacity(x.len())
         for i in 0..x.len() { elements.push(T.to_value(x[i]) catch { e => fail error_in(.Index(Value.number(Number.from_u64(i))), move e) }) }
-        if elements.len() == 0 { return Value.list_of(T.implied_type(), []) catch { _ => fail mixed_elements() } }
+        if elements.len() == 0 { return Value.list_of(value_type<T>(), []) catch { _ => fail mixed_elements() } }
         Value.list(move elements) catch { _ => fail mixed_elements() }
     }
 }
@@ -267,7 +277,7 @@ impl<T: Convertible> Convertible for Map<str, T> {
             let .Some(element) = x.get_view(key) else { continue }
             elements.push((key.clone(), T.to_value(element) catch { e => fail error_in(.Index(Value.string(key)), move e) }))
         }
-        if elements.len() == 0 { return Value.map_of(T.implied_type(), []) catch { _ => fail mixed_elements() } }
+        if elements.len() == 0 { return Value.map_of(value_type<T>(), []) catch { _ => fail mixed_elements() } }
         Value.map(move elements) catch { _ => fail mixed_elements() }
     }
 }

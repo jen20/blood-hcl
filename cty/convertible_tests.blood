@@ -64,13 +64,10 @@ priv fn through_target(target: str, kind: str, program: str) -> str fails { std.
 /// - Go panics for a value with marks.
 /// - Go cuts the fraction off a number for an unsigned integer.
 /// - Go makes an infinity from a number that is too large for 32 bits.
-/// - Go accepts a null value for a pointer, but not a null list or map if the
-///   pointer is not to such a type.
 priv fn is_as_good(got: str, target: str, program: str, all: str) -> bool {
     if all == "error" { return got == "error" || got.starts_with("at ") }
     if target.starts_with("u") && program.ends_with(":1.5") && got == "at -" { return true }
     if target == "f32" && program == "n:1e308" { return got == "at -" }
-    if target.starts_with("option_") && (program.ends_with("list null") || program.ends_with("map null")) && all == "at -" { return got.ends_with(" null") }
     for want in all.split(" or ") { if got == want { return true } }
     false
 }
@@ -156,4 +153,82 @@ test "a type of the caller can stand for a capsule" {
     let p: Pool = v.clone().decode()?
     assert p == Pool { all: [Connection { id: 4 }] }
     assert Value.of<Pool>(p)? == v
+}
+
+@derive(Convertible, Eq)
+priv struct Leaf { n: i64, note: Option<str>, is_on: bool = true, tags: Vec<str> = [] }
+
+@derive(Convertible, Eq)
+priv struct Branch { leaf: Leaf, maybe: Option<Leaf>, many: Vec<Option<Leaf>>, table: Map<str, Option<Leaf>>, lists: Vec<Vec<Leaf>>, count: u8 = 7 }
+
+@derive(Convertible, Eq)
+priv struct Root { branches: Vec<Option<Branch>>, groups: Map<str, Vec<Branch>>, one: Option<Branch>, last: Vec<Map<str, Leaf>> = [] }
+
+/// Makes the same structs in each run.
+priv struct Chooser { state: u64 }
+
+priv fn Chooser.below(mut c: Chooser, n: u64) -> u64 {
+    c.state = c.state * 48271 % 2147483647
+    c.state / 7 % n
+}
+
+priv fn some_leaf(mut c: Chooser) -> Leaf {
+    let tags: Vec<str> = []
+    for i in 0..c.below(3) { tags.push("t$i") }
+    Leaf { n: c.below(1000).to_i64() - 500, note: if c.below(2) == 0 { .None } else { .Some("é${c.below(9)}") }, is_on: c.below(2) == 0, tags }
+}
+
+priv fn maybe_leaf(mut c: Chooser) -> Option<Leaf> { if c.below(2) == 0 { .None } else { .Some(some_leaf(mut c)) } }
+
+priv fn some_branch(mut c: Chooser) -> Branch {
+    let many: Vec<Option<Leaf>> = []
+    for _ in 0..c.below(4) { many.push(maybe_leaf(mut c)) }
+    let table: Map<str, Option<Leaf>> = .new()
+    for i in 0..c.below(4) { table.insert("k$i", maybe_leaf(mut c)) }
+    let lists: Vec<Vec<Leaf>> = []
+    for _ in 0..c.below(4) {
+        let list: Vec<Leaf> = []
+        for _ in 0..c.below(3) { list.push(some_leaf(mut c)) }
+        lists.push(move list)
+    }
+    Branch { leaf: some_leaf(mut c), maybe: maybe_leaf(mut c), many, table, lists, count: c.below(256).to_u8() }
+}
+
+priv fn some_root(mut c: Chooser) -> Root {
+    let branches: Vec<Option<Branch>> = []
+    for _ in 0..c.below(4) { branches.push(if c.below(2) == 0 { .None } else { .Some(some_branch(mut c)) }) }
+    let groups: Map<str, Vec<Branch>> = .new()
+    for i in 0..c.below(3) {
+        let group: Vec<Branch> = []
+        for _ in 0..c.below(3) { group.push(some_branch(mut c)) }
+        groups.insert("g$i", move group)
+    }
+    let last: Vec<Map<str, Leaf>> = []
+    for _ in 0..c.below(3) {
+        let map: Map<str, Leaf> = .new()
+        for i in 0..c.below(3) { map.insert("m$i", some_leaf(mut c)) }
+        last.push(move map)
+    }
+    Root { branches, groups, one: if c.below(2) == 0 { .None } else { .Some(some_branch(mut c)) }, last }
+}
+
+test "a value of the caller converts to a value and back" {
+    let want = Root.implied_type().without_optional_attributes()
+    let c = Chooser { state: 17 }
+    for _ in 0..1500 {
+        let x = some_root(mut c)
+        let v = Value.of<Root>(x)?
+        // The type of a value never has optional attributes.
+        assert v.type_of() == want
+        let back: Root = v.clone().decode()?
+        assert back == x
+        assert Value.of<Root>(back)? == v
+    }
+    let none: Option<Leaf> = .None
+    let empty: Vec<Leaf> = []
+    let no_entries: Map<str, Leaf> = .new()
+    let leaf = Leaf.implied_type().without_optional_attributes()
+    assert Value.of<Option<Leaf>>(none)?.type_of() == leaf
+    assert Value.of<Vec<Leaf>>(empty)?.type_of() == Type.List(leaf.clone())
+    assert Value.of<Map<str, Leaf>>(no_entries)?.type_of() == Type.Map(leaf.clone())
 }

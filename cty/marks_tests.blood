@@ -1,35 +1,38 @@
 namespace cty
 
+/// Reads one path.
+priv fn path_named(steps: str) -> Path fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let path = Path.new()
+    if steps == "" { return path }
+    for step in steps.split(";") {
+        path = if step.starts_with(".") { path.attribute(step[1..].clone()) } else { path.index(value_of_program(step)?) }
+    }
+    path
+}
+
 /// Reads the paths of marks.tsv. tools/fixtures/marks.go describes them.
 priv fn path_marks_named(text: str) -> Vec<PathMarks> fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
     let all: Vec<PathMarks> = []
     for part in text.split("|") {
         let i = part.find("=") ?? 0
-        let steps = part[..i].clone()
-        let path = Path.new()
-        if steps != "" {
-            for step in steps.split(";") {
-                if step.starts_with(".") {
-                    path = path.attribute(step[1..].clone())
-                } else {
-                    path = path.index(value_of_program(step)?)
-                }
-            }
-        }
-        all.push(PathMarks { path: move path, marks: Marks.of(names_in(part[i + 1..].clone())) })
+        all.push(PathMarks { path: path_named(part[..i].clone())?, marks: Marks.of(names_in(part[i + 1..].clone())) })
     }
     all
+}
+
+priv fn path_text(p: Path) -> str fails { TooManyDigits, Error } {
+    let steps: Vec<str> = []
+    for step in p.steps() {
+        steps.push(match step { .Attribute(name) => ".$name", .Index(key) => program_for(key.as_view())? })
+    }
+    std.text.join(steps, ";")
 }
 
 priv fn path_marks_text(all: [PathMarks]) -> str fails { TooManyDigits, Error } {
     if all.len() == 0 { return "none" }
     let parts: Vec<str> = []
     for p in all {
-        let steps: Vec<str> = []
-        for step in p.path.steps() {
-            steps.push(match step { .Attribute(name) => ".$name", .Index(key) => program_for(key.as_view())? })
-        }
-        parts.push("${std.text.join(steps, ";")}=${marks_text(p.marks)}")
+        parts.push("${path_text(p.path)?}=${marks_text(p.marks)}")
     }
     std.text.join(parts, "|")
 }

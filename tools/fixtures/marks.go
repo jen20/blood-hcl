@@ -51,6 +51,22 @@ func pathText(p cty.Path) string {
 	return strings.Join(steps, ";")
 }
 
+// pathOf reads the text that pathText writes.
+func pathOf(steps string) cty.Path {
+	var p cty.Path
+	if steps == "" {
+		return p
+	}
+	for step := range strings.SplitSeq(steps, ";") {
+		if name, ok := strings.CutPrefix(step, "."); ok {
+			p = p.GetAttr(name)
+		} else {
+			p = p.Index(valueOf(step))
+		}
+	}
+	return p
+}
+
 func pathMarksText(all []cty.PathValueMarks) string {
 	parts := make([]string, 0, len(all))
 	for _, pm := range all {
@@ -63,21 +79,11 @@ func pathMarksOf(text string) []cty.PathValueMarks {
 	var all []cty.PathValueMarks
 	for part := range strings.SplitSeq(text, "|") {
 		steps, marks, _ := strings.Cut(part, "=")
-		var p cty.Path
-		if steps != "" {
-			for step := range strings.SplitSeq(steps, ";") {
-				if name, ok := strings.CutPrefix(step, "."); ok {
-					p = p.GetAttr(name)
-				} else {
-					p = p.Index(valueOf(step))
-				}
-			}
-		}
 		set := cty.NewValueMarks()
 		for _, m := range names(marks) {
 			set = cty.NewValueMarks(set, m)
 		}
-		all = append(all, cty.PathValueMarks{Path: p, Marks: set})
+		all = append(all, cty.PathValueMarks{Path: pathOf(steps), Marks: set})
 	}
 	return all
 }

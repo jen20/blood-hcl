@@ -57,6 +57,7 @@ func main() {
 		"primitives.tsv":     primitives,
 		"set_operations.tsv": setOperations,
 		"sets.tsv":           sets,
+		"walk.tsv":           walks,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

@@ -1,0 +1,56 @@
+namespace s0
+
+priv fn v(n: str) -> Expr { Expr.Var { name: n.clone() } }
+priv fn call1(n: str, move a: Expr) -> Expr {
+    let args = Vec.new<Expr>()
+    args.push(move a)
+    Expr.Call { name: n.clone(), args: move args }
+}
+priv fn add(move a: Expr, move b: Expr) -> Expr { Expr.Add { left: move a, right: move b } }
+priv fn num(r: Value) -> i64 { if r is .Num(n) { n } else { -1 } }
+
+test "wrap, add and define functions" {
+    let defs = Map.new<str, Def>()
+    let params = Vec.new<str>()
+    params.push("x")
+    defs.insert("inc", Def { params: move params, body: add(v("x"), call1("bonus", v("x"))) })
+    let twice = Vec.new<str>()
+    twice.push("x")
+    defs.insert("inc2", Def { params: move twice, body: call1("inc", call1("inc", v("x"))) })
+    let fns = User { inner: Mine { inner: Std {}, bonus: 10 }, defs: move defs }
+    let vars = Map.new<str, Value>()
+    vars.insert("a", Value.Num(1))
+    let scope = Scope { parent: .None, vars: move vars }
+    assert num(eval(call1("first", v("a")), scope, fns)?) == 1
+    assert num(eval(call1("bonus", v("a")), scope, fns)?) == 10
+    assert num(eval(call1("inc2", v("a")), scope, fns)?) == 21
+}
+
+priv fn big_scope() -> Scope {
+    let items = Vec.new<Value>()
+    for i in 0..100000 { items.push(Value.Text("a string that is too long to be stored inline")) }
+    let m = Map.new<str, Value>()
+    m.insert("items", Value.List(move items))
+    m.insert("n", Value.Num(7))
+    let deep = Map.new<str, Value>()
+    deep.insert("n", Value.Num(8))
+    m.insert("deep", Value.Object(move deep))
+    let vars = Map.new<str, Value>()
+    vars.insert("big", Value.Object(move m))
+    Scope { parent: .None, vars: move vars }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_n(e: Expr, s: Scope, f: Std) -> i64 fails { EvalError } { num(eval(e, s, f)?) }
+
+test "child borrows parent; field read does not clone" {
+    let parent = big_scope()
+    let vars = Map.new<str, Value>()
+    vars.insert("own", Value.Num(3))
+    let child = Scope { parent: .Some(parent), vars: move vars }
+    let e = Expr.Attr { base: v("big"), name: "n" }
+    assert read_n(e, child, Std {})? == 7
+    let chain = Expr.Attr { base: Expr.Attr { base: v("big"), name: "deep" }, name: "n" }
+    assert read_n(chain, child, Std {})? == 8
+    assert read_n(v("own"), child, Std {})? == 3
+}

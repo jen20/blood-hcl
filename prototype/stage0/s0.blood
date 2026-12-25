@@ -1,0 +1,68 @@
+namespace s0
+
+pub enum Value { Null, Num(i64), Text(str), List(Vec<Value>), Object(Map<str, Value>) }
+
+pub enum Expr {
+    Lit { value: Value },
+    Var { name: str },
+    Attr { base: Expr, name: str },
+    Add { left: Expr, right: Expr },
+    Call { name: str, args: Vec<Expr> },
+}
+
+pub enum EvalError { UnknownVariable { name: str }, UnknownFunction { name: str }, BadType }
+
+pub trait Functions {
+    fn call(self_: Self, name: str, args: [Value]) -> Value from {} fails { EvalError }
+}
+
+pub struct Scope { parent: Option<view Scope>, vars: Map<str, Value> }
+
+pub fn Scope.find(s: Scope, name: str) -> Option<view Value> {
+    if s.vars.get_view(name) is .Some(v) { return .Some(v) }
+    if s.parent is .Some(p) { return p.find(name) }
+    .None
+}
+
+pub fn eval<F: Functions>(e: Expr, scope: Scope, fns: F) -> Value from {} fails { EvalError } {
+    match e {
+        .Lit { value } => value.clone(),
+        .Var { name } => {
+            let .Some(v) = scope.find(name) else { fail EvalError.UnknownVariable { name: name.clone() } }
+            v.to_owned()
+        },
+        .Attr { base, name } => {
+            if place(e, scope) is .Some(v) { return v.to_owned() }
+            let b = eval(base, scope, fns)?
+            field(b, name)?
+        },
+        .Add { left, right } => {
+            let a = eval(left, scope, fns)?
+            let b = eval(right, scope, fns)?
+            if a is .Num(x) { if b is .Num(y) { return Value.Num(x + y) } }
+            fail EvalError.BadType
+        },
+        .Call { name, args } => {
+            let vals = Vec.new<Value>()
+            for a in args { vals.push(eval(a, scope, fns)?) }
+            F.call(fns, name, vals)?
+        },
+    }
+}
+
+fn field(v: Value, name: str) -> Value from {} fails { EvalError } {
+    if v is .Object(m) { if m.get_view(name) is .Some(x) { return x.to_owned() } }
+    fail EvalError.BadType
+}
+
+/// The value a chain of names refers to, borrowed from the scope.
+fn place(e: Expr, scope: Scope) -> Option<view Value> from { scope } {
+    match e {
+        .Var { name } => scope.find(name),
+        .Attr { base, name } => {
+            let .Some(b) = place(base, scope) else { return .None }
+            match b { .Object(m) => m.get_view(name), _ => .None }
+        },
+        _ => .None,
+    }
+}

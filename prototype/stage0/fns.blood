@@ -1,0 +1,37 @@
+namespace s0
+
+@derive(Copy)
+pub struct Std { unused: u8 = 0 }
+
+impl Functions for Std {
+    fn call(self_: Std, name: str, args: [Value]) -> Value fails { EvalError } {
+        if name == "first" { if args.len() > 0 { return args[0].clone() } }
+        fail EvalError.UnknownFunction { name: name.clone() }
+    }
+}
+
+/// A caller's own function set, wrapped around any other.
+@derive(Copy)
+pub struct Mine<F> { inner: F, bonus: i64 }
+
+impl<F: Functions> Functions for Mine<F> {
+    fn call(self_: Mine<F>, name: str, args: [Value]) -> Value fails { EvalError } {
+        if name == "bonus" { return Value.Num(self_.bonus) }
+        F.call(self_.inner, name, args)?
+    }
+}
+
+pub struct Def { params: Vec<str>, body: Expr }
+
+/// Functions defined inside the configuration (Go `userfunc`).
+pub struct User<F> { inner: F, defs: Map<str, Def> }
+
+impl<F: Functions> Functions for User<F> {
+    fn call(self_: User<F>, name: str, args: [Value]) -> Value fails { EvalError } {
+        let .Some(d) = self_.defs.get_view(name) else { return F.call(self_.inner, name, args)? }
+        let vars = Map.new<str, Value>()
+        for i in 0..d.params.len() { vars.insert(d.params[i].clone(), args[i].clone()) }
+        let scope = Scope { parent: .None, vars: move vars }
+        eval(d.body, scope, self_)?
+    }
+}

@@ -87,7 +87,7 @@ A part of an expression is an `ExpressionView`, a borrowed expression and the in
 
 ### Loops
 
-A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A loop in a template can use the same list.
+A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A `for` directive in a template uses the same list.
 
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
@@ -98,6 +98,10 @@ Each kind of body implements the trait `AnyBody`: the native syntax, merged bodi
 A read takes ownership of the body and gives its parts back: the content, and a body with the rest. Go borrows the body and keeps a list of hidden names. Blood 0.0.22 cannot keep a value that has both borrowed and owned data in a `Vec`, so a borrowed body with such a list could not wait in a list of pending work. A caller that needs the body again clones it.
 
 The body of a block has the same type as the body around it. A decoder thus keeps all the bodies that it did not read yet in one `Vec`, and needs no recursion. A body that is made from bodies of different syntaxes needs an enum that implements the trait.
+
+### Elements of one type
+
+A `Value` owns its type, and a list has the type of its elements only once. Code that takes the elements out as values thus copies the type for each one, and a short list with a large type can need much memory. The operations in `cty/elements.blood`, such as `Value.pick` and `Value.join_lists`, work on all the elements and copy the type once. The functions of `cty.stdlib` use them. The elements of a tuple and the attributes of an object need a type for each one, so a function that makes a tuple from a list has a limit for the size of these types.
 
 ### Capsules and marks
 

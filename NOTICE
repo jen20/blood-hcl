@@ -35,7 +35,8 @@ cty (github.com/zclconf/go-cty)
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 HCL (github.com/hashicorp/hcl)
-  Location: hcl
+  Location: hcl, and a copy of the test suite of the specification
+            (specsuite) in hcl/testdata/specsuite
   License:  MPL-2.0 (see LICENSE)
   Source:   https://github.com/hashicorp/hcl (v2.26.0)
 

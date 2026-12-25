@@ -1,0 +1,333 @@
+/// The test suite of the HCL specification.
+///
+/// hcl/testdata/specsuite has a copy of it. Each test there has these files:
+///
+/// - `NAME.t` says which value or which diagnostics the test must give.
+/// - `NAME.hcldec` is the specification for the decode.
+/// - `NAME.hcl` and `NAME.hcl.json` are the inputs. A test can have both.
+///
+/// [[run_suite_test]] does what the programs `hclspecsuite` and `hcldec` of Go do
+/// together. It gets the bytes of the files, so only the test itself uses the
+/// file system.
+namespace hcl
+
+/// The tests with an input in the native syntax. All of them run.
+priv fn NATIVE_TESTS() -> Vec<str> {
+    [
+        "empty", "comments/hash_comment", "comments/multiline_comment", "comments/slash_comment", "expressions/heredoc", "expressions/operators", "expressions/primitive_literals",
+        "structure/attributes/expected", "structure/attributes/singleline_bad", "structure/attributes/unexpected", "structure/blocks/single_empty_oneline", "structure/blocks/single_expected",
+        "structure/blocks/single_oneline", "structure/blocks/single_oneline_invalid", "structure/blocks/single_unclosed",
+    ]
+}
+
+/// The tests with an input in the JSON syntax. They do not run yet, because
+/// ticket 18 adds that syntax.
+priv fn JSON_TESTS() -> Vec<str> { ["empty"] }
+
+/// A function that makes a type from types. A type is here a null value of that
+/// type, so the evaluator can read the expression of a type.
+@derive(Copy)
+priv struct TypeFunction { kind: view str }
+
+impl cty.Function for TypeFunction {
+    fn signature(_f: TypeFunction) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { allow_null: true, allow_dynamic: true, ..parameter("type", .Dynamic) }] } }
+
+    fn return_type(f: TypeFunction, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let ty = args[0].type_of().to_owned()
+        match f.kind {
+            "list" => .List(ty),
+            "map" => .Map(ty),
+            "set" => .Set(ty),
+            // The type of an object or a tuple of null values is right already.
+            _ => ty,
+        }
+    }
+
+    fn run(_f: TypeFunction, move _args: Vec<cty.Value>, want: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { cty.Value.null(want.clone()) }
+}
+
+@derive(Copy)
+priv struct TypeFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for TypeFunctions {
+    fn list(_s: TypeFunctions, mut l: cty.Lookup) { for kind in ["list", "map", "set", "object", "tuple"] { l.add(kind, TypeFunction { kind }) } }
+}
+
+/// The type that an expression such as `map(string)` describes.
+priv fn read_type(e: Expression) -> cty.Type from {} fails { Diagnostics } {
+    let types: Map<str, cty.Value> = .new()
+    types.insert("string", cty.Value.null(.String))
+    types.insert("number", cty.Value.null(.Number))
+    types.insert("bool", cty.Value.null(.Bool))
+    types.insert("any", cty.Value.null(.Dynamic))
+    e.value_with<OnValues<TypeFunctions>>(EvalContext.of(move types), OnValues { set: TypeFunctions {} }).get()?.into_type()
+}
+
+priv fn suite_problem(text: str) -> Diagnostics { Diagnostics { items: [schema_error("Bad file of a test", text.clone(), .None)] } }
+
+/// A block of a `.hcldec` file.
+@derive(Copy)
+priv struct SpecBlockSource { block: view Block<Body> }
+
+/// Adds the blocks of a body, except the one with the variables.
+priv fn push_spec_blocks(b: Body, mut all: Vec<SpecBlockSource>) from { all, b } {
+    for block in b.blocks() { if block.type_name != "variables" { all.push(SpecBlockSource { block }) } }
+}
+
+/// The value of an attribute of a block, or null.
+priv fn suite_argument(b: Body, name: str) -> cty.Value from {} fails { Diagnostics } {
+    let .Some(a) = b.attribute(name) else { return cty.Value.null(.Dynamic) }
+    a.value(.new()).get()?
+}
+
+priv fn suite_text(b: Block<Body>, name: str) -> str from {} fails { Diagnostics } {
+    let v = suite_argument(b.body, name)?
+    if (try v.as_str()) is .Ok(s) { return s.to_owned() }
+    if b.labels.len() == 0 { fail suite_problem("a specification needs a name") }
+    b.labels[0].text.clone()
+}
+
+priv fn suite_flag(b: Body, name: str) -> bool fails { Diagnostics } { suite_argument(b, name)?.as_bool() ?? false }
+
+priv fn suite_number(b: Body, name: str) -> u64 fails { Diagnostics } {
+    let v = suite_argument(b, name)?
+    let .Ok(n) = (try v.as_number()) else { return 0 }
+    (n.to_i64() ?? 0).to_u64()
+}
+
+priv fn suite_type(b: Body, name: str) -> cty.Type from {} fails { Diagnostics } {
+    let .Some(a) = b.attribute(name) else { fail suite_problem("there is no type") }
+    read_type(a.expression())?
+}
+
+/// Reads a `.hcldec` file: the specification and the variables.
+priv fn read_spec_file(body: Body) -> (Spec, Map<str, cty.Value>) from {} fails { Diagnostics } {
+    let variables: Map<str, cty.Value> = .new()
+    for block in body.blocks() {
+        if block.type_name != "variables" { continue }
+        for a in block.body.attributes() { variables.insert(a.name().to_owned(), a.value(.new()).get()?) }
+    }
+    // The blocks in a block come after it.
+    let all: Vec<SpecBlockSource> = []
+    let parts_of: Vec<Vec<u64>> = []
+    push_spec_blocks(body, mut all)
+    if all.len() != 1 { fail suite_problem("there must be one specification") }
+    let at: u64 = 0
+    while at < all.len() {
+        let first = all.len()
+        push_spec_blocks(all[at].block.body, mut all)
+        parts_of.push([i for i in first..all.len()])
+        at = at + 1
+    }
+    let specs: Vec<Option<Spec>> = []
+    for _ in 0..all.len() { specs.push(.None) }
+    while at > 0 {
+        at = at - 1
+        let parts: Vec<Spec> = []
+        for i in parts_of[at] { if std.mem.replace(mut specs[i], .None) is .Some(s) { parts.push(s) } }
+        specs[at] = .Some(suite_spec(all[at].block, [all[i].block.labels.clone() for i in parts_of[at]], move parts)?)
+    }
+    let .Some(whole) = std.mem.replace(mut specs[0], .None) else { fail suite_problem("there is no specification") }
+    (move whole, move variables)
+}
+
+/// The specification of a block, from those of the blocks in it.
+priv fn suite_spec(b: Block<Body>, labels: Vec<Vec<Label>>, move parts: Vec<Spec>) -> Spec from {} fails { Diagnostics } {
+    let kind = b.type_name.clone()
+    if kind == "object" {
+        let pairs: Vec<(str, Spec)> = []
+        for s in move parts {
+            if labels[pairs.len()].len() != 1 { fail suite_problem("a part of an object needs a label") }
+            pairs.push((labels[pairs.len()][0].text.clone(), s))
+        }
+        return Spec.object(move pairs)
+    }
+    if kind == "array" { return Spec.tuple(move parts) }
+    if kind == "literal" { return Spec.constant(suite_argument(b.body, "value")?) }
+    if kind == "attr" {
+        let name = suite_text(b, "name")?
+        let ty = suite_type(b.body, "type")?
+        return if suite_flag(b.body, "required")? { Spec.required_attribute(name, move ty) } else { Spec.attribute(name, move ty) }
+    }
+    if kind == "block_attrs" {
+        let name = suite_text(b, "block_type")?
+        let ty = suite_type(b.body, "element_type")?
+        return if suite_flag(b.body, "required")? { Spec.required_block_attributes(name, move ty) } else { Spec.block_attributes(name, move ty) }
+    }
+    if parts.len() == 0 { fail suite_problem("\"$kind\" needs a specification in it") }
+    if kind == "default" {
+        parts.reverse()
+        let out = parts.pop() ?? Spec.object([])
+        while (try parts.pop()) is .Ok(next) { out = (move out).or_default(move next) }
+        return out
+    }
+    if parts.len() != 1 { fail suite_problem("\"$kind\" needs only one specification in it") }
+    let content = parts.pop() ?? Spec.object([])
+    if kind == "transform" {
+        let .Some(result) = b.body.attribute("result") else { fail suite_problem("a transform needs a result") }
+        return (move content).evaluate(result.expression().to_owned(), "nested")
+    }
+    let name = suite_text(b, "block_type")?
+    let most = suite_number(b.body, "max_items")?
+    let count = BlockCount { least: suite_number(b.body, "min_items")?, most: if most == 0 { .None } else { .Some(most) } }
+    if kind == "block" { return if suite_flag(b.body, "required")? { Spec.required_block(name, move content) } else { Spec.block(name, move content) } }
+    if kind == "block_list" { return Spec.block_list(name, count, move content) }
+    if kind == "block_set" { return Spec.block_set(name, count, move content) }
+    if kind != "block_map" { fail suite_problem("there is no specification \"$kind\"") }
+    let names: Vec<str> = []
+    for v in elements_of(suite_argument(b.body, "labels")?) { names.push((v.as_str() ?? "").to_owned()) }
+    Spec.block_map(name, names, move content)
+}
+
+/// What a `.t` file asks for.
+priv struct SuiteTest {
+    result_type: cty.Type,
+    result: Option<cty.Value>,
+    /// The severity and the source of each diagnostic.
+    diagnostics: Vec<str>,
+    /// The variables and their sources, if the test has a block for them.
+    traversals: Option<Vec<str>>,
+}
+
+priv fn suite_position(b: Body, name: str) -> str from {} fails { Diagnostics } {
+    for block in b.blocks() {
+        if block.type_name == name { return "${suite_number(block.body, "line")?}:${suite_number(block.body, "column")?}:${suite_number(block.body, "byte")?}" }
+    }
+    fail suite_problem("there is no position \"$name\"")
+}
+
+priv fn suite_range(b: Body) -> str from {} fails { Diagnostics } { "${suite_position(b, "from")?}-${suite_position(b, "to")?}" }
+
+/// A traversal without the sources of its parts.
+priv fn suite_traversal(t: Traversal) -> str from {} {
+    let out = t.root.clone()
+    for s in t.steps {
+        match s {
+            .Attribute { name, .. } => out.push(".$name"),
+            .Index { key, .. } => out.push("[${program_for(key.as_view()) ?? "?"}]"),
+            .Splat { .. } => out.push("[*]"),
+        }
+    }
+    out
+}
+
+priv fn traversal_range(t: Traversal) -> str {
+    let end = if t.steps.len() > 0 { t.steps[t.steps.len() - 1].span() } else { t.root_span }
+    show_span(t.root_span.to(end))
+}
+
+priv fn read_test_file(body: Body) -> SuiteTest from {} fails { Diagnostics } {
+    let schema = BodySchema {
+        attributes: [AttributeSchema { name: "result", required: false }, AttributeSchema { name: "result_type", required: false }],
+        blocks: [BlockSchema { type_name: "traversals", label_names: [] }, BlockSchema { type_name: "diagnostics", label_names: [] }],
+    }
+    let content = AnyBody.content<Body>(body.clone(), schema).get()?
+    let out = SuiteTest { result_type: .Dynamic, result: .None, diagnostics: [], traversals: .None }
+    if content.attribute("result_type") is .Some(a) { out.result_type = read_type(a.expression())? }
+    if content.attribute("result") is .Some(a) {
+        let value = a.value(.new()).get()?
+        out.result = .Some(value.convert(out.result_type) catch { err => fail suite_problem("the result does not have its type: $err") })
+    }
+    for block in content.blocks {
+        let rows: Vec<str> = []
+        for one in block.body.blocks() {
+            if block.type_name == "diagnostics" { out.diagnostics.push("${one.type_name} ${suite_range(one.body)?}"); continue }
+            let .Some(ref) = one.body.attribute("ref") else { fail suite_problem("a traversal needs \"ref\"") }
+            for t in ref.expression().variables() { rows.push("${suite_traversal(t)} ${suite_range(one.body)?}") }
+        }
+        if block.type_name == "traversals" { out.traversals = .Some(move rows) } else if out.diagnostics.len() == 0 { fail suite_problem("there are no diagnostics") }
+    }
+    if out.result.is_some() && out.diagnostics.len() > 0 { fail suite_problem("a test cannot have a result and diagnostics") }
+    out
+}
+
+priv fn has_text(all: [str], text: str) -> bool {
+    for x in all { if x == text { return true } }
+    false
+}
+
+/// The items that are in only one of the lists. As in Go, an item counts only
+/// once.
+priv fn differences(got: [str], want: [str]) -> Vec<str> from {} {
+    let out: Vec<str> = []
+    for x in got { if !has_text(want, x) { out.push("not expected: $x") } }
+    for x in want { if !has_text(got, x) { out.push("missing: $x") } }
+    out
+}
+
+/// Runs a test, and gives what is wrong.
+priv fn run_suite_test(test_file: [u8], spec_file: [u8], input: [u8]) -> Vec<str> from {} fails { Diagnostics, cty.TooManyDigits, cty.Error } {
+    let want = read_test_file(parse(test_file, "test.t").get()?)?
+    let (spec, variables) = read_spec_file(parse(spec_file, "spec.hcldec").get()?)?
+    let Outcome { value: body, diagnostics } = parse(input, "input.hcl")
+    let out: Vec<str> = []
+    if want.traversals is .Some(all) {
+        let got = ["${suite_traversal(t)} ${traversal_range(t)}" for t in spec.variables<Body>(body.clone())]
+        for d in differences(got, all) { out.push(d.clone()) }
+    }
+    let result: Option<cty.Value> = .None
+    // As the program hcldec of Go, this does not decode a file with errors.
+    if !diagnostics.has_errors() {
+        let Outcome { value, diagnostics: more } = spec.decode<Body>(move body, EvalContext.of(move variables))
+        for d in move more.items { diagnostics.items.push(move d) }
+        result = .Some(move value)
+    }
+    let got: Vec<str> = []
+    for d in diagnostics.items { got.push("${if d.severity == .Error { "error" } else { "warning" }} ${show_place(d.subject)}") }
+    for d in differences(got, want.diagnostics) { out.push(d.clone()) }
+    if want.diagnostics.len() > 0 || diagnostics.has_errors() { return out }
+    let .Some(value) = result else { return out }
+    for err in value.type_of().conformance_errors(want.result_type) { out.push("the type is wrong: $err") }
+    if want.result is .Some(expected) {
+        if value != expected { out.push("the value is ${program_for(value.as_view())?} and not ${program_for(expected.as_view())?}") }
+    }
+    out
+}
+
+test "the native tests of the specification of HCL pass" {
+    provide { std.sys.Host } {
+        let ran: u64 = 0
+        for name in NATIVE_TESTS() {
+            let path = "hcl/testdata/specsuite/tests/$name"
+            let wrong = run_suite_test(std.sys.Fs.read("$path.t")?, std.sys.Fs.read("$path.hcldec")?, std.sys.Fs.read("$path.hcl")?)?
+            assert "$name: ${std.text.join(wrong, "; ")}" == "$name: "
+            ran = ran + 1
+        }
+        assert ran == 15
+    }
+}
+
+test "all tests of the specification of HCL are in one of the lists" {
+    provide { std.sys.Host } {
+        let native: Vec<str> = []
+        let json: Vec<str> = []
+        let folders: Vec<str> = ["", "comments/", "expressions/", "structure/", "structure/attributes/", "structure/blocks/"]
+        for folder in folders {
+            for entry in std.sys.Fs.list("hcl/testdata/specsuite/tests/$folder")? {
+                let name = entry.name.clone()
+                if name.ends_with(".hcl") { native.push("$folder${name[..name.len() - 4]}") }
+                if name.ends_with(".hcl.json") { json.push("$folder${name[..name.len() - 9]}") }
+            }
+        }
+        native.sort()
+        let want = NATIVE_TESTS()
+        want.sort()
+        assert std.text.join(native, " ") == std.text.join(want, " ")
+        assert std.text.join(json, " ") == std.text.join(JSON_TESTS(), " ")
+    }
+}
+
+test "the runner finds what is wrong" {
+    let spec: [u8] = b"object {\n  attr \"a\" { type = list(string) }\n}\n"
+    let input: [u8] = b"a = [x.y]\nb = 1\n"
+    let at = "error {\n from {\n line = 1\n column = 6\n byte = 5\n }\n to {\n line = 1\n column = 7\n byte = 6\n }\n }\n"
+    let wrong = run_suite_test("diagnostics {\n $at }\ntraversals {\n expect {\n ref = x.z\n from {\n line = 1\n column = 6\n byte = 5\n }\n to {\n line = 1\n column = 9\n byte = 8\n }\n }\n}\n", spec, input)?
+    assert std.text.join(wrong, "|") == "not expected: x.y 1:6:5-1:9:8|missing: x.z 1:6:5-1:9:8|not expected: error 2:1:10-2:2:11"
+    let fine: [u8] = b"a = [1]\n"
+    let value = run_suite_test(b"result_type = object({ a = list(string) })\nresult = { a = [\"2\"] }\n", spec, fine)?
+    assert std.text.join(value, "|") == "the value is s:1 [1] <a> and not s:2 [1] <a>"
+    let ty = run_suite_test(b"result_type = object({ a = set(string) })\n", spec, fine)?
+    assert ty.len() == 1
+    assert ty[0].starts_with("the type is wrong: ")
+    assert run_suite_test(b"result = { a = [\"1\"] }\nresult_type = object({ a = list(string) })\n", spec, fine)?.len() == 0
+}

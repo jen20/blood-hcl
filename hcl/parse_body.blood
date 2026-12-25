@@ -1,40 +1,97 @@
 /// The parser of bodies.
 namespace hcl
 
+/// The parts of a block before its body.
+priv struct Header { ident: Token, labels: Vec<Label>, open: Span }
+
+/// A body that the parser did not finish, and the header of its block. The
+/// body of the file has no header.
+priv struct OpenBody { header: Option<Header>, body: Body }
+
 /// Parses a body up to the end of the source.
+///
+/// A block in a body does not start another call: its body goes on top of the
+/// `Vec` of the bodies around it.
 priv fn parse_body(mut p: Parser) -> Body from {} {
     let start = previous_span(p)
-    let end = start
-    let body = Body { filename: p.filename.clone(), attributes: [], names: .new(), span: start, end: start }
+    let around: Vec<OpenBody> = []
+    let current = OpenBody { header: .None, body: empty_body(p.filename, start, start) }
     while true {
         let next = peek(p)
-        if next.kind == .EOF {
-            end = next.span
-            let _ = read(mut p)
-            break
-        }
+        let end = next.span
         if next.kind == .Newline {
             let _ = read(mut p)
-        } else if next.kind == .Ident {
-            if parse_item(mut p) is .Some(a) { add_attribute(mut p, mut body, move a) }
-        } else {
-            let bad = read(mut p)
-            if !p.recovery {
-                if bad.kind == .OQuote {
-                    report(mut p, "Invalid argument name", "The name of an argument must not be in quotes.", bad.span)
-                } else {
-                    report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block.", bad.span)
-                }
+            continue
+        }
+        if next.kind == .Ident {
+            if parse_item(mut p, mut current.body) is .Some(header) {
+                let span = header.open
+                let nested = OpenBody { header: .Some(header), body: empty_body(p.filename, span, span) }
+                around.push(std.mem.replace(mut current, move nested))
             }
-            // Any place in the body is a good end for the diagnostics.
-            end = previous_span(p)
-            recover(mut p, .EOF)
-            break
+            continue
+        }
+        if next.kind == (if around.len() == 0 { TokenKind.EOF } else { TokenKind.CBrace }) {
+            let _ = read(mut p)
+        } else {
+            end = skip_body(mut p, current.body.span, around.len() > 0)
+        }
+        current.body.span = current.body.span.to(end)
+        current.body.end = end.at_end()
+        let OpenBody { header, body } = move current
+        let .Some(h) = move header else { return body }
+        let block = finish_block(mut p, move h, move body)
+        current = around.pop() ?? { break }
+        push_block(mut current.body, move block)
+    }
+    empty_body(p.filename, start, start)
+}
+
+/// Skips the rest of a body, from a token that cannot start an item. Gives a
+/// place in the body, which is a good end for the diagnostics.
+priv fn skip_body(mut p: Parser, start: Span, in_block: bool) -> Span {
+    let bad = read(mut p)
+    if !p.recovery {
+        match bad.kind {
+            .OQuote => report(mut p, "Invalid argument name", "The name of an argument must not be in quotes.", bad.span),
+            .EOF => report(mut p, "Unclosed configuration block", UNCLOSED_BLOCK, start),
+            _ => report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block.", bad.span),
         }
     }
-    body.span = start.to(end)
-    body.end = end.at_end()
-    body
+    let end = previous_span(p)
+    recover(mut p, if in_block { .CBrace } else { .EOF })
+    end
+}
+
+priv const UNCLOSED_BLOCK: str = "The source ends before the closing brace of this block. The cause can be a wrong brace in another place."
+
+priv const ITEM_REQUIRED: str = "This must be the definition of an argument or a block. To define an argument, write an equals sign (\"=\") and a value after the name."
+
+/// Parses the item that starts with an identifier, and adds it to the body. If
+/// this is a block with items on other lines, gives its header, and the next
+/// token is in its body.
+priv fn parse_item(mut p: Parser, mut body: Body) -> Option<Header> from {} {
+    let ident = read(mut p)
+    match peek(p).kind {
+        .Equal => {
+            let a = parse_attribute(mut p, ident, false)
+            add_attribute(mut p, mut body, move a)
+        },
+        .OQuote | .OBrace | .Ident => {
+            let header = Header { ident, labels: [], open: ident.span }
+            if !parse_header(mut p, mut header) {
+                push_block(mut body, block_without_body(p, move header))
+                return .None
+            }
+            if peek(p).kind is .Newline | .EOF | .CBrace { return .Some(header) }
+            push_block(mut body, parse_single_line(mut p, move header))
+        },
+        _ => {
+            recover_after_item(mut p)
+            report(mut p, "Argument or block definition required", ITEM_REQUIRED, ident.span)
+        },
+    }
+    .None
 }
 
 /// Adds an attribute to a body. The first one with a name stays.
@@ -44,33 +101,13 @@ priv fn add_attribute(mut p: Parser, mut body: Body, move a: Attribute) {
         let subject = a.name_span
         report(mut p, "Attribute redefined", detail, subject)
     } else {
-        body.names.insert(a.name.clone(), body.attributes.len())
-        body.attributes.push(move a)
-    }
-}
-
-/// Parses the item that starts with an identifier. If this gives none, there
-/// is an error.
-priv fn parse_item(mut p: Parser) -> Option<Attribute> from {} {
-    let ident = read(mut p)
-    match peek(p).kind {
-        .Equal => .Some(parse_attribute(mut p, ident)),
-        .OQuote | .OBrace | .Ident => {
-            report(mut p, "Unsupported block", "This version of the parser cannot read blocks yet.", ident.span)
-            recover_after_item(mut p)
-            .None
-        },
-        _ => {
-            recover_after_item(mut p)
-            report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block. To define an argument, write an equals sign (\"=\") and a value after the name.", ident.span)
-            .None
-        },
+        insert_attribute(mut body, move a)
     }
 }
 
 /// Parses the rest of an attribute, from the equals sign up to and including
-/// the newline.
-priv fn parse_attribute(mut p: Parser, ident: Token) -> Attribute from {} {
+/// the newline. In a block on one line, there is no newline to parse.
+priv fn parse_attribute(mut p: Parser, ident: Token, single_line: bool) -> Attribute from {} {
     let equals = read(mut p)
     let before = p.diagnostics.items.len()
     let expression = read_expression(mut p)
@@ -80,6 +117,8 @@ priv fn parse_attribute(mut p: Parser, ident: Token) -> Attribute from {} {
         // The place after an error in an expression is not a good one, so go
         // on with the next item.
         recover_after_item(mut p)
+    } else if single_line {
+        ()
     } else if after.kind is .Newline | .EOF {
         let _ = read(mut p)
     } else {
@@ -94,4 +133,114 @@ priv fn parse_attribute(mut p: Parser, ident: Token) -> Attribute from {} {
         recover_after_item(mut p)
     }
     Attribute { name: text_of(p, ident), expression, span: ident.span.to(end), name_span: ident.span, equals_span: equals.span }
+}
+
+/// Parses the labels and the opening brace of a block. If there is no brace,
+/// this gives false and skips the block.
+priv fn parse_header(mut p: Parser, mut h: Header) -> bool {
+    while true {
+        let t = peek(p)
+        match t.kind {
+            .OBrace => {
+                h.open = read(mut p).span
+                return true
+            },
+            .OQuote => h.labels.push(parse_quoted_label(mut p)),
+            .Ident => {
+                let _ = read(mut p)
+                h.labels.push(Label { text: text_of(p, t), span: t.span })
+            },
+            _ => {
+                let detail = match t.kind {
+                    .Equal => "An equals sign (\"=\") starts the value of an argument. It cannot be in the definition of a block.",
+                    .Newline => "The opening brace (\"{\") of a block must be on the same line as its type.",
+                    _ => "There must be a label or an opening brace (\"{\") here.",
+                }
+                if t.kind is .Equal | .Newline || !p.recovery { report_in(mut p, "Invalid block definition", detail, t.span, .Some(h.ident.span.to(t.span))) }
+                recover_after_item(mut p)
+                return false
+            },
+        }
+    }
+    false
+}
+
+priv fn new_block(p: Parser, move h: Header, close: Span, move body: Body) -> Block<Body> from {} {
+    let Header { ident, labels, open } = move h
+    let last = if labels.len() > 0 { labels[labels.len() - 1].span } else { ident.span }
+    Block {
+        type_name: text_of(p, ident), labels, body, filename: p.filename.clone(), definition_span: ident.span.to(last), type_span: ident.span,
+        open_brace_span: open, close_brace_span: close,
+    }
+}
+
+/// A block with an error in its header. It ends after the last label, so that
+/// a search for a position finds it.
+priv fn block_without_body(p: Parser, move h: Header) -> Block<Body> from {} {
+    let place = h.ident.span
+    let close = if h.labels.len() > 0 { h.labels[h.labels.len() - 1].span } else { place }
+    new_block(p, move h, close, empty_body(p.filename, place, place))
+}
+
+/// Parses the end of a block, after its closing brace.
+priv fn finish_block(mut p: Parser, move h: Header, move body: Body) -> Block<Body> from {} {
+    let close = previous_span(p)
+    let after = peek(p)
+    if after.kind is .Newline | .EOF {
+        let _ = read(mut p)
+    } else {
+        if !p.recovery { report_in(mut p, "Missing newline after block definition", "There must be a newline after the definition of a block.", after.span, .Some(h.ident.span.to(after.span))) }
+        recover_after_item(mut p)
+    }
+    new_block(p, move h, close, move body)
+}
+
+/// Parses the rest of a block that has an attribute on the line of its opening
+/// brace. It can have no other item.
+priv fn parse_single_line(mut p: Parser, move h: Header) -> Block<Body> from {} {
+    let before = p.diagnostics.items.len()
+    let attribute = parse_single_attribute(mut p)
+    let after = peek(p)
+    let inside = p.diagnostics.items.len()
+    match after.kind {
+        .CBrace => (),
+        .Comma => report(mut p, "Invalid single-argument block definition", "A block on one line can have only one argument. To define more, put each one on its own line.", after.span),
+        .Newline => report(mut p, "Invalid single-argument block definition", "The closing brace must be on the same line, because the first argument is on the line of the opening brace.", after.span),
+        _ if p.recovery => (),
+        .EOF => report_in(mut p, "Unclosed configuration block", UNCLOSED_BLOCK, h.open, .Some(h.ident.span.to(h.open))),
+        _ => report(mut p, "Invalid single-argument block definition", "In a block on one line, the closing brace must come after the argument.", after.span),
+    }
+    if p.diagnostics.items.len() > inside {
+        // As in Go, an error of the block comes before those of the attribute.
+        if (try p.diagnostics.items.pop()) is .Ok(last) { p.diagnostics.items.insert(before, move last) ?? () }
+    }
+    if after.kind == .CBrace { let _ = read(mut p) } else { recover(mut p, .CBrace) }
+    let close = previous_span(p)
+    let body = if move attribute is .Some(a) {
+        let body = empty_body(p.filename, a.span, a.span.at_end())
+        insert_attribute(mut body, move a)
+        move body
+    } else {
+        empty_body(p.filename, h.open.to(close), close)
+    }
+    finish_block(mut p, move h, move body)
+}
+
+/// Parses the attribute of a block on one line. If this gives none, there is
+/// an error.
+priv fn parse_single_attribute(mut p: Parser) -> Option<Attribute> from {} {
+    let ident = read(mut p)
+    let next = peek(p)
+    if ident.kind != .Ident {
+        recover_after_item(mut p)
+        report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block.", ident.span)
+        return .None
+    }
+    match next.kind {
+        .Equal => return .Some(parse_attribute(mut p, ident, true)),
+        .OQuote | .OBrace | .Ident => report(mut p, "Argument definition required", "A block on one line can have only one argument, and no block. Put a nested block on its own line.", ident.span.to(next.span)),
+        _ => report(mut p, "Argument or block definition required", ITEM_REQUIRED, ident.span),
+    }
+    recover_after_item(mut p)
+    .None
 }

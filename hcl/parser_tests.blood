@@ -34,7 +34,7 @@ test "attributes, ranges, values and diagnostics agree with Go" {
             let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
             assert "${f[2]} $all" == "${f[2]} ${f[5]}"
         }
-        assert rows == 2489
+        assert rows == 2711
     }
 }
 
@@ -58,10 +58,7 @@ test "bad input gives diagnostics and the parts that are good" {
     assert all.items.len() == 2
 }
 
-test "a block or another expression that is not supported yet is an error" {
-    let result = parse(b"a \"b\" {\n  c = 1\n}\nd = 4\n", "f")
-    assert show_diagnostics(result.diagnostics) == "Unsupported block@1:1:0-1:2:1@none"
-    assert result.value.attributes().len() == 1
+test "an expression that is not supported yet is an error" {
     let result = parse(b"a = \"b${\"\n\"}\"\nd = 4\n", "f")
     assert result.diagnostics.has_errors()
     assert result.value.attributes().len() == 2

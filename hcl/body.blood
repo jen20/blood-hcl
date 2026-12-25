@@ -1,13 +1,16 @@
-/// The contents of a configuration.
+/// The contents of a configuration in the native syntax.
 namespace hcl
 
-/// The attributes of a file.
+/// The attributes and blocks of a file or of a block.
+///
+/// A body owns the bodies of its blocks. The functions here lend its parts, in
+/// the order of the source. To read it with a schema, use [[AnyBody]].
 pub struct Body {
     priv filename: str,
-    /// In the order of the source.
     priv attributes: Vec<Attribute>,
     /// The index of each attribute.
     priv names: Map<str, u64>,
+    priv blocks: Vec<Block<Body>>,
     priv span: Span,
     priv end: Span,
 }
@@ -21,6 +24,44 @@ pub struct Attribute {
     priv equals_span: Span,
 }
 
+/// A block: a type, labels and a body. `B` is the kind of the body.
+pub struct Block<B> {
+    /// The type, such as `resource`.
+    pub type_name: str,
+    pub labels: Vec<Label>,
+    pub body: B,
+    /// The file of the spans.
+    pub filename: str,
+    /// The part of the source that an editor can show as the definition. In the
+    /// native syntax, it goes from the type to the last label.
+    pub definition_span: Span,
+    pub type_span: Span,
+    pub open_brace_span: Span,
+    pub close_brace_span: Span,
+}
+
+/// A label of a block. In quotes, the source includes them, and the text does
+/// not.
+pub struct Label { pub text: str, pub span: Span }
+
+/// A body without contents.
+priv fn empty_body(filename: str, span: Span, end: Span) -> Body from {} {
+    Body { filename: filename.clone(), attributes: [], names: .new(), blocks: [], span, end }
+}
+
+/// Adds a block. Most bodies with blocks in a deeply nested source have only
+/// one, and a block is large, so the first one gets no spare space.
+priv fn push_block(mut b: Body, move block: Block<Body>) {
+    if b.blocks.len() == 0 { b.blocks = Vec.with_capacity(1) }
+    b.blocks.push(move block)
+}
+
+/// Adds an attribute with a name that the body does not have.
+priv fn insert_attribute(mut b: Body, move a: Attribute) {
+    b.names.insert(a.name.clone(), b.attributes.len())
+    b.attributes.push(move a)
+}
+
 /// Lends the attributes, in the order of the source.
 pub fn Body.attributes(b: Body) -> [Attribute] from { b } { b.attributes }
 
@@ -31,10 +72,15 @@ pub fn Body.attribute(b: Body, name: str) -> Option<view Attribute> from { b } {
     .Some(b.attributes[i])
 }
 
-/// The source of the body.
+/// Lends the blocks, in the order of the source.
+pub fn Body.blocks(b: Body) -> [Block<Body>] from { b } { b.blocks }
+
+/// The source of the body. For a block, it includes the braces, unless the
+/// block is on one line with an attribute. It is then that of the attribute.
 pub fn Body.range(b: Body) -> Range { b.span.in_file(b.filename) }
 
-/// The empty range at the end of the body.
+/// The empty range at the end of the body. After an error, it can be a range
+/// that is not empty.
 pub fn Body.end_range(b: Body) -> Range { b.end.in_file(b.filename) }
 
 pub fn Attribute.name(a: Attribute) -> view str from { a } { a.name }
@@ -50,3 +96,6 @@ pub fn Attribute.range(a: Attribute) -> Range { a.span.in_file(a.expression.file
 pub fn Attribute.name_range(a: Attribute) -> Range { a.name_span.in_file(a.expression.filename) }
 
 pub fn Attribute.equals_range(a: Attribute) -> Range { a.equals_span.in_file(a.expression.filename) }
+
+/// The source of the whole block, from its type to its closing brace.
+pub fn Block.range<B>(b: Block<B>) -> Range { b.type_span.to(b.close_brace_span).in_file(b.filename) }

@@ -68,7 +68,7 @@ priv fn common_list_type(args: [cty.Value]) -> Option<cty.Type> {
 
 /// A list of all the arguments after their conversion to `ty`, which is a type of
 /// lists or of sets. It has the type only once, also for many arguments.
-priv fn same_collections(move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.ElementsError } {
+priv fn same_collections(move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError } {
     if !has_dynamic(ty) { return cty.Value.tuple(move args).convert(.List(ty.clone())) catch { e => fail argument_error(e) } }
     // The conversion to a type with a dynamic part does not have to change a value.
     // As in Go, there can be a result only if the values then have the same type.
@@ -77,6 +77,15 @@ priv fn same_collections(move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value f
     for v in move args {
         let i = all.len()
         let converted = v.convert(ty) catch { e => fail cty.CallError.Argument { index: i, error: move e } }
+        if ty is .List(_) {
+            let marks = cty.Marks.new()
+            let list = converted.as_view().unmark(mut marks)
+            // The type of an empty list makes no difference to the result.
+            if list.is_known() && !list.is_null() && list.count()? == 0 {
+                all.push(cty.Value.list_of(.Dynamic, [])?.with_marks(move marks))
+                continue
+            }
+        }
         if converted.type_of().element_type() is .Some(element) {
             if common is .Dynamic && (all.len() == 0 || !(ty is .Set(_))) { common = element.to_owned() }
             // In a list, an element of the dynamic type takes the type of the others.

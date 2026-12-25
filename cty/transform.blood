@@ -1,14 +1,6 @@
 /// Changes a value and the values in it.
 namespace cty
 
-/// The results of a transform cannot be the elements of one collection.
-@derive(Eq)
-pub struct TransformError {
-    /// The path of the collection.
-    path: Path,
-    error: ElementsError,
-}
-
 /// What a [[Transformer]] does with a value before the values in it.
 pub enum Entered {
     /// Go into the value.
@@ -54,6 +46,16 @@ priv fn rebuild(move v: ValueView, move parts: Vec<Value>) -> Value fails { Elem
     made.with_marks(v.marks())
 }
 
+/// The error for results that cannot be the elements of one collection. It has
+/// the path of the collection.
+priv fn elements_error(path: WalkPath, e: ElementsError) -> PathError {
+    let message = match e {
+        .Mixed { first, second } => "all elements must have the same type, but have ${first.name()} and ${second.name()}",
+        .Empty => "a type for the elements is required",
+    }
+    PathError { path: path.to_path(), message: move message }
+}
+
 priv fn copy_keys(move v: ValueView) -> Vec<str> {
     let keys = view_keys(v) ?? { return [] }
     keys.to_vec()
@@ -68,7 +70,7 @@ priv fn copy_keys(move v: ValueView) -> Vec<str> {
 /// needs results of one type, as for [[Value.list]], and there is an error if they
 /// differ. A failure of `change` ends the transform. The values in a value come in
 /// the order of [[ValueView.value_at]].
-pub fn Value.transform(v: Value, change: |WalkPath, move Value| -> Value fails E) -> Value fails { TransformError, E } {
+pub fn Value.transform(v: Value, change: |WalkPath, move Value| -> Value fails E) -> Value fails { PathError, E } {
     let root = v.as_view()
     let steps: Vec<TrailStep> = []
     let open: Vec<OpenView> = [OpenView { value: root }]
@@ -86,7 +88,7 @@ pub fn Value.transform(v: Value, change: |WalkPath, move Value| -> Value fails E
         }
         let path = WalkPath { root, steps, replaced: [] }
         let parts = results.pop() ?? []
-        let made = rebuild(at.value, move parts) catch { e => fail TransformError { path: path.to_path(), error: move e } }
+        let made = rebuild(at.value, move parts) catch { e => fail elements_error(path, e) }
         let result = change(path, move made)?
         if last == 0 { return result }
         let _ = open.try_pop()
@@ -112,7 +114,7 @@ priv enum Passage {
 ///
 /// A replacement that has values in it costs time for each level between it and
 /// the replacement around it, or the root. All else costs the same at any depth.
-pub fn Value.transform_with<T: Transformer>(v: Value, mut t: T) -> Option<Value> fails { TransformError } {
+pub fn Value.transform_with<T: Transformer>(v: Value, mut t: T) -> Option<Value> fails { PathError } {
     let steps: Vec<TrailStep> = []
     // The results for the values in each open value, as in [[Value.transform]].
     let results: Vec<Vec<Value>> = []
@@ -146,7 +148,7 @@ pub fn Value.transform_with<T: Transformer>(v: Value, mut t: T) -> Option<Value>
 
 /// Goes on with a transform in the last replacement, or in the whole value `v` if
 /// there is none.
-priv fn go_through<T: Transformer>(v: Value, replaced: [Replacement], mut steps: Vec<TrailStep>, mut results: Vec<Vec<Value>>, mut t: T) -> Passage from {} fails { TransformError } {
+priv fn go_through<T: Transformer>(v: Value, replaced: [Replacement], mut steps: Vec<TrailStep>, mut results: Vec<Vec<Value>>, mut t: T) -> Passage from {} fails { PathError } {
     let root = v.as_view()
     let from: u64 = if replaced.len() == 0 { 0 } else { replaced[replaced.len() - 1].steps }
     let start = if replaced.len() == 0 { root } else { replaced[replaced.len() - 1].value.as_view() }
@@ -179,7 +181,7 @@ priv fn go_through<T: Transformer>(v: Value, replaced: [Replacement], mut steps:
         }
         let path = WalkPath { root, steps, replaced }
         let parts = results.pop() ?? []
-        let made = rebuild(at.value, move parts) catch { e => fail TransformError { path: path.to_path(), error: move e } }
+        let made = rebuild(at.value, move parts) catch { e => fail elements_error(path, e) }
         let result = t.exit(path, move made) ?? { return .Stopped }
         if open.len() == 1 { return .Done(move result) }
         let _ = open.try_pop()

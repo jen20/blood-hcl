@@ -2,8 +2,8 @@
 /// and evaluate.
 namespace depth.hcl_collections
 
-priv const CHECKS: [str; 58] = [
-    "source_tuples", "source_objects", "source_keys", "source_mixed", "source_index",
+priv const CHECKS: [str; 59] = [
+    "source_tuples", "source_objects", "source_keys", "source_mixed", "source_index", "source_in_body",
     "for_collection", "for_value", "for_object", "for_key", "for_condition", "for_group", "for_names", "for_same_name", "for_lookup", "for_errors", "for_unknown",
     "splat_full", "splat_empty", "splat_error", "splat_unknown", "splat_attribute", "splat_steps", "splat_key", "splat_list",
     "bad_tuples", "bad_objects", "bad_for", "bad_for_value", "bad_splats", "bad_separators", "bad_keys",
@@ -86,6 +86,15 @@ priv fn check_source(name: str, n: u64) -> bool {
     if name == "source_objects" { return gives(nested("{a=", "one", "}", n), deep_value("object", n, number(1))) && gives(nested("{\na=", "one", "\n}", n), deep_value("object", n, number(1))) }
     if name == "source_keys" { return gives(nested("{(", "s", ")=s}.text", n), cty.Value.string("text")) }
     if name == "source_mixed" { return gives(nested("[{a=(-[", "one", "][0])}][0].a", n), number(if n % 2 == 0 { 1 } else { -1 })) }
+    if name == "source_in_body" {
+        let file: Vec<u8> = []
+        file.push_str("v = ")
+        file.append_copy(nested("[{\na = ", "one", "\n}]", n))
+        file.push_str("\n")
+        let result = hcl.parse(file, "f")
+        let .Some(a) = result.value.attribute("v") else { return false }
+        return !result.diagnostics.has_errors() && (a.expression().elements() ?? { return false }).len() == 1 && a.value(hcl.EvalContext.of(variables())).diagnostics.items.len() == 0
+    }
     gives(nested("l[[", "0", "][0]]", n), number(0))
 }
 
@@ -162,7 +171,10 @@ priv fn check_static(name: str, n: u64) -> bool {
     }
     if name == "static_copy" {
         let e = parse(nested("[one, {a=", "one", "}]", n)).value
-        let copy = last_part(e).to_expression()
+        let part = last_part(e)
+        let ctx = hcl.EvalContext.of(variables())
+        if part.variables().len() != n || part.range().start.byte != 6 || part.start_range().start.byte != 6 || part.value(ctx).diagnostics.has_errors() || part.keyword().is_some() { return false }
+        let copy = part.to_expression()
         return copy.variables().len() == n && copy.start_range().start.byte == 6 && copy.value(hcl.EvalContext.of(variables())).diagnostics.items.len() == 0
     }
     if name == "static_traversal" {

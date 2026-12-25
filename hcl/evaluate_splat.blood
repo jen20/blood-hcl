@@ -140,15 +140,13 @@ priv fn finish_values(mut ev: Evaluator, e: Expression, node: u64, move s: Splat
     let SplatLoop { values, marks, problems, maybe_empty, .. } = move s
     if maybe_empty { return Found { value: cty.Value.unknown(.Dynamic).with_marks(move marks), problems } }
     if !is_list { return Found { value: cty.Value.tuple(move values).with_marks(move marks), problems } }
-    let list = cty.Value.list(move values) catch {
-        _ => {
-            // A splat in a splat can give tuples with different lengths.
-            let d = Diagnostic {
-                severity: .Error, summary: "Invalid nested splat expressions", subject: .Some(node_range(e, splat_nodes(e, node).each)), context: .Some(node_range(e, node)),
-                detail: "The elements of the result have different types, so they cannot be in a list. A \"for\" expression can give a tuple of them.",
-            }
-            return Found { value: cty.Value.unknown(.Dynamic), problems: add_problem(mut ev.problems, problems, move d) }
+    let .Ok(list) = (try cty.Value.list(move values)) else {
+        // A splat in a splat can give tuples with different lengths.
+        let d = Diagnostic {
+            severity: .Error, summary: "Invalid nested splat expressions", subject: .Some(node_range(e, splat_nodes(e, node).each)), context: .Some(node_range(e, node)),
+            detail: "The elements of the result have different types, so they cannot be in a list. A \"for\" expression can give a tuple of them.",
         }
+        return Found { value: cty.Value.unknown(.Dynamic), problems: add_problem(mut ev.problems, problems, move d) }
     }
     Found { value: list.with_marks(move marks), problems }
 }

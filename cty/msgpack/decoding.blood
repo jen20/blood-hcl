@@ -1,0 +1,225 @@
+namespace cty.msgpack
+
+/// The reader has no limits of its own. It gives an error for an array, map, text or
+/// extension that says that it is longer than the rest of the input. So a false
+/// length costs no memory.
+priv fn reader_options() -> msgpack.Options {
+    msgpack.Options {
+        max_bytes: 18446744073709551615,
+        max_elements: 4294967295,
+        max_depth: 4294967295,
+        max_array_len: 4294967295,
+        max_map_len: 4294967295,
+        max_string_bytes: 4294967295,
+        max_binary_bytes: 4294967295,
+        max_ext_bytes: 4294967295,
+        validate_utf8: false,
+        decode_timestamps: false,
+    }
+}
+
+priv const TOO_EARLY: str = "the input ends too early"
+
+/// One item of the input. An array or map is only its length.
+priv enum Item {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    /// An integer of 64 bits that is too large for `Int`.
+    Uint(u64),
+    Float(f64),
+    /// The bytes of a string or of binary data. As in Go, there is no difference.
+    Text(Vec<u8>),
+    Array(u64),
+    Map(u64),
+    /// An extension. It has no bytes if there are more than [[MAX_REFINEMENTS]].
+    Extension { kind: i8, len: u64, data: Vec<u8> },
+    /// The input ends too early, or it is not MessagePack.
+    Bad(str),
+}
+
+priv fn next_item(mut r: msgpack.Reader) -> Item from {} {
+    let event = r.next_event() catch { e => return .Bad(if e.fault is .UnexpectedEof { TOO_EARLY.clone() } else { "the input is not MessagePack: $e" }) }
+    match event {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Uint(n) => if n <= MAX_LENGTH { .Int(n.to_i64()) } else { .Uint(n) },
+        .F32(f) => .Float(f.to_f64()),
+        .F64(f) => .Float(f),
+        .Str(bytes) => .Text(bytes.to_vec()),
+        .Bin(bytes) => .Text(bytes.to_vec()),
+        .Array(n) => .Array(n.to_u64()),
+        .Map(n) => .Map(n.to_u64()),
+        .Ext(x) => .Extension { kind: x.kind, len: x.data.len(), data: if x.data.len() > MAX_REFINEMENTS { [] } else { x.data.to_vec() } },
+        .Timestamp(_) => .Bad("the input is not MessagePack"),
+    }
+}
+
+/// A list, map, set, tuple or object whose elements the loop reads.
+priv struct OpenItem {
+    /// The number of elements, and how many of them the loop has started.
+    count: u64,
+    started: u64,
+    /// The key of the element that the loop reads, in a map or object.
+    key: Option<str>,
+    is_object: bool,
+}
+
+/// The path of the value that the loop reads. As in Go, the step to an attribute is
+/// one to the element of a map.
+priv fn path_of(open: [OpenItem]) -> cty.Path {
+    let path = cty.Path.new()
+    for x in open {
+        path = path.index(match x.key { .Some(key) => cty.Value.string(key), .None => cty.Value.number(cty.Number.from_u64(x.started - 1)) })
+    }
+    path
+}
+
+/// The value of the type that the MessagePack describes. [[encode]] with the same
+/// type makes it.
+///
+/// An error has the path of the part that does not fit the type. In the path, the
+/// step to an attribute of an object is a [[cty.PathStep.Index]] with its name. The
+/// function does not look at bytes after the value.
+pub fn decode(bytes: [u8], ty: cty.Type) -> cty.Value fails { cty.PathError } {
+    let r = msgpack.Reader.with_options(bytes, reader_options()) ?? { fail cty.PathError { path: cty.Path.new(), message: "the input is too long" } }
+    let b = cty.ValueBuilder.new(ty)
+    let open: Vec<OpenItem> = []
+    while true {
+        let opened = read_value(mut r, mut b) catch { e => fail at_path(path_of(open), move e) }
+        if move opened is .Some(x) { open.push(move x) }
+        while open.len() > 0 && open[open.len() - 1].started == open[open.len() - 1].count {
+            let _ = open.try_pop()
+            b.close() catch { e => fail at_path(path_of(open), build_problem(move e)) }
+        }
+        if open.len() == 0 { break }
+        let last = open.len() - 1
+        // Only a map or object that waits for a key wants no value here.
+        if b.wanted().is_none() {
+            let key = read_text(mut r, if open[last].is_object { OBJECT_KEY } else { MAP_KEY }) catch { e => fail at_path(path_of(open[..last]), move e) }
+            open[last].started = open[last].started + 1
+            open[last].key = .Some(cty.normalize_bytes(key))
+            put_key(mut b, move key, open[last].is_object) catch { e => fail at_path(path_of(open), move e) }
+        } else {
+            open[last].started = open[last].started + 1
+        }
+    }
+    b.finish() catch { e => fail at_path(cty.Path.new(), build_problem(move e)) }
+}
+
+priv const OBJECT_KEY: str = "all keys must be strings"
+
+priv const MAP_KEY: str = "non-string key in map"
+
+/// Reads a text. If the next item is none, `otherwise` is the error.
+priv fn read_text(mut r: msgpack.Reader, otherwise: str) -> Vec<u8> fails { Problem } {
+    // As in Go, nil is an empty string here.
+    match next_item(mut r) { .Text(bytes) => move bytes, .Nil => [], .Bad(e) => fail problem(e), _ => fail problem(otherwise) }
+}
+
+priv fn put_key(mut b: cty.ValueBuilder, move key: Vec<u8>, is_object: bool) fails { Problem } {
+    // The name of an attribute must be the same byte for byte. No name has invalid
+    // UTF-8, but it can have the character that takes the place of it.
+    let text = std.text.from_utf8_lossy(key)
+    let raw: [u8] = text
+    if is_object && raw != key { fail problem("unsupported attribute") }
+    b.key(text) catch { e => fail build_problem(move e) }
+}
+
+priv fn build_problem(move e: cty.BuildError) -> Problem {
+    problem(match move e {
+        .NoSuchAttribute => "unsupported attribute",
+        .DuplicateAttribute => "duplicate attribute",
+        .Mixed { first, second } => "the elements must have the same type, but one is ${first.name()} and another one is ${second.name()}",
+        .Incomplete => "some elements are missing",
+        .Marked | .WrongType => "the value does not fit the type",
+    })
+}
+
+/// Reads one value, without the values in it. For one that can
+/// have elements, the result is for the loop to go on with.
+priv fn read_value(mut r: msgpack.Reader, mut b: cty.ValueBuilder) -> Option<OpenItem> fails { Problem } {
+    while true {
+        let .Some(want) = b.wanted() else { fail problem("no value can be here") }
+        let item = next_item(mut r)
+        if item is .Extension { kind, len, data } { read_unknown(kind, len, data, mut b)?; return .None }
+        if item is .Bad(e) { fail problem(e) }
+        if item is .Nil { b.put_null() ?? { fail problem("no value can be here") }; return .None }
+        if want == .Dynamic {
+            // The bytes for the dynamic type are an array of the type and the value.
+            let .Array(n) = item else { fail problem("a dynamic value must be an array") }
+            if n != 2 { fail problem("dynamic value array must have exactly two elements") }
+            let ty = type_from_json(read_text(mut r, "the type of a dynamic value must be JSON")?)?
+            b.set_type(ty) ?? { fail problem("no value can be here") }
+            continue
+        }
+        let count: Option<u64> = match want {
+            .List | .Set | .Tuple(_) => match item { .Array(n) => .Some(n), _ => .None },
+            .Map | .Object(_) => match item { .Map(n) => .Some(n), _ => .None },
+            _ => {
+                let v = primitive(want, move item)?
+                b.put(move v) catch { e => fail build_problem(move e) }
+                return .None
+            },
+        }
+        match want {
+            .List => if count.is_none() { fail problem("a list is required") },
+            .Set => if count.is_none() { fail problem("a set is required") },
+            .Map => if count.is_none() { fail problem("a map is required") },
+            .Tuple(n) => if count != Option.Some(n) { fail problem("a tuple of length $n is required") },
+            .Object(n) => if count != Option.Some(n) { fail problem("an object with $n attributes is required") },
+            _ => (),
+        }
+        b.open() catch { e => fail build_problem(move e) }
+        return .Some(OpenItem { count: count ?? 0, started: 0, key: .None, is_object: want is .Object(_) })
+    }
+    .None
+}
+
+priv fn primitive(want: cty.Wanted, move item: Item) -> cty.Value fails { Problem } {
+    if want == .Capsule { fail problem("a value of a capsule type cannot be read") }
+    if want == .Number { return cty.Value.number(number_of(item) ?? { fail problem("number is required") }) }
+    if want == .String {
+        let .Text(bytes) = item else { fail problem("string is required") }
+        return cty.Value.string_from_bytes(bytes)
+    }
+    let .Bool(yes) = item else { fail problem("bool is required") }
+    cty.Value.bool(yes)
+}
+
+/// The number that an item describes. There is none for NaN.
+priv fn number_of(item: Item) -> Option<cty.Number> {
+    match item {
+        .Int(n) => .Some(cty.Number.from_i64(n)),
+        .Uint(n) => .Some(cty.Number.from_u64(n)),
+        .Float(f) => cty.Number.from_f64(f),
+        .Text(bytes) => {
+            let text = std.text.from_utf8_slice(bytes) ?? { return .None }
+            .Some(cty.Number.parse(text) ?? { return .None })
+        },
+        _ => .None,
+    }
+}
+
+/// Reads an array with a number, and with true if the number is in the range.
+priv fn read_bound(mut r: msgpack.Reader, move first: Item) -> cty.Bound fails { Problem } {
+    if first is .Array(2) {
+        let n = number_of(next_item(mut r))
+        let inclusive = next_item(mut r)
+        if move n is .Some(bound) { if inclusive is .Bool(yes) { return if yes { .Inclusive(move bound) } else { .Exclusive(move bound) } } }
+    }
+    fail in_body("number bound refinement must be [number, bool] array")
+}
+
+/// All extensions are unknown values. One with at most one byte says nothing more,
+/// whatever its type is.
+priv fn read_unknown(kind: i8, len: u64, data: [u8], mut b: cty.ValueBuilder) fails { Problem } {
+    if len <= 1 {
+        b.put_unknown() ?? { fail problem("no value can be here") }
+        return
+    }
+    if kind != REFINED { fail problem("unsupported extension type $kind with length $len") }
+    if len > MAX_REFINEMENTS { fail problem("oversize unknown value refinement") }
+    read_refinements(data, mut b)?
+}

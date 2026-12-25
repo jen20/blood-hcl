@@ -6,7 +6,10 @@
 namespace hcl
 
 /// The result of a node. `problems` is a number from [[Problems]].
-priv struct Found { value: cty.Value, problems: u64 }
+///
+/// `is_plain` is true if the type is known to have no optional attributes. A
+/// conditional then does not look at it again for each level.
+priv struct Found { value: cty.Value, problems: u64, is_plain: bool = false }
 
 /// A step of the evaluation of a node.
 @derive(Copy)
@@ -31,6 +34,8 @@ priv struct Evaluator {
     writer: TextWriter,
 }
 
+/// The start of [[Evaluator.budget]]. A node costs 1. Each byte in the source of
+/// a variable, in a string value and in the name of a type also costs 1.
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
 
 /// Evaluates the expression with the variables of a context.

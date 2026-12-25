@@ -1,0 +1,234 @@
+/// Walks through a value and the values in it.
+namespace cty
+
+/// One step of a [[WalkPath]], from a value to a value in it.
+priv struct TrailStep {
+    /// The place of the value among the values around it.
+    place: u64,
+    kind: TrailKind,
+}
+
+priv enum TrailKind {
+    Attribute(str),
+    /// The key of a map.
+    Key(str),
+    /// The index of a list or tuple is the place.
+    Index,
+    /// The key of an element of a set is the element. A copy of the key at each
+    /// level of nested sets would need memory for the square of the number of
+    /// levels, so [[KeyFinder]] looks for the element.
+    Member,
+}
+
+/// A value that a transform goes into in the place of another one.
+priv struct Replacement {
+    /// The number of steps to the value.
+    steps: u64,
+    value: Value,
+}
+
+/// Lends the path of the value that a walk or a transform is at.
+/// [[WalkPath.to_path]] makes a [[Path]] that the caller can keep.
+@derive(Copy)
+pub struct WalkPath {
+    priv root: ValueView,
+    priv steps: [TrailStep],
+    /// The replacements on the path, from the root on. A walk has none.
+    priv replaced: [Replacement],
+}
+
+/// Follows a path from the root, to find the keys of steps into sets.
+@derive(Copy)
+priv struct KeyFinder {
+    at: ValueView,
+    /// The number of replacements that the path went through.
+    replaced: u64,
+}
+
+/// Lends the value without its own marks.
+priv fn without_marks(move v: ValueView) -> ValueView from { v } {
+    match v.data { .Stored(d) => ValueView { ty: v.ty, data: .Stored(bare(d)) }, _ => v }
+}
+
+/// The number of values that a walk finds directly in the value. A value that is
+/// null or unknown has none.
+priv fn child_count(move v: ValueView) -> u64 {
+    match v.data {
+        .Stored(d) => match bare(d) {
+            .Items(items) => items.len(),
+            .Entries { items, .. } => items.len(),
+            .Members { items, .. } => items.len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Lends the value at the place `i` in a value. The caller checks that there is
+/// one.
+priv fn child_at(move v: ValueView, i: u64) -> ValueView from { v } {
+    let w = without_marks(v)
+    w.value_at(i) ?? dynamic_view()
+}
+
+/// The step to the value at the place `i`.
+priv fn trail_step(move v: ValueView, i: u64) -> TrailStep {
+    let kind: TrailKind = match v.ty {
+        .Some(ty) => match ty {
+            .Object { names, .. } => .Attribute(names[i].clone()),
+            .Map(_) => .Key(map_key(without_marks(v), i)),
+            .Set(_) => .Member,
+            _ => .Index,
+        },
+        .None => .Index,
+    }
+    TrailStep { place: i, kind: move kind }
+}
+
+priv fn map_key(move v: ValueView, i: u64) -> str {
+    let keys = view_keys(v) ?? { return "" }
+    keys[i].clone()
+}
+
+/// Lends the replacement at the place `n`, if it is for the value after `steps`
+/// steps.
+priv fn replacement_at(all: [Replacement], n: u64, steps: u64) -> Option<ValueView> from { all } {
+    if n < all.len() && all[n].steps == steps { .Some(all[n].value.as_view()) } else { .None }
+}
+
+priv fn key_finder(move root: ValueView, all: [Replacement]) -> KeyFinder from { root, all } {
+    match replacement_at(all, 0, 0) {
+        .Some(at) => KeyFinder { at, replaced: 1 },
+        .None => KeyFinder { at: root, replaced: 0 },
+    }
+}
+
+/// Goes through one step, the `n`th of a path, whose target is `target` before a
+/// transform puts another value in its place.
+priv fn after_step(all: [Replacement], replaced: u64, move target: ValueView, n: u64) -> KeyFinder from { all, target } {
+    match replacement_at(all, replaced, n) {
+        .Some(at) => KeyFinder { at, replaced: replaced + 1 },
+        .None => KeyFinder { at: target, replaced },
+    }
+}
+
+priv fn owned_step(step: TrailStep, move target: ValueView) -> PathStep {
+    match step.kind {
+        .Attribute(name) => .Attribute(name.clone()),
+        .Key(key) => .Index(normal_string(key)),
+        .Index => .Index(Value.number(Number.from_u64(step.place))),
+        .Member => .Index(target.to_value()),
+    }
+}
+
+/// The number of steps. It is zero at the value where the walk starts.
+pub fn WalkPath.len(move p: WalkPath) -> u64 { p.steps.len() }
+
+/// A copy of the path. The key of a step into a set is the element, so the path
+/// into nested sets has a copy of the inner sets for each of its steps.
+pub fn WalkPath.to_path(move p: WalkPath) -> Path {
+    let out = Vec.with_capacity<PathStep>(p.steps.len())
+    let finder = key_finder(p.root, p.replaced)
+    for i in 0..p.steps.len() {
+        let target = child_at(finder.at, p.steps[i].place)
+        out.push(owned_step(p.steps[i], target))
+        finder = after_step(p.replaced, finder.replaced, target, i + 1)
+    }
+    Path { steps: move out }
+}
+
+/// A copy of the last step, or none at the value where the walk starts.
+pub fn WalkPath.last_step(move p: WalkPath) -> Option<PathStep> {
+    let n = p.steps.len()
+    if n == 0 { return .None }
+    // Only the key of an element of a set needs a look at the values.
+    if !(p.steps[n - 1].kind is .Member) { return .Some(owned_step(p.steps[n - 1], p.root)) }
+    let finder = key_finder(p.root, p.replaced)
+    for i in 0..n - 1 { finder = after_step(p.replaced, finder.replaced, child_at(finder.at, p.steps[i].place), i + 1) }
+    .Some(owned_step(p.steps[n - 1], child_at(finder.at, p.steps[n - 1].place)))
+}
+
+/// Whether this is the same path. It copies nothing, so it is faster than `==`
+/// with the result of [[WalkPath.to_path]].
+pub fn WalkPath.is_at(move p: WalkPath, path: Path) -> bool {
+    if path.steps.len() != p.steps.len() { return false }
+    let finder = key_finder(p.root, p.replaced)
+    for i in 0..p.steps.len() {
+        let target = child_at(finder.at, p.steps[i].place)
+        if !same_step(p.steps[i], target, path.steps[i]) { return false }
+        finder = after_step(p.replaced, finder.replaced, target, i + 1)
+    }
+    true
+}
+
+priv fn same_step(step: TrailStep, move target: ValueView, other: PathStep) -> bool {
+    match other {
+        .Attribute(name) => match step.kind { .Attribute(own) => own == name, _ => false },
+        .Index(key) => match step.kind {
+            .Attribute(_) => false,
+            .Key(own) => match key.data { .Str(text) => own == text, _ => false },
+            .Index => key == Value.number(Number.from_u64(step.place)),
+            .Member => is_same(target, key),
+        },
+    }
+}
+
+/// Whether the values are exactly the same, as for `==`.
+priv fn is_same(move v: ValueView, w: Value) -> bool {
+    let same_type = match v.ty { .Some(ty) => ty == w.ty, .None => w.ty is .Dynamic }
+    if !same_type { return false }
+    match v.data { .Stored(d) => d == w.data, _ => false }
+}
+
+/// A value that a loop has opened.
+@derive(Copy)
+priv struct OpenView { value: ValueView }
+
+/// The number of values in an open value, and the place of the next one.
+@derive(Copy)
+priv struct Progress { count: u64, next: u64 }
+
+/// What a walk does after it visits a value.
+@derive(Copy, Eq)
+pub enum WalkNext {
+    /// Go to the values in the value, and then to the next one.
+    Enter,
+    /// Go to the next value, but not to those in this one.
+    Skip,
+    /// End the walk.
+    Stop,
+}
+
+/// Calls `visit` with the value and each value in it, at any depth, and their
+/// paths. A value comes before the values in it, which come in the order of
+/// [[ValueView.value_at]]. A failure of `visit` ends the walk.
+///
+/// A visited value has only its own marks, and not those of the values around it.
+/// A null or unknown value has no values in it.
+pub fn ValueView.walk(move v: ValueView, visit: |WalkPath, ValueView| -> WalkNext fails E) fails E {
+    let steps: Vec<TrailStep> = []
+    let open: Vec<OpenView> = []
+    let progress: Vec<Progress> = []
+    let at = v
+    while true {
+        let next = visit(WalkPath { root: v, steps, replaced: [] }, at)?
+        if next is .Stop { return }
+        open.push(OpenView { value: at })
+        progress.push(Progress { count: if next is .Enter { child_count(at) } else { 0 }, next: 0 })
+        while progress[progress.len() - 1].next >= progress[progress.len() - 1].count {
+            let _ = open.try_pop()
+            let _ = progress.try_pop()
+            let _ = steps.try_pop()
+            if progress.len() == 0 { return }
+        }
+        let last = progress.len() - 1
+        let i = progress[last].next
+        progress[last].next = i + 1
+        let around = open[last]
+        steps.push(trail_step(around.value, i))
+        at = child_at(around.value, i)
+    }
+}
+
+/// The same as [[ValueView.walk]].
+pub fn Value.walk(v: Value, visit: |WalkPath, ValueView| -> WalkNext fails E) fails E { v.as_view().walk(visit)? }

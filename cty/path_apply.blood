@@ -1,0 +1,106 @@
+/// Reads the value at the end of a path.
+namespace cty
+
+/// A step of a path that does not apply to the value that it starts at.
+@derive(Copy, Eq, Show)
+pub struct StepError {
+    /// The place of the step in the path.
+    step: u64,
+    /// `Null` for a null value or a null key, `WrongType` for a value or a key of
+    /// a type that does not fit the step, and `NoSuchElement`.
+    error: Error,
+}
+
+/// The value that the step finds. The marks of the values on the way go to
+/// `marks`, which the caller must not use after a failure.
+priv fn follow_step(step: PathStep, move v: ValueView, mut marks: Marks) -> ValueView from { step, v } fails { Error } {
+    if v.is_null() { fail Error.Null }
+    // A step needs a value of a known type, but a read of an unknown one does not.
+    if v.ty.is_none() { fail Error.WrongType }
+    if step is .Attribute(name) { return v.attribute(name, mut marks)? }
+    let .Some(key) = index_key(step) else { fail Error.WrongType }
+    follow_key(key, v, mut marks)?
+}
+
+/// Lends the key of an index step. The compiler does not accept a call that lends
+/// from a key in the arm of a `match`.
+priv fn index_key(step: PathStep) -> Option<view Value> from { step } { match step { .Index(key) => .Some(key), _ => .None } }
+
+/// [[follow_step]] for a key.
+priv fn follow_key(key: Value, move v: ValueView, mut marks: Marks) -> ValueView from { key, v } fails { Error } {
+    let .Some(ty) = v.ty else { fail Error.WrongType }
+    if ty is .Set(_) {
+        // The key of an element is the element.
+        let (found, own) = v.has_element(key)?.unmark()
+        marks.add(own)
+        if !found.is_known() { return ValueView { ty: type_at(ty, 0), data: .Unknown } }
+        if !found.as_bool()? { fail Error.NoSuchElement }
+        return key.as_view()
+    }
+    let fits = match key.ty {
+        .Number => ty is .List(_) | .Tuple(_),
+        .String => ty is .Map(_),
+        _ => false,
+    }
+    if !fits { fail Error.WrongType }
+    let (found, _) = v.has_index(key)?.unmark()
+    if found.is_known() {
+        if !found.as_bool()? { fail Error.NoSuchElement }
+    } else if !(ty is .Tuple(_)) {
+        // As in Go, the result has no marks at all.
+        marks = Marks.new()
+        return ValueView { ty: type_at(ty, 0), data: .Unknown }
+    }
+    v.index(key, mut marks)?
+}
+
+/// Lends the value that the step finds in `v`. The key of a step into a set is
+/// the element itself, and the result is that key if the set has it.
+///
+/// The marks of `v` and of the key go to `marks`, as for [[ValueView.index]]. If
+/// it is not known whether a list or map has the key, the result is unknown and,
+/// as in Go, there are no marks. If it is not known whether a set has the element,
+/// the result is unknown and there are marks.
+///
+/// [[Path.apply]] describes the difference from a read with [[ValueView.index]].
+pub fn PathStep.apply(step: PathStep, move v: ValueView, mut marks: Marks) -> ValueView from { step, v } fails { Error } {
+    let own = Marks.new()
+    let found = follow_step(step, v, mut own)?
+    marks.add(own)
+    found
+}
+
+/// Lends the value at the end of the path from `v`: each step applies to the
+/// result of the step before it, as [[PathStep.apply]] says. The marks on the way
+/// go to `marks`, but not those of the result itself. After a failure, `marks` is
+/// as it was before.
+///
+/// A step fails for a null value, for a value of the dynamic type and for a key
+/// that a map does not have. In these cases, [[ValueView.index]] gives a value.
+pub fn Path.apply(p: Path, move v: ValueView, mut marks: Marks) -> ValueView from { p, v } fails { StepError } { follow_steps(p.steps, v, mut marks)? }
+
+priv fn follow_steps(steps: [PathStep], move v: ValueView, mut marks: Marks) -> ValueView from { steps, v } fails { StepError } {
+    let own = Marks.new()
+    let at = v
+    for i in 0..steps.len() { at = follow_step(steps[i], at, mut own) catch { e => fail StepError { step: i, error: e } } }
+    marks.add(own)
+    at
+}
+
+/// Lends the last step, or none for the empty path.
+pub fn Path.last_step(p: Path) -> Option<view PathStep> from { p } { if p.steps.len() == 0 { .None } else { .Some(p.steps[p.steps.len() - 1]) } }
+
+/// The same as [[Path.apply]] without the last step. Use it with
+/// [[Path.last_step]] for a change, where the value at the end of the path does not
+/// have to exist. The empty path gives `v`.
+pub fn Path.apply_before_last(p: Path, move v: ValueView, mut marks: Marks) -> ValueView from { p, v } fails { StepError } {
+    let n = p.steps.len()
+    follow_steps(p.steps[..if n == 0 { 0 } else { n - 1 }], v, mut marks)?
+}
+
+/// Whether the path starts with the steps of the other one.
+pub fn Path.has_prefix(p: Path, prefix: Path) -> bool {
+    if prefix.steps.len() > p.steps.len() { return false }
+    for i in 0..prefix.steps.len() { if p.steps[i] != prefix.steps[i] { return false } }
+    true
+}

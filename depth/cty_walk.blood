@@ -1,0 +1,232 @@
+/// Walks, transforms and paths of cty.
+namespace depth.cty_walk
+
+priv const CHECKS: [str; 10] = [
+    "walk", "walk_path", "transform", "transform_error", "transform_keep", "transform_replace", "transform_grow", "path_apply", "path_apply_unknown",
+    "path_apply_set",
+]
+
+/// The layers of a deep value: only sets, or a list, a map, a tuple and an object
+/// in turn, with or without a set after them.
+@derive(Copy, Eq)
+priv enum Layers { Sets, Mix, MixWithSets }
+
+/// The kind of the layer `i`.
+priv fn kind_of(layers: Layers, i: u64) -> u64 {
+    match layers {
+        .Sets => 4,
+        .Mix => i % 4,
+        .MixWithSets => i % 5,
+    }
+}
+
+priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..depth {
+        v = match kind_of(layers, i) {
+            0 => cty.Value.list([move v])?,
+            1 => cty.Value.map([("k", move v)])?,
+            2 => cty.Value.tuple([cty.Value.bool(true), move v]),
+            3 => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+        if layers == .Mix && i % 7 == 0 { v = v.with_mark("m") }
+    }
+    v
+}
+
+priv fn text(s: str) -> cty.Value { cty.Value.string(s) }
+
+/// The path to the leaf of a mix without sets.
+priv fn leaf_path(n: u64) -> cty.Path {
+    let path = cty.Path.new()
+    let i = n
+    while i > 0 {
+        i = i - 1
+        path = match i % 4 {
+            0 => path.index(cty.Value.number(cty.Number.from_i64(0))),
+            1 => path.index(text("k")),
+            2 => path.index(cty.Value.number(cty.Number.from_i64(1))),
+            _ => path.attribute("b"),
+        }
+    }
+    path
+}
+
+/// Runs a check with each kind of layer outside. Part of the levels is still far too
+/// deep for recursion with a small stack, so only one mix and the nested sets have
+/// all levels. A copy at each level would need far more memory than there is.
+priv fn check(name: str, levels: u64) -> bool {
+    for kind in 1..4 { if !(check_layers(name, .Mix, levels / 100 * 4 + kind) ?? false) { return false } }
+    if !(check_layers(name, .Mix, levels - levels % 4 + 4) ?? false) { return false }
+    if name.starts_with("path_apply") && name != "path_apply_set" { return true }
+    if !(check_layers(name, .MixWithSets, levels / 25 * 5 + 5) ?? false) { return false }
+    check_layers(name, .Sets, levels) ?? false
+}
+
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError, cty.StepError, cty.TransformError } {
+    let v = deep_value(layers, n, text("a"))?
+    if name == "walk" { return walk(v, n) }
+    if name == "walk_path" { return walk_path(layers, v, n) }
+    if name == "transform" { return transform(layers, v, n)? }
+    if name == "transform_error" { return transform_error(v, n) }
+    if name == "transform_keep" { return transform_keep(v, n)? }
+    if name == "transform_replace" { return transform_replace(layers, v, n)? }
+    if name == "transform_grow" { return transform_grow(n)? }
+    if name == "path_apply" { return path_apply(v, n)? }
+    if name == "path_apply_unknown" { return path_apply_unknown(v)? }
+    if name == "path_apply_set" { return path_apply_set(v)? }
+    false
+}
+
+priv fn walk(v: cty.Value, n: u64) -> bool {
+    let strings: u64 = 0
+    let deepest: u64 = 0
+    v.walk { path, at =>
+        deepest = std.num.max(deepest, path.len())
+        if at.known_type() is .Some(.String) { strings = strings + 1 }
+        cty.WalkNext.Enter
+    }
+    let skipped: u64 = 0
+    v.as_view().walk { path, _ =>
+        skipped = skipped + 1
+        if path.len() == 1 { cty.WalkNext.Skip } else { cty.WalkNext.Enter }
+    }
+    let stopped: u64 = 0
+    v.walk { path, _ =>
+        stopped = stopped + 1
+        if path.len() == n { cty.WalkNext.Stop } else { cty.WalkNext.Enter }
+    }
+    strings == 1 && deepest == n && skipped <= 3 && stopped > n
+}
+
+priv fn walk_path(layers: Layers, v: cty.Value, n: u64) -> bool {
+    // The full path into nested sets would hold a copy of each of them.
+    let whole = layers == .Mix
+    let wanted = if whole { leaf_path(n) } else { cty.Path.new() }
+    let good: u64 = 0
+    v.walk { path, _ =>
+        if path.len() == n && whole {
+            if path.is_at(wanted) && path.to_path() == wanted { good = good + 1 }
+        }
+        if path.len() == 1 && good == 0 && !whole {
+            let copy = path.to_path()
+            let last = path.last_step()
+            if path.is_at(copy) && last.is_some() && copy.steps().len() == 1 { good = good + 1 }
+        }
+        if path.len() == n && path.last_step().is_none() { good = 100 }
+        cty.WalkNext.Enter
+    }
+    good == 1
+}
+
+priv fn transform(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+    let same = v.transform { _, move x => move x }?
+    if same != v { return false }
+    let changed = v.transform { _, move x => if x.type_of() is .String { cty.Value.string("b") } else { move x } }?
+    changed == deep_value(layers, n, text("b"))?
+}
+
+/// The outer value is a list whose elements get different types.
+priv fn transform_error(v: cty.Value, n: u64) -> bool {
+    let list = cty.Value.list([v.clone(), v.clone()]) ?? { return false }
+    let calls: u64 = 0
+    try {
+        let _ = list.transform { path, move x =>
+            calls = calls + 1
+            if path.len() == 1 && calls <= 2 * n + 1 { cty.Value.tuple([move x]) } else { move x }
+        }?
+        false
+    } catch { cty.TransformError { path, error } => path == cty.Path.new() && error is .Mixed { .. } }
+}
+
+/// Goes through all values, and puts others in the place of strings.
+priv struct Changer {
+    enters: u64,
+    exits: u64,
+    deepest: u64,
+    /// Takes the place of the string.
+    other: Option<cty.Value>,
+    /// The number of levels where a string becomes a list with a string.
+    grow: u64,
+    /// The path of each value that is one level deep is right.
+    good: bool,
+}
+
+priv fn changer(move other: Option<cty.Value>, grow: u64) -> Changer { Changer { enters: 0, exits: 0, deepest: 0, other: move other, grow, good: true } }
+
+impl cty.Transformer for Changer {
+    fn enter(mut t: Changer, path: cty.WalkPath, v: cty.ValueView) -> cty.Entered {
+        t.enters = t.enters + 1
+        t.deepest = std.num.max(t.deepest, path.len())
+        if !(v.known_type() is .Some(.String)) { return .Keep }
+        if path.len() < t.grow { return .Replace(cty.Value.list([v.to_value()]) ?? { return .Stop }) }
+        let other: Option<cty.Value> = .None
+        std.mem.swap(mut t.other, mut other)
+        match move other { .Some(x) => .Replace(move x), .None => .Keep }
+    }
+
+    fn exit(mut t: Changer, path: cty.WalkPath, move v: cty.Value) -> Option<cty.Value> {
+        t.exits = t.exits + 1
+        if path.len() == 1 { t.good = t.good && path.is_at(path.to_path()) && path.last_step().is_some() }
+        .Some(move v)
+    }
+}
+
+priv fn transform_keep(v: cty.Value, n: u64) -> bool fails { cty.TransformError } {
+    let t = changer(.None, 0)
+    let .Some(got) = v.transform_with(mut t)? else { return false }
+    got == v && t.good && t.enters == t.exits && t.deepest == n
+}
+
+/// Puts a deep value in the place of the leaf of a deep value.
+priv fn transform_replace(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+    let t = changer(.Some(deep_value(layers, n, text("b"))?), 0)
+    let .Some(got) = v.transform_with(mut t)? else { return false }
+    t.good && t.enters == t.exits && t.deepest == 2 * n && got == deep_value(layers, n, deep_value(layers, n, text("b"))?)?
+}
+
+/// Puts a new value in the place of a value at each level.
+priv fn transform_grow(n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+    let t = changer(.None, n)
+    let .Some(got) = text("a").transform_with(mut t)? else { return false }
+    let expected = text("a")
+    for _ in 0..n { expected = cty.Value.list([move expected])? }
+    got == expected && t.good && t.deepest == n && t.exits == n + 1
+}
+
+priv fn path_apply(v: cty.Value, n: u64) -> bool fails { cty.StepError, cty.Error } {
+    let path = leaf_path(n)
+    let marks = cty.Marks.new()
+    if path.apply(v.as_view(), mut marks)?.as_str()? != "a" || !marks.contains("m") { return false }
+    let before = path.apply_before_last(v.as_view(), mut marks)?.to_value()
+    let .Some(last) = path.last_step() else { return false }
+    if last.apply(before.as_view(), mut marks)?.as_str()? != "a" { return false }
+    let short = leaf_path(n - 1)
+    if !path.has_prefix(path) || path.has_prefix(path.clone().attribute("x")) || short.has_prefix(path) { return false }
+    let error = try path.clone().attribute("x").apply(v.as_view(), mut marks)
+    error is .Err(e) && e == cty.StepError { step: n, error: .WrongType }
+}
+
+/// An unknown value of a deep type, and an unknown key.
+priv fn path_apply_unknown(v: cty.Value) -> bool fails { cty.StepError, cty.ElementsError } {
+    let marks = cty.Marks.new()
+    let list = cty.Value.list([v.clone()])?
+    let one = cty.Path.new().index(cty.Value.unknown(.Number))
+    if one.apply(list.as_view(), mut marks)?.is_known() { return false }
+    let unknown = cty.Value.unknown(list.type_of().to_owned())
+    !cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0))).apply(unknown.as_view(), mut marks)?.is_known()
+}
+
+/// The key of a step into a set is a deep value.
+priv fn path_apply_set(v: cty.Value) -> bool fails { cty.StepError, cty.ElementsError } {
+    let (plain, _) = v.clone().unmark_deep()
+    let set = cty.Value.set([plain.clone(), cty.Value.null(plain.type_of().to_owned())])?
+    let marks = cty.Marks.new()
+    let path = cty.Path.new().index(plain.clone())
+    if path.apply(set.as_view(), mut marks)?.to_value() != plain || !path.has_prefix(path) { return false }
+    let missing = cty.Value.set([cty.Value.null(plain.type_of().to_owned())])?
+    (try path.apply(missing.as_view(), mut marks)) is .Err(_)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

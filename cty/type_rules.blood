@@ -1,0 +1,296 @@
+/// The rules about two or more types: which conversions exist, and which type
+/// several types convert to.
+namespace cty
+
+/// A question about types in a table.
+@derive(Eq, Hash)
+priv enum Ask {
+    /// Whether there is a conversion. `loose` accepts an unsafe one.
+    Convert { from: u64, to: u64, loose: bool },
+    /// The type that all of these types convert to.
+    Unify { types: Vec<u64>, loose: bool },
+    /// Which of two types [[sorted_types]] prefers.
+    Compare { a: u64, b: u64 },
+    /// The type `to` with the types of `from` in the place of dynamic types.
+    Fill { from: u64, to: u64 },
+    /// The type without optional attributes.
+    Plain { ty: u64 },
+}
+
+@derive(Copy)
+priv enum Answer {
+    /// There is no conversion, or no type for all.
+    No,
+    /// The answer is a type. For `Convert`, it is the target, or the type of the
+    /// elements if the target is a list, map or set.
+    Yes(u64),
+    /// Which type is more general: the first one if negative, the second one if
+    /// positive, and none of them if zero.
+    Order(i64),
+    Unified { ty: u64, how: Join },
+}
+
+/// How each type gets to the unified type.
+@derive(Copy, Eq)
+priv enum Join {
+    /// With a conversion to it, if it is a different type.
+    Direct,
+    /// Objects first become a map, or tuples a list, of this type.
+    Through(u64),
+    /// The type is dynamic, and each value becomes unknown.
+    Unknown,
+}
+
+/// The answers so far, so that nothing gets an answer twice.
+///
+/// A rule for a nested type needs answers about the types in it. It does not
+/// call itself for them. A function for a rule gives none if it does not have
+/// all of the answers yet, and adds the questions to `needed`. Then
+/// [[solve]] answers those first, and tries the rule again.
+priv struct Rules { table: TypeTable, answers: Map<Ask, Answer> }
+
+priv fn node_of(r: Rules, id: u64) -> view Node from { r } { node_at(r.table, id) }
+
+priv fn new_rules() -> Rules { Rules { table: new_table(), answers: Map.new() } }
+
+priv fn solve(mut r: Rules, move ask: Ask) -> Answer {
+    if r.answers.get_view(ask) is .Some(a) { return a.to_owned() }
+    let waiting: Vec<Ask> = [move ask]
+    let result: Answer = .No
+    while waiting.len() > 0 {
+        let next = waiting.pop() ?? { break }
+        if r.answers.get_view(next) is .Some(a) { result = a.to_owned(); continue }
+        let needed: Vec<Ask> = []
+        let found: Option<Answer> = match next {
+            .Convert { from, to, loose } => convert_rule(r, from, to, loose, mut needed),
+            .Unify { types, loose } => unify_rule(mut r, types, loose, mut needed),
+            .Compare { a, b } => compare_rule(r, a, b, mut needed),
+            .Fill { from, to } => fill_rule(mut r, from, to, mut needed),
+            .Plain { ty } => plain_rule(mut r, ty, mut needed),
+        }
+        if found is .Some(a) {
+            result = a
+            r.answers.insert(move next, a)
+            continue
+        }
+        waiting.push(move next)
+        for q in move needed { waiting.push(move q) }
+    }
+    result
+}
+
+/// The answer, if it is there already.
+priv fn ask(r: Rules, move q: Ask, mut needed: Vec<Ask>) -> Option<Answer> {
+    if r.answers.get_view(q) is .Some(a) { return .Some(a.to_owned()) }
+    needed.push(move q)
+    .None
+}
+
+/// The answer to a question that has a type as its answer.
+priv fn ask_type(r: Rules, move q: Ask, mut needed: Vec<Ask>) -> Option<u64> {
+    match ask(r, move q, mut needed) { .Some(.Yes(ty)) => .Some(ty), _ => .None }
+}
+
+/// The unified type of some types: none if the answer is not there yet, and
+/// `.Some(.None)` if there is no such type.
+priv fn ask_unified(r: Rules, move types: Vec<u64>, loose: bool, mut needed: Vec<Ask>) -> Option<Option<u64>> {
+    let answer = ask(r, .Unify { types: move types, loose }, mut needed) ?? { return .None }
+    match answer { .Unified { ty, .. } => .Some(.Some(ty)), _ => .Some(.None) }
+}
+
+/// Whether there is a conversion for each pair of types that differ.
+priv fn all_convert(r: Rules, pairs: [(u64, u64)], loose: bool, mut needed: Vec<Ask>) -> Option<bool> {
+    let complete = true
+    for pair in pairs {
+        if pair.0 == pair.1 { continue }
+        match ask(r, .Convert { from: pair.0, to: pair.1, loose }, mut needed) {
+            .None => { complete = false },
+            .Some(.No) => { return .Some(false) },
+            _ => (),
+        }
+    }
+    if complete { .Some(true) } else { .None }
+}
+
+priv fn pairs_to(types: [u64], to: u64) -> Vec<(u64, u64)> {
+    let pairs = Vec.with_capacity<(u64, u64)>(types.len())
+    for t in types { pairs.push((t, to)) }
+    pairs
+}
+
+/// [[all_convert]] as an answer.
+priv fn yes_if_convert(r: Rules, pairs: [(u64, u64)], ty: u64, loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let found = all_convert(r, pairs, loose, mut needed) ?? { return .None }
+    .Some(if found { Answer.Yes(ty) } else { Answer.No })
+}
+
+/// Lends the types of the elements of a tuple or of the attributes of an object.
+priv fn parts_of(node: Node) -> Option<[u64]> from { node } {
+    match node { .Tuple(types) => .Some(types), .Object { types, .. } => .Some(types), _ => .None }
+}
+
+priv fn element_of(node: Node) -> Option<u64> {
+    match node { .List(e) => .Some(e), .Map(e) => .Some(e), .Set(e) => .Some(e), _ => .None }
+}
+
+/// Whether a value converts, as in the Go function getConversion. As there, a
+/// primitive type has no conversion to itself.
+priv fn convert_rule(r: Rules, from: u64, to: u64, loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let source = node_of(r, from)
+    let target = node_of(r, to)
+    // The type of a dynamic value is not known yet, so assume that it fits.
+    if target is .Dynamic || loose && source is .Dynamic { return .Some(.Yes(to)) }
+    let yes = match target {
+        .Dynamic => true,
+        .String => source is .Number | .Bool,
+        .Number | .Bool => loose && source is .String,
+        .List(e) => {
+            if source is .Tuple(types) { return structure_rule(r, types, e, true, loose, mut needed) }
+            let f = if source is .List(f) { f } else if source is .Set(f) { f } else { return .Some(.No) }
+            return yes_if_convert(r, [(f, e)], e, loose, mut needed)
+        },
+        .Set(e) => {
+            if source is .Tuple(types) { return structure_rule(r, types, e, true, loose, mut needed) }
+            // A list loses its order and its equal elements.
+            if source is .List(_) && !loose { return .Some(.No) }
+            let f = if source is .List(f) { f } else if source is .Set(f) { f } else { return .Some(.No) }
+            return yes_if_convert(r, [(f, e)], e, loose, mut needed)
+        },
+        .Map(e) => {
+            if source is .Object { types, .. } { return structure_rule(r, types, e, false, loose, mut needed) }
+            let .Map(f) = source else { return .Some(.No) }
+            // As in Go, this also asks for a conversion between equal types.
+            let answer = ask(r, .Convert { from: f, to: e, loose }, mut needed) ?? { return .None }
+            return .Some(if answer is .No { Answer.No } else { Answer.Yes(e) })
+        },
+        .Tuple(wanted) => {
+            let .Tuple(given) = source else { return .Some(.No) }
+            if given.len() != wanted.len() { return .Some(.No) }
+            let pairs = Vec.with_capacity<(u64, u64)>(given.len())
+            for i in 0..given.len() { pairs.push((given[i], wanted[i])) }
+            return yes_if_convert(r, pairs, to, loose, mut needed)
+        },
+        .Object { names, types, optional } => {
+            if source is .Map(e) { return if loose { map_to_object_rule(r, e, to, mut needed) } else { .Some(.No) } }
+            let .Object { names: given, types: given_types, .. } = source else { return .Some(.No) }
+            let pairs = Vec.with_capacity<(u64, u64)>(names.len())
+            for i in 0..names.len() {
+                if find_normal_name(given, names[i]) is .Some(at) {
+                    pairs.push((given_types[at], types[i]))
+                } else if find_normal_name(optional, names[i]).is_none() { return .Some(.No) }
+            }
+            return yes_if_convert(r, pairs, to, loose, mut needed)
+        },
+    }
+    .Some(if yes { Answer.Yes(to) } else { Answer.No })
+}
+
+/// The conversion of a tuple or object to a collection with elements of the
+/// type `element`. For the dynamic type, that is the unified type.
+priv fn structure_rule(r: Rules, types: [u64], element: u64, is_tuple: bool, loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    if types.len() == 0 { return .Some(.Yes(element)) }
+    let e = element
+    if node_of(r, element) is .Dynamic {
+        let unified = ask_unified(r, types.to_vec(), loose, mut needed) ?? { return .None }
+        e = unified ?? { return .Some(.No) }
+        // Then the elements of the result have one type only if all of them are
+        // dynamic. As in Go, an object fails only for the values.
+        if is_tuple && e == element { for t in types { if t != e { return .Some(.No) } } }
+    }
+    yes_if_convert(r, pairs_to(types, e), e, loose, mut needed)
+}
+
+/// An unsafe conversion can leave out an optional attribute that the elements do
+/// not convert to. It then fails for a map that has this key.
+priv fn map_to_object_rule(r: Rules, element: u64, to: u64, mut needed: Vec<Ask>) -> Option<Answer> {
+    let .Object { names, types, optional } = node_of(r, to) else { return .Some(.No) }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..names.len() { if find_normal_name(optional, names[i]).is_none() { pairs.push((element, types[i])) } }
+    yes_if_convert(r, pairs, to, true, mut needed)
+}
+
+priv fn plain_rule(mut r: Rules, ty: u64, mut needed: Vec<Ask>) -> Option<Answer> {
+    if element_of(node_of(r, ty)) is .Some(e) {
+        let inner = ask_type(r, .Plain { ty: e }, mut needed) ?? { return .None }
+        return .Some(.Yes(with_element(mut r, ty, inner)))
+    }
+    let parts = match parts_of(node_of(r, ty)) { .Some(types) => types.to_vec(), .None => { return .Some(.Yes(ty)) } }
+    let types = Vec.with_capacity<u64>(parts.len())
+    for t in parts { if ask_type(r, .Plain { ty: t }, mut needed) is .Some(inner) { types.push(inner) } }
+    if types.len() != parts.len() { return .None }
+    .Some(.Yes(with_parts(mut r, ty, move types)))
+}
+
+/// The type of the same kind of collection with other elements.
+priv fn with_element(mut r: Rules, ty: u64, element: u64) -> u64 {
+    let node: Node = match node_of(r, ty) { .List(_) => .List(element), .Map(_) => .Map(element), _ => .Set(element) }
+    type_id(mut r.table, move node)
+}
+
+/// The tuple or object type with other types in it, and nothing optional.
+priv fn with_parts(mut r: Rules, ty: u64, move types: Vec<u64>) -> u64 {
+    let node: Node = match node_of(r, ty) {
+        .Object { names, .. } => .Object { names: names.clone(), types: move types, optional: [] },
+        _ => .Tuple(move types),
+    }
+    type_id(mut r.table, move node)
+}
+
+/// The type of the result for a null or unknown value: the target, where the
+/// types of the value replace dynamic types. A type in an optional attribute
+/// does not have to fit, because no value has it. As in Go, an object type
+/// that does not fit then becomes one without attributes.
+priv fn fill_rule(mut r: Rules, from: u64, to: u64, mut needed: Vec<Ask>) -> Option<Answer> {
+    if node_of(r, from) is .Dynamic { return .Some(.Yes(to)) }
+    if node_of(r, to) is .Dynamic { return .Some(.Yes(from)) }
+    if element_of(node_of(r, to)) is .Some(want) {
+        let is_map = node_of(r, to) is .Map(_)
+        let same_kind = if is_map { node_of(r, from) is .Map(_) } else { node_of(r, from) is .List(_) | .Set(_) }
+        let structure = if is_map { node_of(r, from) is .Object { .. } } else { node_of(r, from) is .Tuple(_) }
+        let given = if same_kind {
+            element_of(node_of(r, from)) ?? want
+        } else if structure {
+            let types = match parts_of(node_of(r, from)) { .Some(types) => types.to_vec(), .None => [] }
+            let unified = ask_unified(r, move types, true, mut needed) ?? { return .None }
+            unified ?? { return .Some(.Yes(to)) }
+        } else { return .Some(.Yes(to)) }
+        let inner = ask_type(r, .Fill { from: given, to: want }, mut needed) ?? { return .None }
+        return .Some(.Yes(with_element(mut r, to, inner)))
+    }
+    let pairs = match fill_pairs(r, from, to) { .Some(pairs) => pairs, .None => { return .Some(.Yes(to)) } }
+    if pairs.len() == 0 && node_of(r, to) is .Object { .. } {
+        return .Some(.Yes(type_id(mut r.table, .Object { names: [], types: [], optional: [] })))
+    }
+    let types = Vec.with_capacity<u64>(pairs.len())
+    for pair in pairs {
+        if pair.0 is .Some(given) {
+            if ask_type(r, .Fill { from: given, to: pair.1 }, mut needed) is .Some(inner) { types.push(inner) }
+        } else { types.push(pair.1) }
+    }
+    if types.len() != pairs.len() { return .None }
+    .Some(.Yes(with_parts(mut r, to, move types)))
+}
+
+/// The types in the target, each with the type that it gets its parts from.
+priv fn fill_pairs(r: Rules, from: u64, to: u64) -> Option<Vec<(Option<u64>, u64)>> {
+    let source = node_of(r, from)
+    let pairs: Vec<(Option<u64>, u64)> = []
+    match node_of(r, to) {
+        .Tuple(wanted) => {
+            let .Tuple(given) = source else { return .None }
+            if given.len() != wanted.len() { return .None }
+            for i in 0..wanted.len() { pairs.push((.Some(given[i]), wanted[i])) }
+        },
+        .Object { names, types, .. } => {
+            if source is .Map(e) { for t in types { pairs.push((.Some(e), t)) } }
+            if source is .Object { names: given, types: given_types, .. } {
+                for i in 0..names.len() {
+                    let at: Option<u64> = match find_normal_name(given, names[i]) { .Some(at) => .Some(given_types[at]), .None => .None }
+                    pairs.push((at, types[i]))
+                }
+            }
+        },
+        _ => { return .None },
+    }
+    .Some(move pairs)
+}

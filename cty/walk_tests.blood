@@ -1,0 +1,108 @@
+namespace cty
+
+priv fn visit_text(path: WalkPath, v: ValueView) -> str fails { TooManyDigits, Error } {
+    "${path_text(path.to_path())?}=${program_for(v)?}"
+}
+
+/// The visits of a walk, as in walk.tsv. tools/fixtures/walk.go describes the
+/// rules.
+priv fn visits(v: Value, rule: str) -> str fails { std.Malformed, std.Overflow, TooManyDigits, Error } {
+    let parts = rule.split("/")
+    let n: u64 = if parts.len() > 1 { std.num.parse_u64(parts[1])? } else { 0 }
+    let all: Vec<str> = []
+    v.walk { path, at =>
+        all.push(visit_text(path, at)?)
+        if parts[0] == "stop" && all.len() == n {
+            all.push("stop")
+            WalkNext.Stop
+        } else if parts[0] == "skip" && path.len() == n {
+            WalkNext.Skip
+        } else {
+            WalkNext.Enter
+        }
+    }?
+    std.text.join(all, "|")
+}
+
+/// Compares every row of one kind in walk.tsv with the result from go-cty.
+priv fn compare_walks(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/walk.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let v = value_of_program(f[1])?
+        let got = visits(v, f[2])?
+        if got != f[f.len() - 1] {
+            wrong = wrong + 1
+            if wrong <= 5 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "walks match go-cty: visit, skip and stop" { provide { std.sys.Host } { compare_walks("walk", 1000)? } }
+
+/// A failure of a visit.
+@derive(Eq)
+priv struct TooDeep { path: Path }
+
+test "a failure of the visit ends the walk" {
+    let v = Value.tuple([Value.bool(true), Value.string("a"), Value.bool(false)])
+    let calls: u64 = 0
+    let found = try {
+        v.walk { path, at =>
+            calls = calls + 1
+            if at.known_type() is .Some(.String) { fail TooDeep { path: path.to_path() } }
+            WalkNext.Enter
+        }?
+        false
+    } catch { TooDeep { path } => path == Path.new().index(Value.number(Number.from_i64(1))) }
+    assert found && calls == 3
+}
+
+test "a walk compares its path with another one" {
+    let inner = Value.set([Value.number(Number.from_i64(1)), Value.number(Number.from_i64(2))])?
+    let v = Value.object([("x", Value.map([("k", Value.set([inner.clone()])?)])?), ("y", Value.list([Value.bool(true)])?)])
+    let all: Vec<Path> = []
+    v.walk { path, _ =>
+        all.push(path.to_path())
+        WalkNext.Enter
+    }
+    assert all.len() == 8
+    let wrong: u64 = 0
+    for i in 0..all.len() {
+        let n: u64 = 0
+        v.walk { path, _ =>
+            if path.is_at(all[i]) != (n == i) || path.len() != path.to_path().steps().len() { wrong = wrong + 1 }
+            let last: Option<PathStep> = path.last_step()
+            let want = path.to_path()
+            let same = match want.last_step() { .Some(step) => last == .Some(step.to_owned()), .None => last.is_none() }
+            if !same { wrong = wrong + 1 }
+            n = n + 1
+            WalkNext.Enter
+        }
+    }
+    assert wrong == 0
+}
+
+/// The budget fails the test if a walk copies the 1000 strings or their paths.
+@budget(max_heap_allocs: 20)
+priv fn count_strings(v: Value, wanted: Path) -> u64 {
+    let n: u64 = 0
+    v.walk { path, at =>
+        if at.known_type() is .Some(.String) && !path.is_at(wanted) { n = n + 1 }
+        WalkNext.Enter
+    }
+    n
+}
+
+test "a walk copies nothing" {
+    let texts: Vec<Value> = []
+    for _ in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap")) }
+    let v = Value.object([("list", Value.list(move texts)?)])
+    assert count_strings(v, Path.new().attribute("list")) == 1000
+}

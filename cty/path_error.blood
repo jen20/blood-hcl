@@ -1,0 +1,16 @@
+/// Errors about a part of a value or type.
+namespace cty
+
+/// An error about the value or type at a path.
+@derive(Eq)
+pub struct PathError {
+    /// The path from the value of the operation to the part with the problem.
+    pub path: Path,
+    /// The reason, for the user of a configuration.
+    pub message: str,
+}
+
+impl std.Show for PathError {
+    /// Writes only the message.
+    fn show(e: PathError, mut out: str) { out.push(e.message) }
+}

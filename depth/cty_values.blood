@@ -1,10 +1,10 @@
 /// Types and values of cty: build, read, compare, copy and release.
 namespace depth.cty_values
 
-priv const CHECKS: [str; 19] = [
+priv const CHECKS: [str; 22] = [
     "type_build", "type_copy", "type_equal", "type_name", "type_parts", "type_optional", "value_build", "value_copy", "value_equal",
     "value_different", "value_unknown", "value_read", "value_root", "value_null", "value_has_index", "value_contents", "value_collection",
-    "value_mixed", "value_keys",
+    "value_mixed", "value_keys", "value_take", "value_take_end", "value_take_all",
 ]
 
 /// A type with `depth` levels around `leaf`: lists, maps, tuples and objects.
@@ -108,9 +108,48 @@ priv fn check_value(name: str, depth: u64) -> bool {
     true
 }
 
+/// The step to the last element of the value that [[deep_value]] gives.
+priv fn last_step(depth: u64) -> cty.PathStep { if depth % 4 == 0 { .Attribute("b") } else { .Index(last_key(depth)) } }
+
+/// Takes the last element out of a value, and out of a null and an unknown one.
+priv fn take_last(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let marks = cty.Marks.new()
+    let null = cty.Value.null(v.type_of().to_owned())
+    let unknown = cty.Value.unknown(v.type_of().to_owned())
+    let key = last_key(depth)
+    if v.type_of().is_object() {
+        if !read_down(v.clone().into_attribute("b", mut marks)?, depth - 1) { return false }
+        return !unknown.into_attribute("b", mut marks)?.is_known() && (try null.into_attribute("b", mut marks)) is .Err(.Null)
+    }
+    if !read_down(v.clone().into_element(key, mut marks)?, depth - 1) || (try v.clone().into_element(v, mut marks)) is .Ok(_) { return false }
+    !unknown.into_element(key, mut marks)?.is_known() && (try null.into_element(key, mut marks)) is .Err(.Null)
+}
+
+/// Takes the leaf out of the value with one call.
+priv fn take_leaf(v: cty.Value, depth: u64) -> bool fails { cty.StepError } {
+    let steps: Vec<cty.PathStep> = []
+    for i in 0..depth { steps.push(last_step(depth - i)) }
+    let marks = cty.Marks.new()
+    if v.clone().into_end(steps, mut marks)? != cty.Value.string("leaf") { return false }
+    cty.Value.unknown(v.type_of().to_owned()).into_end(steps, mut marks)? == cty.Value.unknown(.String)
+}
+
+/// Takes the leaf out of tuples and objects with one call for each level. The
+/// check is too slow if a call copies the rest of the value or of its type.
+priv fn take_each_level(depth: u64) -> bool fails { cty.Error } {
+    let v = cty.Value.string("leaf")
+    for i in 0..depth { v = if i % 2 == 0 { cty.Value.tuple([move v]).with_mark("m") } else { cty.Value.object([("b", move v)]) } }
+    let marks = cty.Marks.new()
+    let first = cty.Value.number(cty.Number.from_i64(0))
+    for i in 0..depth { v = if (depth - 1 - i) % 2 == 0 { v.into_element(first, mut marks)? } else { v.into_attribute("b", mut marks)? } }
+    v == cty.Value.string("leaf") && marks == cty.Marks.of(["m"])
+}
+
 priv fn check_outer(name: str, v: cty.Value, depth: u64) -> bool fails { cty.Error, cty.ElementsError } {
     if name == "value_root" { return read_root(v, depth)? }
     if name == "value_null" { return read_null(v, depth)? }
+    if name == "value_take" { return take_last(v, depth)? }
+    if name == "value_take_end" { return take_leaf(v, depth) ?? false }
     if name == "value_has_index" { return find_keys(v, depth)? }
     if name == "value_contents" { return read_contents(v) }
     if name == "value_collection" { return collect(v)? }
@@ -237,6 +276,7 @@ priv fn read_keys(count: u64) -> bool fails { cty.Error } {
 
 priv fn check(name: str, depth: u64) -> bool {
     if name == "value_keys" { return read_keys(depth) ?? false }
+    if name == "value_take_all" { return take_each_level(depth) ?? false }
     if name.starts_with("type_") { check_type(name, depth) } else { check_value(name, depth) }
 }
 

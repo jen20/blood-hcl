@@ -158,34 +158,75 @@ pub fn ValueView.index(move v: ValueView, key: Value, mut marks: Marks) -> Value
     element_at(v.unmark(mut marks), bare_key)?
 }
 
+/// Where a read finds its result. The number is the place of the element, which
+/// [[type_at]] also takes.
+@derive(Copy)
+priv enum Place {
+    /// An unknown value of the dynamic type.
+    Dynamic,
+    Unknown(u64),
+    Null(u64),
+    Stored(u64),
+}
+
+/// Lends the result of a read.
+priv fn view_place(move v: ValueView, place: Place) -> ValueView from { v } fails { Error } {
+    let .Some(ty) = v.ty else { return dynamic_view() }
+    match place {
+        .Dynamic => dynamic_view(),
+        .Unknown(i) => ValueView { ty: type_at(ty, i), data: .Unknown },
+        .Null(i) => ValueView { ty: type_at(ty, i), data: .Null },
+        .Stored(i) => {
+            let items = view_items(move v)?
+            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+        },
+    }
+}
+
 /// Lends the element of a value without marks at a key without marks.
 priv fn element_at(move v: ValueView, move key: ValueView) -> ValueView from { v } fails { Error } {
-    let .Some(ty) = v.ty else { return dynamic_view() }
+    let place = element_place(v, key)?
+    view_place(v, place)?
+}
+
+/// Finds the element of a value without marks at a key without marks.
+priv fn element_place(move v: ValueView, move key: ValueView) -> Place fails { Error } {
+    let .Some(ty) = v.ty else { return .Dynamic }
     match ty {
         .List(_) => {
-            if !known_key(key, .Number)? || !v.is_known() { return ValueView { ty: type_at(ty, 0), data: .Unknown } }
+            if !known_key(key, .Number)? || !v.is_known() { return .Unknown(0) }
             let i = key_index(key)?
-            let items = view_items(move v)?
-            if i >= items.len() { fail Error.NoSuchElement }
-            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+            if i >= view_items(move v)?.len() { fail Error.NoSuchElement }
+            .Stored(i)
         },
         .Map(_) => {
-            if !known_key(key, .String)? || !v.is_known() { return ValueView { ty: type_at(ty, 0), data: .Unknown } }
+            if !known_key(key, .String)? || !v.is_known() { return .Unknown(0) }
             let name = key.as_str()?
-            let .Some(i) = find_normal_name(view_keys(move v)?, name) else { return ValueView { ty: type_at(ty, 0), data: .Null } }
-            let items = view_items(move v)?
-            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+            match find_normal_name(view_keys(move v)?, name) { .Some(i) => .Stored(i), .None => .Null(0) }
         },
         .Tuple(types) => {
-            if !known_key(key, .Number)? { return dynamic_view() }
+            if !known_key(key, .Number)? { return .Dynamic }
             let i = key_index(key)?
             if i >= types.len() { fail Error.NoSuchElement }
-            if !v.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
-            let items = view_items(move v)?
-            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+            stored_place(v, i)?
         },
         _ => fail Error.WrongType,
     }
+}
+
+/// Finds an attribute of a value without marks.
+priv fn attribute_place(move v: ValueView, name: str) -> Place fails { Error } {
+    let .Some(ty) = v.ty else { return .Dynamic }
+    let .Object { names, .. } = ty else { fail Error.WrongType }
+    let .Some(i) = find_name(names, name) else { fail Error.NoSuchElement }
+    stored_place(v, i)?
+}
+
+/// The place in a tuple or object whose type has it.
+priv fn stored_place(move v: ValueView, i: u64) -> Place fails { Error } {
+    if !v.is_known() { return .Unknown(i) }
+    let _ = view_items(move v)?
+    .Stored(i)
 }
 
 /// Whether [[ValueView.index]] finds an element for the key: true, false, or
@@ -219,13 +260,9 @@ priv fn has_element_at(move v: ValueView, move key: ValueView) -> Value fails { 
 /// unknown, and so is one of a value of the dynamic type. The read adds the
 /// marks of `v` to `marks`, as [[ValueView.index]] does.
 pub fn ValueView.attribute(move v: ValueView, name: str, mut marks: Marks) -> ValueView from { v } fails { Error } {
-    let w = v.unmark(mut marks)
-    let .Some(ty) = w.ty else { return dynamic_view() }
-    let .Object { names, .. } = ty else { fail Error.WrongType }
-    let .Some(i) = find_name(names, name) else { fail Error.NoSuchElement }
-    if !w.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
-    let items = view_items(move w)?
-    ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+    let bare = v.unmark(mut marks)
+    let place = attribute_place(bare, name)?
+    view_place(bare, place)?
 }
 
 /// The number of elements or attributes. The type of a tuple or object gives

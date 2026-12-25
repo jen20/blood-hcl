@@ -158,6 +158,12 @@ pub fn Number.to_i64(x: Number) -> Option<i64> {
     try { .Some(signed.to_i64_checked()?) } catch { std.Overflow {} => .None }
 }
 
+/// The value as a `u64`, or `None` if it is not whole or does not fit.
+pub fn Number.to_u64(x: Number) -> Option<u64> {
+    if !x.is_integer() || x.exp > 64 || x.is_negative() { return .None }
+    .Some(number_whole(x).to_u64_wrapping())
+}
+
 /// The magnitude of a whole number. The caller must bound `x.exp` first.
 priv fn number_whole(x: Number) -> std.bigint.BigInt {
     if x.kind != .Finite { return std.bigint.BigInt.zero() }

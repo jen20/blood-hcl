@@ -340,12 +340,17 @@ priv fn enter_body<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Sc
 
 /// The names of the parameters that a diagnostic in the body can show: those
 /// whose arguments have no marks in them, if nothing around the call is hidden.
+/// If two parameters have the same name, the variable has the last argument.
 priv fn unmarked_names(scope: Scope, rules: cty.Signature, args: [cty.Value]) -> Set<str> from {} {
     let out: Set<str> = Set.new()
     if scope.hidden > 0 { return out }
     let fixed = rules.parameters.len()
-    for i in 0..std.num.min(fixed, args.len()) { if !args[i].contains_marks() { out.insert(rules.parameters[i].name.clone()) } }
+    for i in 0..std.num.min(fixed, args.len()) {
+        let name = rules.parameters[i].name
+        if args[i].contains_marks() { let _ = out.remove(name) } else { out.insert(name.clone()) }
+    }
     let .Some(rest) = rules.variadic else { return out }
+    let _ = out.remove(rest.name)
     for i in fixed..args.len() { if args[i].contains_marks() { return out } }
     out.insert(rest.name.clone())
     out

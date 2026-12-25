@@ -42,6 +42,10 @@ The trait `hcl.Functions` has four methods: the signature of a function, the nam
 
 A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
 
+The functions that a configuration declares in blocks are a wrapper too, `hcl.ext.WithDeclared`. Its bodies have the first numbers, and those of the functions in it come after them. So a caller can put wrappers with bodies in each other. The functions in a wrapper do not see those around it: what a function does depends only on where it is declared.
+
+The evaluator does not keep the result of a body for another call with equal arguments. That would only help for calls with equal arguments and without errors, and it would have to keep all the arguments and results, which can be large.
+
 `hcl.OnValues` makes this trait from any `cty.FunctionSet`.
 
 In `cty`, each function is a type that implements the trait `Function`. It gives its signature, its return type and its result. The function `call` checks the arguments against the signature, as `Function.Call` does in Go. A type that wraps a function implements the same trait, as `Unpredictable` does.

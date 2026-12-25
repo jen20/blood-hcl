@@ -1,0 +1,170 @@
+/// Functions that a configuration declares: read the blocks, ask and call.
+namespace depth.ext_user_functions
+
+priv const CHECKS: [str; 13] = ["values", "deep_result", "deep_calls", "deep_result_calls", "deep_errors", "deep_parameter", "deep_rest", "merged", "wide_functions", "wide_errors", "wide_parameters", "wide_arguments", "endless"]
+
+/// `open` and `close` `n` times around `middle`.
+priv fn nested(mut out: Vec<u8>, open: str, middle: str, close: str, n: u64) {
+    for _ in 0..n { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..n { out.push_str(close) }
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(text)
+    out
+}
+
+/// A block that declares a function.
+priv fn declaration(name: str, params: str, result: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("function \"$name\" {\n  params = [$params]\n  result = ")
+    out.append_copy(result)
+    out.push_str("\n}\n")
+    out
+}
+
+priv fn number(n: u64) -> cty.Value { cty.Value.number(cty.Number.from_u64(n)) }
+
+/// Reads the functions, and makes sure that there is this number of errors.
+priv fn functions_of(src: [u8], errors: u64) -> Option<hcl.ext.DeclaredFunctions> from {} {
+    let hcl.Outcome { value, .. } = hcl.parse(src, "f")
+    let hcl.Outcome { value: hcl.ext.Declarations { functions, .. }, diagnostics } = hcl.ext.declared_functions(move value, "function")
+    if diagnostics.items.len() != errors { return .None }
+    .Some(functions.clone())
+}
+
+/// The value of an expression, or none after an error.
+priv fn call(functions: hcl.ext.DeclaredFunctions, src: [u8], v: cty.Value) -> Option<cty.Value> from {} {
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("v", v.clone())
+    let ctx = hcl.EvalContext.of(move variables)
+    let none: hcl.ext.DeclaredFunctions = functions_of(b"", 0) ?? { return .None }
+    // The functions are behind other ones, so that all numbers of bodies change.
+    let around = functions_of(b"function \"unused\" {\n params = []\n result = 1\n}\n", 0) ?? { return .None }
+    let all = around.with(functions.with(none.with(hcl.NoFunctions {}, .None), .Some(ctx)), .None)
+    let hcl.Outcome { value: e, diagnostics } = hcl.parse_expression(src, "e", .initial())
+    if diagnostics.has_errors() { return .None }
+    let hcl.Outcome { value, diagnostics: found } = e.value_with(ctx, all)
+    if found.has_errors() { return .None }
+    .Some(value)
+}
+
+/// Gives deep values of each kind to functions, and gets them back.
+priv fn check_values(n: u64) -> bool {
+    let functions = functions_of(b"function \"id\" {\n params = [x]\n result = x\n}\nfunction \"rest\" {\n params = []\n variadic_param = all\n result = all[1]\n}\nfunction \"twice\" {\n params = [x]\n result = rest(1, id(x))\n}\nfunction \"global\" {\n params = []\n result = v\n}\n", 0) ?? { return false }
+    for kind in ["list", "map", "set", "object", "tuple", "marked", "unknown", "null"] {
+        let v = number(1)
+        for _ in 0..n {
+            v = if kind is "list" | "unknown" | "null" { cty.Value.list([move v]) ?? number(0) } else if kind == "map" { cty.Value.map([("a", move v)]) ?? number(0) } else if kind == "set" { cty.Value.set([move v]) ?? number(0) } else if kind == "object" { cty.Value.object([("a", move v)]) } else { cty.Value.tuple([move v]) }
+            if kind == "marked" { v = v.with_mark("m") }
+        }
+        if kind == "unknown" { v = cty.Value.unknown(v.type_of().to_owned()) }
+        if kind == "null" { v = cty.Value.null(v.type_of().to_owned()) }
+        if kind == "null" {
+            if call(functions, b"id(v)", v).is_some() || (call(functions, b"global()", v) ?? number(0)) != v { return false }
+            continue
+        }
+        // A call moves all the marks in an argument to the result.
+        let (bare, marks) = v.clone().unmark_deep()
+        let want = if kind == "marked" { bare.with_mark("m") } else { v.clone() }
+        if marks.is_empty() == (kind == "marked") { return false }
+        for src in ["id(v)", "rest(1, v)", "twice(v)", "rest([1, v]...)"] {
+            let bytes: [u8] = src
+            // An unknown argument gives an unknown result of the same type.
+            if (call(functions, bytes, v) ?? number(0)) != want { return false }
+        }
+        if (call(functions, b"global()", v) ?? number(0)) != v { return false }
+    }
+    true
+}
+
+/// Whether the call `f(1)` gives this value.
+priv fn gives(src: [u8], want: u64) -> bool {
+    let functions = functions_of(src, 0) ?? { return false }
+    (call(functions, b"f(1)", number(0)) ?? number(0)) == number(want)
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    let text: Vec<u8> = []
+    if name == "values" { return check_values(n) }
+    if name == "deep_result" {
+        nested(mut text, "(1 + ", "x", ")", n)
+        return gives(declaration("f", "x", text), n + 1)
+    }
+    if name == "deep_calls" {
+        let functions = functions_of(declaration("f", "x", bytes_of("x + 1")), 0) ?? { return false }
+        nested(mut text, "f(", "1", ")", n)
+        return (call(functions, text, number(0)) ?? number(0)) == number(n + 1)
+    }
+    if name == "deep_result_calls" {
+        let src = declaration("next", "x", bytes_of("x + 1"))
+        nested(mut text, "next(", "x", ")", n)
+        src.append_move(declaration("f", "x", text))
+        return gives(src, n + 1)
+    }
+    if name == "deep_errors" {
+        // Each level has an error as its cause.
+        let functions = functions_of(declaration("f", "x", bytes_of("[for y in [x] : y.a][0]")), 0) ?? { return false }
+        nested(mut text, "f(", "1", ")", n)
+        return call(functions, text, number(0)).is_none()
+    }
+    if name == "deep_parameter" {
+        nested(mut text, "(", "a", ")", n)
+        let deep = std.text.from_utf8_lossy(text)
+        return functions_of(declaration("f", deep, bytes_of("1")), 1).is_some()
+    }
+    if name == "deep_rest" || name == "merged" {
+        nested(mut text, "b {\n", "c = 1\n", "}\n", n)
+        text.append_move(declaration("f", "x", bytes_of("x")))
+        let body = hcl.parse(text, "f").value.clone()
+        if name == "deep_rest" {
+            let hcl.Outcome { value: hcl.ext.Declarations { functions, rest }, diagnostics } = hcl.ext.declared_functions(move body, "function")
+            return diagnostics.items.len() == 0 && functions.names().len() == 1 && rest.blocks().len() == 1
+        }
+        let bodies: Vec<hcl.Body> = [body.clone(), move body]
+        let hcl.Outcome { value: hcl.ext.Declarations { functions, .. }, diagnostics } = hcl.ext.declared_functions(hcl.Merged.new(move bodies), "function")
+        return diagnostics.items.len() == 0 && functions.names().len() == 1
+    }
+    if name == "wide_functions" {
+        let src: Vec<u8> = []
+        let calls: Vec<u8> = []
+        calls.push_str("0")
+        for i in 0..n / 10 {
+            src.append_move(declaration("f$i", "x", bytes_of("x")))
+            calls.push_str(" + f$i(1)")
+        }
+        let functions = functions_of(src, 0) ?? { return false }
+        return functions.names().len() == n / 10 && functions.signature("f1").is_some() && functions.signature("g").is_none() && (call(functions, calls, number(0)) ?? number(1)) == number(n / 10)
+    }
+    if name == "wide_errors" {
+        let src: Vec<u8> = []
+        for i in 0..n / 10 { src.append_move(declaration("f$i", "1", bytes_of("x"))) }
+        return functions_of(src, n / 10).is_some()
+    }
+    if name == "wide_parameters" {
+        let list = ""
+        let args: Vec<u8> = []
+        args.push_str("f(")
+        for i in 0..n { list.push("p$i,"); args.push_str("1,") }
+        args.push_str(")")
+        let functions = functions_of(declaration("f", list, bytes_of("p1")), 0) ?? { return false }
+        let rules = functions.signature("f") ?? { return false }
+        return rules.parameters.len() == n && (call(functions, args, number(0)) ?? number(0)) == number(1)
+    }
+    if name == "wide_arguments" {
+        let functions = functions_of(b"function \"f\" {\n params = []\n variadic_param = all\n result = all[1]\n}\n", 0) ?? { return false }
+        nested(mut text, "1,", "", "", n)
+        let src: Vec<u8> = []
+        src.push_str("f(")
+        src.append_move(move text)
+        src.push_str(")")
+        return (call(functions, src, number(0)) ?? number(0)) == number(1)
+    }
+    let functions = functions_of(declaration("f", "x", bytes_of("[f(x), f(x)]")), 0) ?? { return false }
+    nested(mut text, "f(", "1", ")", n)
+    call(functions, text, number(0)).is_none()
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

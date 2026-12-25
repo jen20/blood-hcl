@@ -1,0 +1,15 @@
+/// Functions that take expressions, and not only their values.
+///
+/// [[WithFunctions]] adds them to the functions of a caller.
+namespace hcl.ext
+
+/// A function that takes an expression.
+@derive(Copy, Eq, Show)
+pub enum ExpressionFunction {
+    /// The value of the first argument that has no error.
+    Try,
+    /// Whether the argument has no error.
+    Can,
+    /// The value converted to a type: `convert(value, list(string))`.
+    Convert,
+}

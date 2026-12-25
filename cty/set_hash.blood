@@ -27,17 +27,31 @@ priv fn crc_product(a: u32, b: u32) -> u32 {
     product
 }
 
+/// The polynomials x^8, x^16, x^32 and so on. Each one is the square of the one
+/// before it. The square of the last one is x^8 again.
+priv const CRC_POWERS: [u32; 32] = crc_powers()
+
+priv fn crc_powers() -> [u32; 32] {
+    let powers = [0u32; 32]
+    let power: u32 = 1 << 23
+    for i in 0..32 {
+        powers[i] = power
+        power = crc_product(power, power)
+    }
+    powers
+}
+
 /// The digest of a text that is the text of `a` and then the text of `b`.
 priv fn joined(a: Digest, b: Digest) -> Digest {
-    // This multiplies by x^(8n), where n is the length of `b`. It starts with
-    // x^8, and squares it for each bit of n.
+    if a.len == 0 { return b }
+    // This multiplies by x^(8n), where n is the length of `b`.
     let crc = a.crc
-    let square: u32 = 1 << 23
     let n = b.len
+    let i: u64 = 0
     while n != 0 {
-        if n & 1 == 1 { crc = crc_product(square, crc) }
-        square = crc_product(square, square)
+        if n & 1 == 1 { crc = crc_product(CRC_POWERS[i % 32], crc) }
         n = n >> 1
+        i = i + 1
     }
     Digest { crc: crc ^ b.crc, len: a.len + b.len }
 }

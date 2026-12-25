@@ -136,9 +136,12 @@ priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
         if !found { kept.push(s) }
     }
     let _ = update_keys(ty, items, mut kept)
+    // One element needs no order, and the text of a deep one goes down many
+    // levels. Without this check, each level of sets in sets pays for that.
+    let sorts = kept.len() > 1
     let texts = Vec.with_capacity<str>(kept.len())
     let order = Vec.with_capacity<u64>(kept.len())
-    for s in kept { order.push(texts.len()); texts.push(order_text(ty, items[s.at])) }
+    for s in kept { order.push(texts.len()); texts.push(if sorts { order_text(ty, items[s.at]) } else { "" }) }
     // As in Go, the hashes decide the order of elements that are equal here, such
     // as 0 and -0, and then the order in which they came. The keys do not.
     order.sort_by { a, b => slot_order(Slot { key: 0, ..kept[a] }, Slot { key: 0, ..kept[b] }) }

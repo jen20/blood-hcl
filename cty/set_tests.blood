@@ -116,3 +116,15 @@ priv fn check_wide_collision(n: u64) needs { std.test.Asserts } fails { Error, E
 }
 
 test "a set can have many elements with the same hash" { check_wide_collision(4000)? }
+
+test "a digest of two texts is that of the joined text" {
+    let long = ""
+    for _ in 0..70000 { long.push("ab;") }
+    for n in [0u64, 1, 2, 7, 255, 256, 65537, 210000] {
+        for m in [0u64, 1, 5, 4096, 209999] {
+            let both = joined(text_digest(long[..m]), text_digest(long[..n]))
+            let whole = text_digest("${long[..m]}${long[..n]}")
+            assert both.crc == whole.crc && both.len == whole.len
+        }
+    }
+}

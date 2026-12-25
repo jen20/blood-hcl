@@ -117,3 +117,9 @@ test "an error in the type of convert has the source of the type" {
     let found = evaluated("convert(1, list(nope))").diagnostics
     assert "$found" == "f:1,17-21: Invalid type specification; The keyword \"nope\" is not a type."
 }
+
+test "errors in the value hide errors in the type of convert" {
+    let found = evaluated("convert(nope, list(nope))").diagnostics
+    assert found.items.len() == 1
+    assert found.items[0].summary == "Unknown variable"
+}

@@ -197,7 +197,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Type expressions
 
-- The names of attributes are in NFC, also in the default values. In Go, the defaults keep the name from the source. A value then gets no default for an attribute whose name is not in NFC.
+- The names of attributes are in NFC, also in the default values. In Go, the defaults keep the name from the source. If that name is not in NFC and the value has the attribute, Go chooses the value or the default at random.
 - `cty.Defaults` and `cty.TypeBuilder` are in `cty`. A program that makes defaults itself uses the builder, which converts each default value to its type. In Go, a program fills the struct `Defaults` with any values.
 - A default value can have marks if a program gives it. Go panics when such defaults apply.
 - `hcl.ext.type_text` gives the name of a capsule type. `TypeString` panics in Go. In both, the text does not say which attributes are optional.

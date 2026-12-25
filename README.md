@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, templates and heredocs. It cannot read lists, objects, `for` expressions, splats and function calls yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, templates and heredocs. It cannot read lists, objects, `for` expressions, splats and function calls yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -96,6 +96,15 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A function that gives a result of the wrong type, or a result that does not agree with its refinements, gives an error. In Go, a wrong refinement panics.
 - Go changes a panic in a function to an error. Blood cannot do this, so a function must not trap.
 - `with_descriptions` gives an error if the number of descriptions is wrong. Go panics.
+
+### Functions of the standard library
+
+- `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the Go code without assembly. Go itself gives another last bit for some numbers on some processors, such as arm64.
+- `upper`, `lower` and `title` always use Unicode 17.0.0, and so do the functions that count characters. Go does the same if the compiler is Go 1.27 or later.
+- `join` and `indent` give an error if the separators or the spaces need more than 256 MiB. Go tries to make the text.
+- `indent` accepts any number of spaces for a text of one line. Go makes the spaces first, and can run out of memory.
+- `parseint` gives an error for more than 10,000,000 digits. Go tries to parse them, which can take a very long time.
+- The names in `Stdlib` are those of Terraform where it has the same function. go-cty gives no names. `tolist`, `toset`, `tomap`, `tostring`, `tonumber` and `tobool` are uses of `ConvertTo`, which is `MakeToFunc` in Go.
 
 ### Capsules
 

@@ -1,0 +1,468 @@
+/// Functions on strings.
+///
+/// Characters are grapheme clusters where a function counts them or changes their
+/// order. The other functions work on the characters of Unicode.
+namespace cty.stdlib
+
+/// All functions on strings.
+@derive(Copy)
+pub struct StringFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for StringFunctions {
+    fn list(_s: StringFunctions, mut l: cty.Lookup) {
+        l.add("chomp", Chomp {})
+        l.add("indent", Indent {})
+        l.add("join", Join {})
+        l.add("lower", Lower {})
+        l.add("sort", Sort {})
+        l.add("split", Split {})
+        l.add("strlen", Strlen {})
+        l.add("strrev", Reverse {})
+        l.add("substr", Substr {})
+        l.add("title", Title {})
+        l.add("trim", Trim {})
+        l.add("trimprefix", TrimPrefix {})
+        l.add("trimspace", TrimSpace {})
+        l.add("trimsuffix", TrimSuffix {})
+        l.add("upper", Upper {})
+    }
+}
+
+priv const NOT_WHOLE: str = "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+
+/// Reads a whole number in the range of an `i64`.
+priv fn whole_number(v: cty.Value) -> i64 fails { cty.CallError, cty.Error } {
+    v.as_number()?.to_i64() ?? { fail cty.CallError.failed(NOT_WHOLE.clone()) }
+}
+
+priv fn count_value(n: u64) -> cty.Value { cty.Value.number(cty.Number.from_u64(n)) }
+
+/// Gives the text with each letter in upper case.
+///
+/// Each character becomes one character. A letter such as `ß`, whose upper-case form
+/// has two characters, stays the same.
+@derive(Copy)
+pub struct Upper { unused: u8 = 0 }
+
+impl cty.Function for Upper {
+    fn signature(_f: Upper) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given string with all Unicode letters translated to their uppercase equivalents.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Upper, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Upper, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(upper_text(args[0].as_str()?))
+    }
+    fn refine(_f: Upper, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Upper]].
+pub fn upper(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Upper {}, [move text])? }
+
+/// Gives the text with each letter in lower case. Each character becomes one
+/// character.
+@derive(Copy)
+pub struct Lower { unused: u8 = 0 }
+
+impl cty.Function for Lower {
+    fn signature(_f: Lower) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given string with all Unicode letters translated to their lowercase equivalents.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Lower, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Lower, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(lower_text(args[0].as_str()?))
+    }
+    fn refine(_f: Lower, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Lower]].
+pub fn lower(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Lower {}, [move text])? }
+
+/// Gives the text with its characters in reverse order. A character is a grapheme
+/// cluster, so a letter keeps its combining marks.
+@derive(Copy)
+pub struct Reverse { unused: u8 = 0 }
+
+impl cty.Function for Reverse {
+    fn signature(_f: Reverse) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given string with all of its Unicode characters in reverse order.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Reverse, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Reverse, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(reverse_text(args[0].as_str()?))
+    }
+    fn refine(_f: Reverse, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Reverse]].
+pub fn reverse(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Reverse {}, [move text])? }
+
+/// Gives the number of characters (grapheme clusters) of a text. The length of an
+/// unknown text is at least the length of its known prefix.
+@derive(Copy)
+pub struct Strlen { unused: u8 = 0 }
+
+impl cty.Function for Strlen {
+    fn signature(_f: Strlen) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the number of Unicode characters (technically: grapheme clusters) in the given string.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String, allow_dynamic: true, allow_unknown: true },
+            ],
+        }
+    }
+    fn return_type(_f: Strlen, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Strlen, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args[0].is_known() { return count_value(cluster_count(args[0].as_str()?)) }
+        let length = cty.Value.unknown(.Number)
+        if !(args[0].type_of() is .String) { return length }
+        let least = match args[0].range()?.prefix()? { .Some(prefix) => cluster_count(prefix), .None => 0 }
+        let refined = length.refine().number_range(.Inclusive(cty.Number.from_u64(least)), .Unbounded) ?? { fail cty.Error.Undefined }
+        refined.finish()
+    }
+    fn refine(_f: Strlen, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()?.number_range(.Inclusive(cty.Number.zero()), .Unbounded)? }
+}
+
+/// Calls [[Strlen]].
+pub fn strlen(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Strlen {}, [move text])? }
+
+/// Gives a part of a text. The offset and the length count characters (grapheme
+/// clusters).
+///
+/// A negative offset counts from the end of the text, and an offset before the start
+/// is the start. A negative length means the rest of the text. As in Go, the length
+/// zero also means the rest if the offset is negative.
+@derive(Copy)
+pub struct Substr { unused: u8 = 0 }
+
+impl cty.Function for Substr {
+    fn signature(_f: Substr) -> cty.Signature {
+        cty.Signature {
+            description: "Extracts a substring from the given string.",
+            parameters: [
+                cty.Parameter { name: "str", description: "The input string.", ty: .String, allow_dynamic: true },
+                cty.Parameter { name: "offset", description: "The starting offset in Unicode characters.", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "length", description: "The maximum length of the result in Unicode characters.", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Substr, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Substr, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let offset = whole_number(args[1])?
+        cty.Value.string(substring(args[0].as_str()?, offset, whole_number(args[2])?))
+    }
+    fn refine(_f: Substr, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Substr]].
+pub fn substr(move text: cty.Value, move offset: cty.Value, move length: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Substr {}, [move text, move offset, move length])? }
+
+/// Joins the elements of all lists to one text, with a separator between them.
+@derive(Copy)
+pub struct Join { unused: u8 = 0 }
+
+impl cty.Function for Join {
+    fn signature(_f: Join) -> cty.Signature {
+        cty.Signature {
+            description: "Concatenates together the elements of all given lists with a delimiter, producing a single string.",
+            parameters: [cty.Parameter { name: "separator", description: "Delimiter to insert between the given strings.", ty: .String }],
+            variadic: .Some(cty.Parameter { name: "lists", description: "One or more lists of strings to join.", ty: .List(.String) }),
+        }
+    }
+    fn return_type(_f: Join, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Join, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() < 2 { fail cty.CallError.failed("at least one list is required") }
+        let count: u64 = 0
+        for list in args[1..] {
+            if !list.is_wholly_known() { return cty.Value.unknown(.String) }
+            count = count + list.count()?
+        }
+        let separator = args[0].as_str()?
+        if count > 1 && separator.len() > MAX_ADDED / (count - 1) { fail cty.CallError.argument(0, "the separators need too much memory") }
+        let out = ""
+        let first = true
+        for i in 1..args.len() {
+            for j in 0..args[i].count()? {
+                let element = args[i].value_at(j)?
+                if element.is_null() {
+                    let place = if args.len() > 2 { "element $j of list $i" } else { "element $j" }
+                    fail cty.CallError.argument(i, "$place is null; cannot concatenate null values")
+                }
+                if !first { out.push(separator) }
+                first = false
+                out.push(element.as_str()?)
+            }
+        }
+        cty.Value.string(out)
+    }
+    fn refine(_f: Join, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Join]].
+pub fn join(move separator: cty.Value, move lists: Vec<cty.Value>) -> cty.Value fails { cty.CallError } {
+    let args: Vec<cty.Value> = [move separator]
+    for list in move lists { args.push(move list) }
+    cty.call(Join {}, move args)?
+}
+
+/// Sorts a list of texts by their UTF-8 bytes. If some elements are unknown, the
+/// order is unknown too, but the length is not.
+@derive(Copy)
+pub struct Sort { unused: u8 = 0 }
+
+impl cty.Function for Sort {
+    fn signature(_f: Sort) -> cty.Signature {
+        cty.Signature {
+            description: "Applies a lexicographic sort to the elements of the given list.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .List(.String), allow_unknown: true },
+            ],
+        }
+    }
+    fn return_type(_f: Sort, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(.String) }
+    fn run(_f: Sort, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let list = args[0].as_view()
+        if !list.is_wholly_known() {
+            let range = list.range()?
+            let min = range.min_length()?
+            let sorted = cty.Value.unknown(.List(.String)).refine().length_range(min, range.max_length()?) ?? { fail cty.Error.Undefined }
+            return sorted.finish()
+        }
+        let texts: Vec<str> = []
+        for i in 0..list.count()? {
+            let element = list.value_at(i)?
+            if element.is_null() { fail cty.CallError.failed("given list element $i is null; a null string cannot be sorted") }
+            texts.push(element.as_str()?.to_owned())
+        }
+        texts.sort()
+        let sorted: Vec<cty.Value> = Vec.with_capacity(texts.len())
+        for text in texts { sorted.push(cty.Value.string(text)) }
+        cty.Value.list_of(.String, move sorted)?
+    }
+    fn refine(_f: Sort, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Sort]].
+pub fn sort(move list: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Sort {}, [move list])? }
+
+/// Splits a text at each separator. An empty separator splits it into its Unicode
+/// characters.
+@derive(Copy)
+pub struct Split { unused: u8 = 0 }
+
+impl cty.Function for Split {
+    fn signature(_f: Split) -> cty.Signature {
+        cty.Signature {
+            description: "Produces a list of one or more strings by splitting the given string at all instances of a given separator substring.",
+            parameters: [
+                cty.Parameter { name: "separator", description: "The substring that delimits the result strings.", ty: .String },
+                cty.Parameter { name: "str", description: "The string to split.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Split, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(.String) }
+    fn run(_f: Split, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.list_of(.String, split_text(args[1].as_str()?, args[0].as_str()?))?
+    }
+    fn refine(_f: Split, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Split]].
+pub fn split(move separator: cty.Value, move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Split {}, [move separator, move text])? }
+
+/// Removes all newline characters from the end of a text.
+@derive(Copy)
+pub struct Chomp { unused: u8 = 0 }
+
+impl cty.Function for Chomp {
+    fn signature(_f: Chomp) -> cty.Signature {
+        cty.Signature {
+            description: "Removes one or more newline characters from the end of the given string.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Chomp, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Chomp, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let text = args[0].as_str()?
+        let bytes: [u8] = text
+        let end = text.len()
+        while end > 0 && (bytes[end - 1] == '\r' || bytes[end - 1] == '\n') { end = end - 1 }
+        cty.Value.string(text[..end])
+    }
+    fn refine(_f: Chomp, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Chomp]].
+pub fn chomp(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Chomp {}, [move text])? }
+
+/// Adds spaces after each newline character of a text. A negative number of spaces
+/// is an error, and so is a result that needs more than 256 MiB of them.
+@derive(Copy)
+pub struct Indent { unused: u8 = 0 }
+
+impl cty.Function for Indent {
+    fn signature(_f: Indent) -> cty.Signature {
+        cty.Signature {
+            description: "Adds a given number of spaces after each newline character in the given string.",
+            parameters: [
+                cty.Parameter { name: "spaces", description: "Number of spaces to add after each newline character.", ty: .Number },
+                cty.Parameter { name: "str", description: "The string to transform.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Indent, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Indent, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let spaces = whole_number(args[0])?
+        if spaces < 0 { fail cty.CallError.argument(0, "the number of spaces must not be negative") }
+        let text = args[1].as_str()?
+        // The spaces for all lines together.
+        let lines = std.text.count(text, "\n")
+        if lines > 0 && spaces.to_u64() > MAX_ADDED / lines { fail cty.CallError.argument(0, "the spaces need too much memory") }
+        cty.Value.string(indent_text(text, spaces.to_u64()))
+    }
+    fn refine(_f: Indent, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Indent]].
+pub fn indent(move spaces: cty.Value, move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Indent {}, [move spaces, move text])? }
+
+/// Gives the text with the first letter of each word in title case. An ASCII
+/// character that is not a letter, a digit or an underscore ends a word, and so does
+/// a Unicode space.
+@derive(Copy)
+pub struct Title { unused: u8 = 0 }
+
+impl cty.Function for Title {
+    fn signature(_f: Title) -> cty.Signature {
+        cty.Signature {
+            description: "Replaces one letter after each non-letter and non-digit character with its uppercase equivalent.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Title, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Title, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(title_text(args[0].as_str()?))
+    }
+    fn refine(_f: Title, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Title]].
+pub fn title(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Title {}, [move text])? }
+
+/// Removes all Unicode spaces from the start and the end of a text.
+@derive(Copy)
+pub struct TrimSpace { unused: u8 = 0 }
+
+impl cty.Function for TrimSpace {
+    fn signature(_f: TrimSpace) -> cty.Signature {
+        cty.Signature {
+            description: "Removes any consecutive space characters (as defined by Unicode) from the start and end of the given string.",
+            parameters: [
+                cty.Parameter { name: "str", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: TrimSpace, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: TrimSpace, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(trim_text(args[0].as_str()?, SPACES))
+    }
+    fn refine(_f: TrimSpace, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[TrimSpace]].
+pub fn trim_space(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(TrimSpace {}, [move text])? }
+
+/// Removes all characters of a set from the start and the end of a text. The set has
+/// Unicode characters, and not grapheme clusters.
+@derive(Copy)
+pub struct Trim { unused: u8 = 0 }
+
+impl cty.Function for Trim {
+    fn signature(_f: Trim) -> cty.Signature {
+        cty.Signature {
+            description: "Removes consecutive sequences of characters in \"cutset\" from the start and end of the given string.",
+            parameters: [
+                cty.Parameter { name: "str", description: "The string to trim.", ty: .String },
+                cty.Parameter { name: "cutset", description: "A string containing all of the characters to trim. Each character is taken separately, so the order of characters is insignificant.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Trim, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Trim, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.string(trim_text(args[0].as_str()?, sorted_chars(args[1].as_str()?)))
+    }
+    fn refine(_f: Trim, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Trim]].
+pub fn trim(move text: cty.Value, move cutset: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Trim {}, [move text, move cutset])? }
+
+/// Removes a prefix from a text, if the text starts with it.
+@derive(Copy)
+pub struct TrimPrefix { unused: u8 = 0 }
+
+impl cty.Function for TrimPrefix {
+    fn signature(_f: TrimPrefix) -> cty.Signature {
+        cty.Signature {
+            description: "Removes the given prefix from the start of the given string, if present.",
+            parameters: [
+                cty.Parameter { name: "str", description: "The string to trim.", ty: .String },
+                cty.Parameter { name: "prefix", description: "The prefix to remove, if present.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: TrimPrefix, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: TrimPrefix, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let text = args[0].as_str()?
+        let prefix = args[1].as_str()?
+        cty.Value.string(if text.starts_with(prefix) { text[prefix.len()..] } else { text[..] })
+    }
+    fn refine(_f: TrimPrefix, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[TrimPrefix]].
+pub fn trim_prefix(move text: cty.Value, move prefix: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(TrimPrefix {}, [move text, move prefix])? }
+
+/// Removes a suffix from a text, if the text ends with it.
+@derive(Copy)
+pub struct TrimSuffix { unused: u8 = 0 }
+
+impl cty.Function for TrimSuffix {
+    fn signature(_f: TrimSuffix) -> cty.Signature {
+        cty.Signature {
+            description: "Removes the given suffix from the end of the given string, if present.",
+            parameters: [
+                cty.Parameter { name: "str", description: "The string to trim.", ty: .String },
+                cty.Parameter { name: "suffix", description: "The suffix to remove, if present.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: TrimSuffix, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: TrimSuffix, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let text = args[0].as_str()?
+        let suffix = args[1].as_str()?
+        cty.Value.string(if text.ends_with(suffix) { text[..text.len() - suffix.len()] } else { text[..] })
+    }
+    fn refine(_f: TrimSuffix, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[TrimSuffix]].
+pub fn trim_suffix(move text: cty.Value, move suffix: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(TrimSuffix {}, [move text, move suffix])? }

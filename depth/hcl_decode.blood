@@ -2,9 +2,9 @@
 /// nested values and expressions, and wide bodies.
 namespace depth.hcl_decode
 
-priv const CHECKS: [str; 26] = [
+priv const CHECKS: [str; 28] = [
     "list", "box", "both", "error", "missing", "repeated", "errors", "duplicates", "kept", "merged", "functions", "values", "attributes", "value", "expression", "wrong_value", "marked_value", "whole",
-    "decode_expression", "decode_attributes", "schema", "copy", "wide_blocks", "wide_attributes", "wide_errors", "wide_value",
+    "decode_expression", "decode_attributes", "schema", "copy", "wide_blocks", "wide_attributes", "wide_errors", "wide_value", "marked_bodies", "wide_marked",
 ]
 
 @derive(hcl.Decode)
@@ -196,7 +196,49 @@ priv fn check_wide(name: str, n: u64) -> bool {
     made.all.len() == n && made.all[n - 1].v == n - 1 && made.all[n - 1].name == "k${n - 1}"
 }
 
+/// A body with marks, that is also unknown.
+priv struct MarkedBody { inner: hcl.Body }
+
+priv fn marked_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<MarkedBody> from {} {
+    let hcl.Content { attributes, blocks } = move c
+    let out: Vec<hcl.Block<MarkedBody>> = Vec.with_capacity(blocks.len())
+    for b in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
+        out.push(hcl.Block { type_name, labels, body: MarkedBody { inner: move body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+impl hcl.AnyBody for MarkedBody {
+    fn content(move b: MarkedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<MarkedBody>> {
+        let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: marked_content(move value), diagnostics }
+    }
+    fn partial_content(move b: MarkedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<MarkedBody>> {
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: hcl.Partial { content: marked_content(move content), rest: MarkedBody { inner: move rest } }, diagnostics }
+    }
+    fn just_attributes(move b: MarkedBody) -> hcl.Outcome<Vec<hcl.Attribute>> { hcl.AnyBody.just_attributes<hcl.Body>(move b.inner) }
+    fn missing_item_range(b: MarkedBody) -> Option<hcl.Range> { b.inner.missing_item_range() }
+    fn is_unknown(_b: MarkedBody) -> bool { true }
+    fn value_marks(_b: MarkedBody) -> cty.Marks { cty.Marks.of(["part"]) }
+}
+
+/// Only the outermost body with marks gives an error.
+priv fn check_marked(name: str, n: u64) -> bool {
+    if name == "marked_bodies" {
+        let d = hcl.decode<Values, MarkedBody>(MarkedBody { inner: blocks(["b"], "x = 1\n", "", n) }, .new())
+        return d.value.is_none() && d.diagnostics.items.len() == 1
+    }
+    let src: Vec<u8> = []
+    for i in 0..n { src.push_str("b \"k$i\" {\nv = $i\n}\n") }
+    let parts: Vec<MarkedBody> = [MarkedBody { inner: body_of(src) }, MarkedBody { inner: body_of(b"") }]
+    let d = hcl.decode<Items, hcl.Merged<MarkedBody>>(hcl.Merged.new(move parts), .new())
+    d.value.is_none() && d.diagnostics.items.len() == 1
+}
+
 priv fn check(name: str, n: u64) -> bool {
+    if name is "marked_bodies" | "wide_marked" { return check_marked(name, n) }
     if name.starts_with("wide") { return check_wide(name, n) }
     if name is "value" | "expression" | "wrong_value" | "marked_value" | "whole" | "decode_attributes" | "decode_expression" | "schema" { return check_values(name, n) }
     check_nested(name, n)

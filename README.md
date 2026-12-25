@@ -160,10 +160,10 @@ These are the differences from the package `gocty`.
 
 - `Value.decode` is `FromCtyValue`, `Value.of` is `ToCtyValue`, and `Convertible.implied_type` is `ImpliedType`. `@derive(cty.Convertible)` gives a struct these functions. The compiler finds a type that has no conversion. Go gives an error or panics during the run.
 - All fields of a struct with the derive are attributes. In Go, only the fields with a `cty` tag are.
-- A field with a default is an optional attribute. It has the default if the attribute is missing or null.
+- A field with a default is an optional attribute. It has the default if the attribute is missing or null. So an `Option` that has a default and is none becomes the default on the way back.
 - A null list or map converts to an empty `Vec` or `Map`. Blood has no `nil` for them.
 - A number with a fraction gives an error for an unsigned integer. Go cuts the fraction off, but gives an error for a signed integer.
-- A number that is too large for an `f32` gives an error. Go gives an infinity.
+- A number that is too large for an `f32` gives an error. Go gives an infinity. A field of the type `f64` has 53 bits, as in Go, so a large number such as `18446744073709551615` changes. A `Number` keeps all of its digits.
 - A value with marks gives an error, if the type of the caller is not a `Value`. Go panics.
 - The derive refuses a struct that contains itself. In Go, `ImpliedType` does not end for such a struct.
 - A capsule converts to a type of the caller only if that type has the functions of `Convertible`. See the capsules below for the reason.
@@ -316,7 +316,8 @@ These are the differences from the package `gohcl`.
 - A field with `body` needs a copy of the whole body. If each level of a deep struct has one, the time is quadratic.
 - A range for something that is not there is none, or the place where it is missing if the field is not an `Option`. Go gives a range without a file.
 - A value with marks gives an error, and the reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
-- A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
+- A body with marks or an unknown body gives the error "Unsuitable body", because a struct has no marks and cannot be unknown. Only a body from an extension, such as dynamic blocks, can be so. Go ignores both, so the marks are lost. `Merged` is unknown if one of its bodies is, and has the marks of all of them.
+- A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. Do not derive `Eq` or `Show` for such a struct: the derived `==` and the text call themselves for each level, so a deep value can overflow the stack. A copy and the release of the value are safe. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
 - The type of a field cannot have a type parameter of the struct.
 
 ### Syntax tree

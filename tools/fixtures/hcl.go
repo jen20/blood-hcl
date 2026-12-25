@@ -44,14 +44,14 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                      hclDiagnostics,
 		"tree.tsv":                             hclTree,
 		"specs.tsv":                            hclSpecs,
+		"decode.tsv":                           hclDecode,
 		"../ext/testdata/user_functions.tsv":   hclUserFunctions,
+		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
-		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
 		"../write/testdata/values.tsv":         hclValues(26, 1500),
 		"../write/testdata/encodings.tsv":      hclEncodings(26, 60),
-		"decode.tsv":                           hclDecode,
 	} {
 		if err := writeFile(filepath.Join(dir, path), write); err != nil {
 			return err

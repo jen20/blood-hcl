@@ -1,0 +1,376 @@
+/// The syntax tree of a source that a program can edit.
+///
+/// All the nodes are in one `Vec`, and they name each other by index. So no
+/// operation needs recursion, and the tree is released without it. A new node
+/// goes to the end, and nothing takes the place of a removed one. An index thus
+/// always means the same node.
+namespace hcl.write
+
+/// In place of an index, if there is nothing.
+priv const NONE: u64 = 18446744073709551615
+
+/// The space before a token: a part of the text of the tree, and more spaces
+/// after it. The text can have tabs.
+@derive(Copy, Eq)
+priv struct Gap { from: u64 = 0, to: u64 = 0, spaces: u64 = 0 }
+
+priv fn deeper(g: Gap, spaces: u64) -> Gap { Gap { spaces: g.spaces + spaces, ..g } }
+
+/// The space of an indent that has two columns less.
+priv fn outer(g: Gap) -> Gap {
+    let extra = 2u64.saturating_sub(g.spaces)
+    Gap { from: g.from, to: std.num.max(g.from, g.to.saturating_sub(extra)), spaces: g.spaces.saturating_sub(2) }
+}
+
+priv fn gap_len(g: Gap) -> u64 { g.to - g.from + g.spaces }
+
+/// A token. Its bytes are a part of the text of the tree.
+@derive(Copy)
+priv struct Piece { kind: hcl.TokenKind, gap: Gap, from: u64, to: u64 }
+
+/// What a node is. Its children are in the order of the source.
+priv enum Kind {
+    /// The node was removed.
+    Removed,
+    /// Tokens without more structure. In a body, there is at least one.
+    Plain,
+    /// The items, and `Plain` nodes between them. `indent` is the space before an
+    /// item, if that is known.
+    Body { indent: Option<Gap> },
+    /// The children are always the comments before it, the name up to the
+    /// expression, the expression, and the comments and newline after it.
+    Attribute,
+    /// The children are always the comments before it, the type, the labels, the
+    /// opening brace, the body, the closing brace, and the comments and newline
+    /// after it. `place` gives the order of the blocks in a body.
+    Block { labels: Vec<str>, place: u64 },
+    /// See [[Shape]].
+    Expression(Shape),
+    /// A variable and its steps.
+    Traversal,
+    /// An item of an object. The first expression in it is the key, and the
+    /// second one is the value. A key without a fixed name has none.
+    Item { name: Option<str> },
+}
+
+/// What the parser knows about an expression.
+@derive(Copy)
+priv enum Shape {
+    /// The children are `Plain` and `Traversal` nodes.
+    Other,
+    /// A string without a template sequence.
+    Text,
+    /// The children that are expressions are the arguments or the elements.
+    Call,
+    Tuple,
+    /// The children are the opening brace, the items, and the tokens that end
+    /// with the closing brace. `many_lines` is true if a line ends between two of
+    /// these parts. `indent` is the space before an item on its own line.
+    Object { many_lines: bool, indent: Gap },
+}
+
+/// A node, its place in the tree, and its own tokens from `from` to `to`. Only a
+/// node without children has tokens of its own.
+priv struct Node {
+    kind: Kind,
+    parent: u64 = NONE,
+    before: u64 = NONE,
+    after: u64 = NONE,
+    first: u64 = NONE,
+    last: u64 = NONE,
+    from: u64 = 0,
+    to: u64 = 0,
+}
+
+/// The name of an attribute in a body, or of an item in an object.
+@derive(Eq, Hash)
+priv struct NameKey { parent: u64, name: str }
+
+/// What a caller can search a block by.
+@derive(Eq, Hash)
+priv struct BlockKey { body: u64, type_name: str, labels: Vec<str> }
+
+priv struct Tree {
+    text: Vec<u8>,
+    pieces: Vec<Piece>,
+    nodes: Vec<Node>,
+    /// The attributes, and the first item with each name.
+    names: Map<NameKey, u64>,
+    /// The places and nodes of the blocks with each key. The first one is always
+    /// up to date, but others can be blocks that do not have this key now.
+    blocks: Map<BlockKey, std.BinaryHeap<std.Reverse<(u64, u64)>>>,
+    next_place: u64,
+}
+
+priv fn new_tree(move text: Vec<u8>) -> Tree { Tree { text: move text, pieces: [], nodes: [], names: .new(), blocks: .new(), next_place: 0 } }
+
+/// Adds a node that is not in another node yet.
+priv fn add_node(mut t: Tree, move kind: Kind, from: u64, to: u64) -> u64 {
+    t.nodes.push(Node { kind: move kind, from, to })
+    t.nodes.len() - 1
+}
+
+/// Puts a node in `parent`, before the child `at`, or at the end if that is
+/// [[NONE]].
+priv fn link(mut t: Tree, parent: u64, at: u64, node: u64) {
+    let before = if at == NONE { t.nodes[parent].last } else { t.nodes[at].before }
+    t.nodes[node].parent = parent
+    t.nodes[node].before = before
+    t.nodes[node].after = at
+    if before == NONE { t.nodes[parent].first = node } else { t.nodes[before].after = node }
+    if at == NONE { t.nodes[parent].last = node } else { t.nodes[at].before = node }
+}
+
+/// Takes a node out of the node around it.
+priv fn unlink(mut t: Tree, node: u64) {
+    let (parent, before, after) = (t.nodes[node].parent, t.nodes[node].before, t.nodes[node].after)
+    if before == NONE { t.nodes[parent].first = after } else { t.nodes[before].after = after }
+    if after == NONE { t.nodes[parent].last = before } else { t.nodes[after].before = before }
+    t.nodes[node].parent = NONE
+    t.nodes[node].before = NONE
+    t.nodes[node].after = NONE
+}
+
+/// Adds a node at the end of `parent`.
+priv fn append(mut t: Tree, parent: u64, move kind: Kind, from: u64, to: u64) -> u64 {
+    let node = add_node(mut t, move kind, from, to)
+    link(mut t, parent, NONE, node)
+    node
+}
+
+/// The node after `node` and all the nodes in it, in the order of the source, or
+/// [[NONE]] at the end of `root`.
+priv fn next_outside(t: Tree, root: u64, node: u64) -> u64 {
+    let at = node
+    while at != root {
+        if t.nodes[at].after != NONE { return t.nodes[at].after }
+        at = t.nodes[at].parent
+    }
+    NONE
+}
+
+/// The node after `node` in the order of the source, in `root`. The nodes in
+/// `node` come first.
+priv fn next_in(t: Tree, root: u64, node: u64) -> u64 { if t.nodes[node].first != NONE { t.nodes[node].first } else { next_outside(t, root, node) } }
+
+/// Removes a node and all the nodes in it. No handle of them works after that.
+priv fn remove(mut t: Tree, node: u64) {
+    let at = node
+    while at != NONE {
+        take_from_index(mut t, at)
+        t.nodes[at].kind = .Removed
+        at = next_in(t, node, at)
+    }
+    unlink(mut t, node)
+}
+
+/// The child with this place.
+priv fn child(t: Tree, node: u64, place: u64) -> u64 {
+    let at = t.nodes[node].first
+    for _ in 0..place { at = t.nodes[at].after }
+    at
+}
+
+/// The first token in a node, or [[NONE]].
+priv fn first_piece(t: Tree, node: u64) -> u64 {
+    let at = node
+    while at != NONE {
+        if t.nodes[at].from < t.nodes[at].to { return t.nodes[at].from }
+        at = next_in(t, node, at)
+    }
+    NONE
+}
+
+/// The last token in a node, or [[NONE]].
+priv fn last_piece(t: Tree, node: u64) -> u64 {
+    let at = node
+    while true {
+        if t.nodes[at].last != NONE { at = t.nodes[at].last; continue }
+        if t.nodes[at].from < t.nodes[at].to { return t.nodes[at].to - 1 }
+        while at != node && t.nodes[at].before == NONE { at = t.nodes[at].parent }
+        if at == node { return NONE }
+        at = t.nodes[at].before
+    }
+    NONE
+}
+
+priv fn piece_bytes(t: Tree, at: u64) -> [u8] from { t } { t.text[t.pieces[at].from..t.pieces[at].to] }
+
+/// Whether a token ends a line. Some comments hold their newline.
+priv fn breaks_line(t: Tree, at: u64) -> bool {
+    let p = t.pieces[at]
+    p.kind == .Newline || p.kind == .Comment && p.to > p.from && t.text[p.to - 1] == '\n'
+}
+
+/// Whether one of the tokens of the node ends a line.
+priv fn has_line_break(t: Tree, node: u64) -> bool {
+    for i in t.nodes[node].from..t.nodes[node].to { if breaks_line(t, i) { return true } }
+    false
+}
+
+priv fn add_piece(mut t: Tree, kind: hcl.TokenKind, bytes: [u8], gap: Gap) -> u64 {
+    let from = t.text.len()
+    t.text.push_bytes(bytes)
+    t.pieces.push(Piece { kind, gap, from, to: t.text.len() })
+    t.pieces.len() - 1
+}
+
+/// Whether a token is a line comment without its newline. This can only be the
+/// last token of a source.
+priv fn is_open_comment(t: Tree, at: u64) -> bool { t.pieces[at].kind == .Comment && !breaks_line(t, at) && !piece_bytes(t, at).starts_with(b"/*") }
+
+/// Adds a token to the end of the tokens of a node. A line comment holds its
+/// newline, so a newline after it becomes a part of it.
+priv fn extend(mut t: Tree, node: u64, kind: hcl.TokenKind, bytes: [u8], gap: Gap) {
+    if kind == .Newline && t.nodes[node].from < t.nodes[node].to {
+        let last = t.nodes[node].to - 1
+        if is_open_comment(t, last) {
+            let whole = piece_bytes(t, last).to_vec()
+            whole.push_bytes(bytes)
+            set_bytes(mut t, last, whole)
+            return
+        }
+    }
+    move_to_end(mut t, node)
+    let _ = add_piece(mut t, kind, bytes, gap)
+    t.nodes[node].to = t.pieces.len()
+}
+
+/// Adds a newline before the tokens of a node, so that they are on a line of
+/// their own.
+priv fn start_line(mut t: Tree, node: u64, indent: Gap) {
+    let (from, to) = (t.nodes[node].from, t.nodes[node].to)
+    let start = add_piece(mut t, .Newline, b"\n", Gap {})
+    for i in from..to { let p = t.pieces[i]; t.pieces.push(p) }
+    if from < to { t.pieces[start + 1].gap = indent }
+    t.nodes[node].from = start
+    t.nodes[node].to = t.pieces.len()
+}
+
+/// Makes the tokens of a node the last ones, so that more can come after them.
+priv fn move_to_end(mut t: Tree, node: u64) {
+    let (from, to) = (t.nodes[node].from, t.nodes[node].to)
+    if to == t.pieces.len() && from < to { return }
+    let start = t.pieces.len()
+    for i in from..to { let p = t.pieces[i]; t.pieces.push(p) }
+    t.nodes[node].from = start
+    t.nodes[node].to = t.pieces.len()
+}
+
+/// Adds tokens in the canonical layout, without an `EOF` token. The first one
+/// gets the space `first`, and each line after it gets the indent.
+priv fn add_tokens(mut t: Tree, tokens: Tokens, first: Gap, indent: Gap) {
+    let all = Tokens { items: [i.clone() for i in tokens.items if i.kind != .EOF] }
+    all.format()
+    for i in 0..all.items.len() {
+        let kind = all.items[i].kind
+        let starts_line = i > 0 && ends_line(all.items[i - 1])
+        let spaces = all.items[i].spaces_before
+        let gap = if i == 0 { first } else if kind == .Newline { Gap {} } else if starts_line { deeper(indent, spaces) } else { Gap { spaces } }
+        let _ = add_piece(mut t, kind, all.items[i].bytes, gap)
+    }
+}
+
+/// Adds the tokens of a node to `out`.
+priv fn push_tokens(t: Tree, node: u64, mut out: Vec<Token>) {
+    let at = node
+    while at != NONE {
+        for i in t.nodes[at].from..t.nodes[at].to {
+            let p = t.pieces[i]
+            out.push(Token { kind: p.kind, bytes: t.text[p.from..p.to].to_vec(), spaces_before: gap_len(p.gap) })
+        }
+        at = next_in(t, node, at)
+    }
+}
+
+priv fn tokens_of(t: Tree, node: u64) -> Tokens from {} {
+    let items: Vec<Token> = []
+    push_tokens(t, node, mut items)
+    Tokens { items }
+}
+
+/// Adds the source of a node to `out`, with the space before each token.
+priv fn push_source(t: Tree, node: u64, mut out: Vec<u8>) {
+    let at = node
+    while at != NONE {
+        for i in t.nodes[at].from..t.nodes[at].to {
+            let p = t.pieces[i]
+            push_gap(t, p.gap, mut out)
+            out.push_bytes(t.text[p.from..p.to])
+        }
+        at = next_in(t, node, at)
+    }
+}
+
+priv fn push_gap(t: Tree, g: Gap, mut out: Vec<u8>) {
+    out.push_bytes(t.text[g.from..g.to])
+    push_spaces(mut out, g.spaces)
+}
+
+/// The text of a token.
+priv fn piece_text(t: Tree, at: u64) -> str from {} { std.text.from_utf8_lossy(piece_bytes(t, at)) }
+
+/// Replaces the bytes of a token.
+priv fn set_bytes(mut t: Tree, at: u64, bytes: [u8]) {
+    t.pieces[at].from = t.text.len()
+    t.text.push_bytes(bytes)
+    t.pieces[at].to = t.text.len()
+}
+
+/// The token with the name of an attribute or the type of a block.
+priv fn name_piece(t: Tree, item: u64) -> u64 { t.nodes[child(t, item, 1)].from }
+
+/// The key of an attribute or an item, or none for another node.
+priv fn name_key(t: Tree, node: u64) -> Option<NameKey> from {} {
+    let parent = t.nodes[node].parent
+    match t.nodes[node].kind {
+        .Attribute => .Some(NameKey { parent, name: piece_text(t, name_piece(t, node)) }),
+        .Item { name } => { if name is .Some(n) { return .Some(NameKey { parent, name: n.clone() }) }; .None },
+        _ => .None,
+    }
+}
+
+/// The key and the place of a block, or none for another node.
+priv fn block_key(t: Tree, node: u64) -> Option<(BlockKey, u64)> from {} {
+    let .Block { labels, place } = t.nodes[node].kind else { return .None }
+    .Some((BlockKey { body: t.nodes[node].parent, type_name: piece_text(t, name_piece(t, node)), labels: labels.clone() }, place))
+}
+
+/// Lets a search find the node, if it is an attribute, an item or a block.
+priv fn add_to_index(mut t: Tree, node: u64) {
+    if name_key(t, node) is .Some(key) { let _ = t.names.ensure(key.clone(), node) }
+    if move block_key(t, node) is .Some(entry) {
+        let (key, place) = move entry
+        let i = t.blocks.ensure(move key, .new())
+        t.blocks.with_value_mut(i, |mut heap| heap.push(std.Reverse { value: (place, node) }))
+    }
+}
+
+/// Undoes [[add_to_index]]. The node must still have its key.
+priv fn take_from_index(mut t: Tree, node: u64) {
+    if name_key(t, node) is .Some(key) { if t.names.lookup(key) == .Some(node) { let _ = t.names.remove(key) } }
+    if move block_key(t, node) is .Some(entry) {
+        let (key, _) = move entry
+        // The heap can hold this block at another place than the first one. It
+        // goes away when it becomes the first one.
+        t.nodes[node].kind = .Removed
+        clean_blocks(mut t, move key)
+    }
+}
+
+/// Removes blocks that do not have this key now, until the first one has it.
+priv fn clean_blocks(mut t: Tree, move key: BlockKey) {
+    let i = t.blocks.index_of_opt(key) ?? { return }
+    while true {
+        let first = first_of(t, i) ?? { let _ = t.blocks.remove(key); return }
+        if block_key(t, first.1) is .Some(now) { if now.1 == first.0 && now.0 == key { return } }
+        t.blocks.with_value_mut(i, |mut heap| { let _ = heap.pop() })
+    }
+}
+
+/// The place and the node of the first block with the key at this place of the
+/// index.
+priv fn first_of(t: Tree, i: u64) -> Option<(u64, u64)> {
+    let first = t.blocks.values_view()[i].peek_cloned() ?? { return .None }
+    .Some(first.value)
+}

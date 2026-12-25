@@ -10,6 +10,9 @@
 //
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
+//
+// With the flag -edits SEED it writes only the random changes of files, with that
+// seed, for the directory ../../hcl/write/testdata.
 package main
 
 import (
@@ -31,11 +34,18 @@ func main() {
 	tables := flag.Bool("nfc", false, "write the tables for Unicode normalization and their test data")
 	syntax := flag.Bool("hcl", false, "write the tables and the results of HCL")
 	only := flag.String("only", "", "write only the file with this name, such as numbers.tsv")
+	edits := flag.Int64("edits", 0, "write only the random changes of files, with this seed")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		log.Fatal("usage: fixtures [-nfc | -hcl | -only NAME] DIR")
+		log.Fatal("usage: fixtures [-nfc | -hcl | -edits SEED | -only NAME] DIR")
 	}
 	dir := flag.Arg(0)
+	if *edits != 0 {
+		if err := writeFile(filepath.Join(dir, "edits.tsv"), hclEdits(*edits, 1500)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *syntax {
 		if err := hclFixtures(dir); err != nil {
 			log.Fatal(err)

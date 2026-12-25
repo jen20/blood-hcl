@@ -1,0 +1,188 @@
+/// Building a type from its parts, with default values.
+namespace cty
+
+/// Builds a type from its parts, in the order in which a reader ends them: the
+/// types in a type come before the type itself. So nested input needs no
+/// recursion:
+///
+/// ```blood
+/// let b = cty.TypeBuilder.new()
+/// b.add(.Number)
+/// b.make_optional()?
+/// b.set_default(cty.Value.string("80"))?
+/// b.object(["port"])?
+/// b.list()?
+/// let built = b.finish()?
+/// ```
+///
+/// This gives the type of `list(object({ port = optional(number, "80") }))`, and
+/// its [[Defaults]].
+///
+/// The parts share one table of types. So default values at many levels do not each
+/// need a copy of the type below them.
+pub struct TypeBuilder { priv rules: Rules, priv nodes: Vec<DefaultsNode>, priv parts: Vec<BuiltPart> }
+
+/// A type that is complete, but not yet a part of another one.
+priv struct BuiltPart {
+    ty: u64,
+    /// The place of its defaults in `nodes`.
+    node: Option<u64>,
+    /// Whether the attribute that has this type is optional, and its default value.
+    optional: bool = false,
+    value: Option<(u64, Data)> = .None,
+}
+
+/// The result of a [[TypeBuilder]].
+@derive(Eq)
+pub struct BuiltType {
+    pub ty: Type,
+    /// None if there are no default values.
+    pub defaults: Option<Defaults>,
+}
+
+/// The reason why a [[TypeBuilder]] does not accept a call.
+@derive(Copy, Eq, Show)
+pub enum TypeBuildError {
+    /// There are not enough types for the call.
+    Missing,
+    /// There is more than one type at the end, or an optional type that is not
+    /// the type of an attribute.
+    Incomplete,
+}
+
+pub fn TypeBuilder.new() -> TypeBuilder { TypeBuilder { rules: new_rules(), nodes: [], parts: [] } }
+
+/// Adds a type that is complete.
+pub fn TypeBuilder.add(mut b: TypeBuilder, ty: Type) {
+    let id = add_type(mut b.rules.table, ty)
+    b.parts.push(BuiltPart { ty: id, node: .None })
+}
+
+/// Makes the last type the type of the elements of a list.
+pub fn TypeBuilder.list(mut b: TypeBuilder) fails { TypeBuildError } { b.collection(.List(0))? }
+
+/// Makes the last type the type of the elements of a map.
+pub fn TypeBuilder.map(mut b: TypeBuilder) fails { TypeBuildError } { b.collection(.Map(0))? }
+
+/// Makes the last type the type of the elements of a set.
+pub fn TypeBuilder.set(mut b: TypeBuilder) fails { TypeBuildError } { b.collection(.Set(0))? }
+
+priv fn TypeBuilder.collection(mut b: TypeBuilder, kind: Node) fails { TypeBuildError } {
+    let all = last_parts(mut b, 1, false)?
+    let part = all.pop() ?? { fail TypeBuildError.Missing }
+    let node: Node = match kind { .List(_) => .List(part.ty), .Map(_) => .Map(part.ty), _ => .Set(part.ty) }
+    let ty = type_id(mut b.rules.table, move node)
+    let own: Option<u64> = match part.node {
+        .Some(child) => .Some(add_defaults(mut b, DefaultsNode { kind: .Elements, names: [], types: [], values: [], child_names: [], child_places: [], children: [child] })),
+        .None => .None,
+    }
+    b.parts.push(BuiltPart { ty, node: own })
+}
+
+/// Takes the last `n` types. Only the types of attributes can be optional.
+priv fn last_parts(mut b: TypeBuilder, n: u64, attributes: bool) -> Vec<BuiltPart> from {} fails { TypeBuildError } {
+    if n > b.parts.len() { fail TypeBuildError.Missing }
+    let from = b.parts.len() - n
+    if !attributes { for i in from..b.parts.len() { if b.parts[i].optional { fail TypeBuildError.Incomplete } } }
+    let taken = Vec.with_capacity<BuiltPart>(n)
+    for _ in 0..n { taken.push(b.parts.pop() ?? { fail TypeBuildError.Missing }) }
+    taken.reverse()
+    taken
+}
+
+priv fn add_defaults(mut b: TypeBuilder, move node: DefaultsNode) -> u64 {
+    b.nodes.push(move node)
+    b.nodes.len() - 1
+}
+
+/// Makes the last `n` types the types of the elements of a tuple.
+pub fn TypeBuilder.tuple(mut b: TypeBuilder, n: u64) fails { TypeBuildError } {
+    let parts = last_parts(mut b, n, false)?
+    let types = Vec.with_capacity<u64>(n)
+    let places: Vec<u64> = []
+    let children: Vec<u64> = []
+    for part in parts {
+        if part.node is .Some(child) {
+            places.push(types.len())
+            children.push(child)
+        }
+        types.push(part.ty)
+    }
+    let ty = type_id(mut b.rules.table, .Tuple(move types))
+    let node: Option<u64> = if children.len() == 0 { .None } else {
+        .Some(add_defaults(mut b, DefaultsNode { kind: .Places, names: [], types: [], values: [], child_names: [], child_places: move places, children: move children }))
+    }
+    b.parts.push(BuiltPart { ty, node })
+}
+
+/// Says that the attribute that gets the last type is optional.
+pub fn TypeBuilder.make_optional(mut b: TypeBuilder) fails { TypeBuildError } {
+    if b.parts.len() == 0 { fail TypeBuildError.Missing }
+    b.parts[b.parts.len() - 1].optional = true
+}
+
+/// Gives the default value for the attribute that gets the last type, and makes
+/// it optional. The value converts to the type. If it does not, this gives the
+/// error of the conversion, and the attribute has no default value.
+pub fn TypeBuilder.set_default(mut b: TypeBuilder, move v: Value) fails { TypeBuildError, PathError } {
+    b.make_optional()?
+    let last = b.parts.len() - 1
+    let to = b.parts[last].ty
+    b.parts[last].value = .None
+    let Value { ty, data } = move v
+    let from = add_type(mut b.rules.table, ty)
+    if from == plain_type(mut b.rules, to) {
+        b.parts[last].value = .Some((from, move data))
+        return
+    }
+    if no_conversion(mut b.rules, from, to, true) {
+        fail PathError { path: Path.new(), message: mismatch_text(mut b.rules, from, to) }
+    }
+    b.parts[last].value = .Some(convert_data(mut b.rules, from, to, true, move data)?)
+}
+
+/// Makes the last types the types of the attributes of an object. There is one
+/// type for each name, in the same order. If a name occurs more than once, the last
+/// one counts.
+pub fn TypeBuilder.object(mut b: TypeBuilder, move names: Vec<str>) fails { TypeBuildError } {
+    let parts = last_parts(mut b, names.len(), true)?
+    let pairs = Vec.with_capacity<(str, BuiltPart)>(names.len())
+    for part in move parts { pairs.push((std.mem.take(mut names[pairs.len()]), move part)) }
+    let sorted = sorted_by_name<BuiltPart>(move pairs)
+    let all_names = Vec.with_capacity<str>(sorted.len())
+    let types = Vec.with_capacity<u64>(sorted.len())
+    let optional: Vec<str> = []
+    let own = DefaultsNode { kind: .Attributes, names: [], types: [], values: [], child_names: [], child_places: [], children: [] }
+    for pair in move sorted {
+        let (name, part) = move pair
+        let BuiltPart { ty, node, optional: is_optional, value } = move part
+        if is_optional { optional.push(name.clone()) }
+        if move value is .Some(default) {
+            let (default_type, data) = move default
+            own.names.push(name.clone())
+            own.types.push(default_type)
+            own.values.push(move data)
+        }
+        if node is .Some(child) {
+            own.child_names.push(name.clone())
+            own.children.push(child)
+        }
+        all_names.push(move name)
+        types.push(ty)
+    }
+    let ty = type_id(mut b.rules.table, .Object { names: move all_names, types: move types, optional: move optional })
+    let node: Option<u64> = if own.names.len() == 0 && own.children.len() == 0 { .None } else { .Some(add_defaults(mut b, move own)) }
+    b.parts.push(BuiltPart { ty, node })
+}
+
+/// The type, if there is exactly one.
+pub fn TypeBuilder.finish(move b: TypeBuilder) -> BuiltType fails { TypeBuildError } {
+    let TypeBuilder { rules, nodes, parts } = move b
+    if parts.len() == 0 { fail TypeBuildError.Missing }
+    if parts.len() > 1 || parts[0].optional { fail TypeBuildError.Incomplete }
+    let BuiltPart { ty, node, .. } = parts[0]
+    let whole = type_with_id(rules.table, ty)
+    let Rules { table, .. } = move rules
+    let defaults: Option<Defaults> = match node { .Some(root) => .Some(Defaults { table: move table, ty, nodes: move nodes, root }), .None => .None }
+    BuiltType { ty: move whole, defaults: move defaults }
+}

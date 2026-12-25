@@ -1,0 +1,272 @@
+/// Expressions: new ones, and those in a file.
+namespace hcl.write
+
+/// An expression that is not in a file yet. A function such as
+/// [[File.set_attribute]] takes it.
+pub struct NewExpression { priv tree: Tree, priv root: u64 }
+
+/// An expression from tokens, which get the canonical layout.
+///
+/// Nothing checks the tokens, so the caller must make sure that they are a valid
+/// expression. In the file, the expression is [[ExpressionKind.Other]] and has no
+/// variables. Use [[NewExpression.parse]] for one that the file can look into.
+pub fn NewExpression.from_tokens(tokens: Tokens) -> NewExpression from {} {
+    let t = new_tree([])
+    add_tokens(mut t, tokens, Gap {}, Gap {})
+    let end = t.pieces.len()
+    let root = add_node(mut t, .Expression(.Other), 0, end)
+    NewExpression { tree: move t, root }
+}
+
+/// Parses an expression. The spaces and comments in it stay, but not those
+/// before and after it. The filename and `start`, the position of the first byte,
+/// are only for the diagnostics.
+pub fn NewExpression.parse(src: [u8], filename: str, start: hcl.Pos) -> NewExpression from {} fails { hcl.Diagnostics } {
+    // The bytes in the spans must be places in the source.
+    let hcl.Outcome { value, diagnostics } = hcl.parse_expression(src, "", .initial())
+    if diagnostics.has_errors() { fail hcl.parse_expression(src, filename, start).diagnostics }
+    let (b, _) = new_builder(src)
+    b.next = token_at(b, value.range().start.byte)
+    let parent = add_node(mut b.tree, .Plain, 0, 0)
+    build_expression(mut b, value, parent)
+    let Builder { tree, .. } = move b
+    let root = tree.nodes[parent].first
+    unlink(mut tree, root)
+    NewExpression { tree: move tree, root }
+}
+
+/// An expression for a variable and its steps. The place of the traversal in its
+/// file has no effect.
+pub fn NewExpression.from_traversal(from: hcl.Traversal) -> NewExpression from {} fails { EditError } {
+    check_name(from.root)?
+    let items: Vec<Token> = [Token { kind: .Ident, bytes: bytes_of(from.root) }]
+    for s in from.steps {
+        match s {
+            .Attribute { name, .. } => {
+                check_name(name)?
+                items.push(Token { kind: .Dot, bytes: b".".to_vec() })
+                items.push(Token { kind: .Ident, bytes: bytes_of(name) })
+            },
+            .Index { key, .. } => {
+                items.push(Token { kind: .OBrack, bytes: b"[".to_vec() })
+                push_key(mut items, key)?
+                items.push(Token { kind: .CBrack, bytes: b"]".to_vec() })
+            },
+            .Splat { .. } => fail EditError.NoSyntax,
+        }
+    }
+    let e = NewExpression.from_tokens(Tokens { items })
+    let end = e.tree.nodes[e.root].to
+    e.tree.nodes[e.root].to = 0
+    let _ = append(mut e.tree, e.root, .Traversal, 0, end)
+    e
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> from {} {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+/// Adds the tokens of a key in brackets.
+priv fn push_key(mut out: Vec<Token>, key: cty.Value) fails { EditError } {
+    if (try key.as_str()) is .Ok(text) { push_quoted(mut out, text); return }
+    if (try key.as_number()) is .Err(_) { fail EditError.NoSyntax }
+    let text = key.clone().convert(.String) ?? { fail EditError.NoSyntax }
+    let digits = text.as_str() ?? { fail EditError.NoSyntax }
+    // An infinity has no digits, and the parser reads only literals without a sign
+    // as a key.
+    if !(digits[0..1] >= "0" && digits[0..1] <= "9") { fail EditError.NoSyntax }
+    out.push(Token { kind: .NumberLit, bytes: bytes_of(digits) })
+}
+
+/// The tokens of the expression.
+pub fn NewExpression.to_tokens(e: NewExpression) -> Tokens from {} { tokens_of(e.tree, e.root) }
+
+/// The source of the expression.
+impl std.Show for NewExpression {
+    fn show(e: NewExpression, mut out: str) {
+        let src: Vec<u8> = []
+        push_source(e.tree, e.root, mut src)
+        out.push(std.text.from_utf8_lossy(src))
+    }
+}
+
+/// Moves an expression into another tree, into `parent` before the child `at`.
+/// The first token gets the space `first`, and each line after it gets the
+/// indent.
+priv fn graft(mut t: Tree, move e: NewExpression, parent: u64, at: u64, first: Gap, indent: Gap) -> u64 {
+    let NewExpression { tree: from, root } = move e
+    let (text, piece, node) = (t.text.len(), t.pieces.len(), t.nodes.len())
+    let start = first_piece(from, root)
+    t.text.push_bytes(from.text)
+    for i in 0..from.pieces.len() {
+        let p = from.pieces[i]
+        let gap = Gap { from: p.gap.from + text, to: p.gap.to + text, spaces: p.gap.spaces }
+        // The tokens of a new expression are in the order of the source.
+        let starts = i > 0 && breaks_line(from, i - 1) && p.kind != .Newline
+        if starts && gap_len(indent) > 0 { gap = deeper(indent, gap_len(p.gap)) }
+        if i == start { gap = first }
+        t.pieces.push(Piece { kind: p.kind, gap, from: p.from + text, to: p.to + text })
+    }
+    for n in move from.nodes {
+        // Each number of a node or a token is now larger.
+        n.kind = moved_kind(move n.kind, text, indent)
+        n.parent = moved(n.parent, node)
+        n.before = moved(n.before, node)
+        n.after = moved(n.after, node)
+        n.first = moved(n.first, node)
+        n.last = moved(n.last, node)
+        n.from = n.from + piece
+        n.to = n.to + piece
+        t.nodes.push(move n)
+    }
+    link(mut t, parent, at, root + node)
+    for i in node..t.nodes.len() { add_to_index(mut t, i) }
+    root + node
+}
+
+priv fn moved(index: u64, by: u64) -> u64 { if index == NONE { NONE } else { index + by } }
+
+priv fn moved_kind(move kind: Kind, text: u64, outside: Gap) -> Kind {
+    if kind is .Expression(.Object { many_lines, indent }) {
+        let same = Gap { from: indent.from + text, to: indent.to + text, spaces: indent.spaces }
+        return .Expression(.Object { many_lines, indent: if gap_len(outside) > 0 { deeper(outside, gap_len(indent)) } else { same } })
+    }
+    kind
+}
+
+/// Replaces an expression by a new one with the same space before it.
+priv fn replace(mut t: Tree, old: u64, move e: NewExpression, indent: Gap) -> u64 {
+    let start = first_piece(t, old)
+    let gap = if start == NONE { Gap { spaces: 1 } } else { t.pieces[start].gap }
+    let new = graft(mut t, move e, t.nodes[old].parent, old, gap, indent)
+    remove(mut t, old)
+    new
+}
+
+/// Whether an expression ends with the marker of a heredoc, which must be the
+/// last token of its line.
+priv fn ends_heredoc(t: Tree, e: u64) -> bool {
+    let end = last_piece(t, e)
+    end != NONE && t.pieces[end].kind == .CHeredoc
+}
+
+/// What an expression is. A kind that is not here yet can come with a later
+/// version.
+@derive(Eq, Show)
+pub enum ExpressionKind {
+    /// A string in quotes or in a heredoc without a template sequence, and its
+    /// value.
+    Text { value: str },
+    /// A function call. See [[File.parts]] for the arguments. `expands_last` is
+    /// true if `...` comes after the last one.
+    Call { name: str, expands_last: bool },
+    /// A tuple such as `[a, b]`. See [[File.parts]] for the elements.
+    Tuple,
+    /// An object such as `{ a = b }`. See [[File.items]].
+    Object,
+    /// Any other expression, such as one in parentheses.
+    Other,
+}
+
+pub fn File.kind(f: File, id: ExpressionId) -> ExpressionKind fails { EditError } {
+    let node = live_expression(f.tree, id)?
+    let .Expression(shape) = f.tree.nodes[node].kind else { return .Other }
+    match shape {
+        .Other => .Other,
+        .Tuple => .Tuple,
+        .Object { .. } => .Object,
+        .Text => {
+            let src: Vec<u8> = []
+            push_source(f.tree, node, mut src)
+            // The marker of a heredoc needs a newline after it.
+            src.push('\n')
+            let value = text_value(hcl.parse_expression(src, "", .initial()).value) ?? { return .Other }
+            .Text { value }
+        },
+        .Call => {
+            let name = ""
+            for i in first_piece(f.tree, node)..f.tree.pieces.len() {
+                if f.tree.pieces[i].kind == .OParen { break }
+                if f.tree.pieces[i].kind is .Ident | .DoubleColon { name.push(piece_text(f.tree, i)) }
+            }
+            let expands_last = false
+            let last = f.tree.nodes[node].last
+            if last != NONE {
+                for i in f.tree.nodes[last].from..f.tree.nodes[last].to { if f.tree.pieces[i].kind == .Ellipsis { expands_last = true } }
+            }
+            .Call { name, expands_last }
+        },
+    }
+}
+
+/// The arguments of a function call or the elements of a tuple, in order. Any
+/// other expression has none.
+pub fn File.parts(f: File, id: ExpressionId) -> Vec<ExpressionId> from {} fails { EditError } {
+    let node = live_expression(f.tree, id)?
+    let out: Vec<ExpressionId> = []
+    let at = f.tree.nodes[node].first
+    while at != NONE {
+        if f.tree.nodes[at].kind is .Expression(_) { out.push(ExpressionId { node: at }) }
+        at = f.tree.nodes[at].after
+    }
+    out
+}
+
+/// The tokens of the expression.
+pub fn File.expression_tokens(f: File, id: ExpressionId) -> Tokens from {} fails { EditError } { tokens_of(f.tree, live_expression(f.tree, id)?) }
+
+/// The variables that the expression uses, with the steps after each one, in the
+/// order of the source. The variables that a `for` makes are not here.
+pub fn File.variables(f: File, id: ExpressionId) -> Vec<TraversalId> from {} fails { EditError } {
+    let node = live_expression(f.tree, id)?
+    let out: Vec<TraversalId> = []
+    let at = node
+    while at != NONE {
+        if f.tree.nodes[at].kind is .Traversal { out.push(TraversalId { node: at }) }
+        at = next_in(f.tree, node, at)
+    }
+    out
+}
+
+/// The tokens of a variable and its steps.
+pub fn File.traversal_tokens(f: File, id: TraversalId) -> Tokens from {} fails { EditError } { tokens_of(f.tree, live_traversal(f.tree, id)?) }
+
+/// The name of the variable, without its steps.
+pub fn File.variable_name(f: File, id: TraversalId) -> str from {} fails { EditError } { piece_text(f.tree, f.tree.nodes[live_traversal(f.tree, id)?].from) }
+
+/// Replaces the names at the start of the variables in an expression.
+///
+/// With `["a", "b"]` and `["x", "y"]`, `a.b.c` becomes `x.y.c`. Only a variable
+/// and the attributes after it can match, and not an index such as `["b"]`. The
+/// two lists must have the same length.
+pub fn File.rename_variables(mut f: File, id: ExpressionId, prefix: [str], replacement: [str]) fails { EditError } {
+    let all = f.variables(id)?
+    if prefix.len() != replacement.len() { fail EditError.DifferentLengths }
+    for name in replacement { check_name(name)? }
+    for v in all {
+        let names = matching_names(f.tree, v.node, prefix) ?? { continue }
+        for i in 0..names.len() { set_bytes(mut f.tree, names[i], replacement[i]) }
+    }
+}
+
+/// The tokens of the names at the start of a traversal, if they are `prefix`.
+priv fn matching_names(t: Tree, node: u64, prefix: [str]) -> Option<Vec<u64>> from {} {
+    let out: Vec<u64> = []
+    let after_dot = true
+    for i in t.nodes[node].from..t.nodes[node].to {
+        if out.len() == prefix.len() { break }
+        match t.pieces[i].kind {
+            .Comment | .Newline => (),
+            .Dot => after_dot = true,
+            .Ident => {
+                let want: [u8] = prefix[out.len()]
+                if !after_dot || piece_bytes(t, i) != want { return .None }
+                out.push(i)
+                after_dot = false
+            },
+            _ => return .None,
+        }
+    }
+    if out.len() == prefix.len() { .Some(out) } else { .None }
+}

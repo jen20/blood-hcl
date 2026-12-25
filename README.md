@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package edits and formats files in the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -20,7 +20,26 @@ With no files, the command reads standard input. Add `--write` to change the fil
 
 The command does not change a file that has a syntax error. It prints the error, goes on with the next file, and exits with status 1. Use `--skip-check` to format such a file too.
 
-`--write` makes a new file in the same directory, and then gives it the name of the old file. So the file is complete at each moment, also if the command stops in the middle. The new file has the permissions of the old file.
+`--write` makes a new file in the same directory, and then gives it the name of the old file. So the file is complete at each moment, also if the command stops in the middle. The new file has the read, write and execute permissions of the old file, but not its setuid, setgid and sticky bits. If a signal ends the command in the middle, a file with a name such as `.main.hcl.blood-tmp-*` can stay in the directory. You can delete it.
+
+## Edit a file
+
+`hcl.write.File` holds a configuration that a program can change. Everything that you do not change keeps the same bytes, with its comments. This function changes the image of each service, and adds a block:
+
+```blood
+fn update(src: [u8]) -> Vec<u8> fails { hcl.Diagnostics, hcl.write.EditError } {
+    let file = hcl.write.File.parse(src, "main.hcl")?
+    for service in file.blocks(file.body())? {
+        let body = file.block_body(service)?
+        let image = hcl.write.NewExpression.parse(b"var.image", "", .initial())?
+        let _ = file.set_attribute(body, "image", move image)?
+        let _ = file.append_block(body, "check", ["http"])?
+    }
+    file.to_bytes()
+}
+```
+
+The file owns all its parts, and the functions give an ID of each part. After you remove a part, its ID gives the error `EditError.Removed`. `File.to_bytes` changes no spaces around your changes. `File.to_formatted_bytes` gives the whole file in the canonical layout.
 
 ## Differences from the Go libraries
 
@@ -243,6 +262,21 @@ These are the differences from the package `gocty`.
 - There is no `ContextFunc`. The caller gives the variables for the bodies to `with`, when it evaluates an expression. A body can always call the functions that are declared with it, and those in the set that `with` adds them to. In Go, a body can call only the functions in the context from the `ContextFunc`. For another choice, implement `hcl.Functions` and use the number of the body that has the call.
 - If a body calls a function twice, and the body of that function calls another one twice, and so on, as in `f1() = f0() + f0()`, the time doubles with each function. In Go, it grows by a factor of four, because Go evaluates each body twice.
 
+### Type expressions
+
+- The names of attributes are in NFC, also in the default values. In Go, the defaults keep the name from the source. If that name is not in NFC and the value has the attribute, Go chooses the value or the default at random.
+- `cty.Defaults` and `cty.TypeBuilder` are in `cty`. A program that makes defaults itself uses the builder, which converts each default value to its type. In Go, a program fills the struct `Defaults` with any values.
+- A default value can have marks if a program gives it. Go panics when such defaults apply.
+- `hcl.ext.type_text` gives the name of a capsule type. `TypeString` panics in Go. In both, the text does not say which attributes are optional.
+- If default values contain elements with defaults of their own at many levels, such as `[{}, {}]`, the result can double with each level. This is the same in Go.
+- A value that stands for a type is a capsule with a number, from the table `hcl.ext.TypeValues` of the caller. Two such values are equal if their types are, with their optional attributes.
+
+### `try`, `can` and `convert`
+
+- `hcl.ext.WithFunctions` adds the functions to those of a caller, which chooses their names. In Go, they are values of the type `function.Function`.
+- If the type in a call of `convert` has an error, only the errors of the type are in the result. If the value has errors too, only those of the value are. Go gives both.
+- `try` and `can` look at each part of a result to find something unknown. If each of many nested calls adds a level to the value, the time grows with the square of the number of calls, as for all functions.
+
 ### Templates
 
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
@@ -305,6 +339,28 @@ These are the differences from the package `gohcl`.
 - If a source has spaces between two numbers or names that would be one number without them, one space stays: `x.1 .2` means `x[1][2]`, and `x.1 .e5` is the attribute `e5` of `x[1]`. Go writes `x.1.2`, which is an error, and `x.1.e5`, where `1.e5` is one number. All other valid sources give the same result as in Go.
 - As in Go, tokens that have no meaning next to each other can become a different token if the source has a syntax error. For example, `! =` becomes `!=`.
 - `hcl.write.Token` holds its own bytes. `Tokens.format` changes only the tokens that the caller gives to it.
+
+### Editing
+
+These differences are between `hcl.write.File` and the Go package `hclwrite`.
+
+- The caller holds IDs and not pointers. The ID of a removed part, or of something in it, gives `EditError.Removed`. In Go, you can still use the removed node.
+- A block cannot be outside a file. `File.append_block` makes a block in its place, and `File.move_block` moves one. In Go, you make a block first, or remove one and append it again.
+- `File.to_bytes` keeps the spaces of all that did not change. `File.to_formatted_bytes` gives what `File.Bytes` gives in Go. There, this also changes the spaces in the file.
+- The name of a new attribute, block or variable must be an identifier. Go writes any text. A new name for an attribute that is the name of another one gives `EditError.NameTaken`, where Go gives `false`.
+- After `File.clear`, the body is empty and can get new contents. After `Body.Clear` in Go, a search for a block causes a panic.
+- `File.remove_newline_before` never joins a block with the line of an opening brace, and never loses the block. Go does both.
+- A new attribute or block starts on its own line, also in a block such as `b { a = 1 }` and after a last line without a newline. In Go, the result has a syntax error.
+- If you remove the first attribute of a block, and its comment is on the line of the opening brace, the next attribute stays on its own line. Go puts it after the brace.
+- A value that ends with a heredoc gets a newline after its marker. In Go, a comment, a comma or a brace can come on that line, and the result has a syntax error.
+- If a comma and then a comment come after the last item of an object, a new item gets no second comma. Go writes one, which is a syntax error.
+- A new first item with the key `for` has quotes. Go writes `{ for = 1 }`, which is a syntax error.
+- A key such as `true` in `a[true]`, and a comment between the type of a block and its first label, stay. Go loses them.
+- `File.labels` gives each label. Go leaves out a label with a dollar sign or an escaped template sequence, such as `"$${a}"`.
+- `File.item` and `File.set_item` find a key by its normal form (NFC), and `File.first_block` does this for labels, because values are in this form. Go compares the bytes.
+- `File.kind` gives the value of a string, and not its tokens. An expression from `NewExpression.from_tokens` has the kind `Other` and no variables, as in Go.
+- A file keeps the memory of the parts that you removed until the file itself goes away.
+- `File.to_bytes` keeps a byte order mark at the start of the source. Go removes it, or writes three spaces if there is nothing after it.
 
 ### `hclfmt`
 

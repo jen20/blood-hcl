@@ -1,0 +1,340 @@
+/// Operations on all the elements of a value at once.
+///
+/// Each [[Value]] has a type of its own. So code that takes the elements of a
+/// long list one by one, as values, copies the type of the elements each time.
+/// The operations here copy it only once.
+namespace cty
+
+/// Copies the elements at these places, in this order. The result is a tuple for
+/// a tuple or an object, and a list for a list, a set or a map. A place can occur
+/// more than once. The value must be known, and it cannot have marks, but its
+/// elements keep theirs.
+pub fn ValueView.pick(move v: ValueView, places: [u64]) -> Value fails { Error } {
+    if v.is_marked() || !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    let n = v.count()?
+    let .Some(ty) = v.ty else { fail Error.WrongType }
+    let items = view_items(v)?
+    let types: Option<[Type]> = match ty { .Tuple(all) => .Some(all), _ => ty.attribute_types() }
+    let picked = Vec.with_capacity<Data>(places.len())
+    for i in places {
+        if i >= n { fail Error.NoSuchElement }
+        picked.push(items[i].clone())
+    }
+    if types is .Some(all) {
+        let own = Vec.with_capacity<Type>(places.len())
+        for i in places { own.push(all[i].clone()) }
+        return Value { ty: .Tuple(move own), data: .Items(move picked) }
+    }
+    let .Some(element) = ty.element_type() else { fail Error.WrongType }
+    Value { ty: .List(element.to_owned()), data: .Items(move picked) }
+}
+
+/// The same as [[ValueView.pick]].
+pub fn Value.pick(v: Value, places: [u64]) -> Value fails { Error } { v.as_view().pick(places)? }
+
+/// Takes the elements out of a value that is known and has no marks.
+priv fn take_items(move v: Value) -> (Type, Vec<Data>) fails { Error } {
+    if !v.is_known() || v.is_null() || v.is_marked() { fail no_contents(v.as_view(), has_elements(v.as_view())) }
+    let Value { ty, data } = move v
+    match move data {
+        .Items(items) => (move ty, move items),
+        .Entries { items, .. } => (move ty, move items),
+        .Members { items, .. } => (move ty, move items),
+        _ => fail Error.WrongType,
+    }
+}
+
+/// The map of the elements of a list or set, or the object of the elements of a
+/// tuple, with these keys. The value must be known, it cannot have marks, and it
+/// must have as many elements as there are keys. If a key occurs more than once,
+/// the last one counts.
+pub fn Value.with_keys(move v: Value, move keys: Vec<str>) -> Value fails { Error } {
+    if !(v.ty is .List(_) | .Set(_) | .Tuple(_)) { fail Error.WrongType }
+    let (ty, items) = take_items(move v)?
+    if items.len() != keys.len() { fail Error.NoSuchElement }
+    let places = Vec.with_capacity<(str, u64)>(keys.len())
+    for key in move keys { places.push((move key, places.len())) }
+    let sorted = sorted_by_name<u64>(move places)
+    let names = Vec.with_capacity<str>(sorted.len())
+    let kept = Vec.with_capacity<Data>(sorted.len())
+    let types: Vec<Type> = []
+    for pair in move sorted {
+        let (name, i) = move pair
+        names.push(move name)
+        kept.push(std.mem.replace(mut items[i], Data.Null))
+        if ty is .Tuple(all) { types.push(all[i].clone()) }
+    }
+    if ty is .Tuple(_) { return Value { ty: .Object { names: move names, types: move types, optional: [] }, data: .Items(move kept) } }
+    let .Some(element) = ty.element_type() else { fail Error.WrongType }
+    Value { ty: .Map(element.to_owned()), data: .Entries { keys: move names, items: move kept } }
+}
+
+/// Splits a list into a list of lists that have `size` elements each. The last one
+/// can have fewer. An empty list gives an empty list. The list must be known, and
+/// it cannot have marks. A size of zero is an error.
+pub fn Value.split_list(move v: Value, size: u64) -> Value fails { Error } {
+    if !(v.ty is .List(_)) { fail Error.WrongType }
+    if size == 0 { fail Error.Undefined }
+    let (ty, items) = take_items(move v)?
+    let parts: Vec<Data> = []
+    let part: Vec<Data> = []
+    let left = items.len()
+    for item in move items {
+        if part.len() == 0 { part = Vec.with_capacity<Data>(std.num.min(size, left)) }
+        part.push(move item)
+        left = left - 1
+        if part.len() == size || left == 0 { parts.push(.Items(std.mem.replace(mut part, []))) }
+    }
+    Value { ty: .List(move ty), data: .Items(move parts) }
+}
+
+/// Joins the lists or sets in a list to one list. The value and the lists in it
+/// must be known. The value cannot have marks. The marks of the lists in it go
+/// to `marks`.
+pub fn Value.join_lists(move v: Value, mut marks: Marks) -> Value fails { Error } {
+    let element: Type = match v.ty {
+        .List(inner) => match inner { .List(e) => e.clone(), .Set(e) => e.clone(), _ => fail Error.WrongType },
+        _ => fail Error.WrongType,
+    }
+    let (_, parts) = take_items(move v)?
+    let all: Vec<Data> = []
+    for part in move parts {
+        let (own, inner) = split_marks(move part)
+        marks.add(own)
+        match move inner {
+            .Items(items) => all.append_move(move items),
+            .Members { items, .. } => all.append_move(move items),
+            .Null => fail Error.Null,
+            _ => fail Error.Unknown,
+        }
+    }
+    Value { ty: .List(move element), data: .Items(move all) }
+}
+
+/// Removes each element of a list that is equal to an earlier one, as
+/// [[ValueView.equals]] compares them. The list must be wholly known, and it
+/// cannot have marks at any depth.
+pub fn Value.distinct(move v: Value) -> Value fails { Error } {
+    if !(v.ty is .List(_)) { fail Error.WrongType }
+    if v.contains_marks() { fail Error.Marked }
+    if !v.is_wholly_known() { fail Error.Unknown }
+    let (ty, items) = take_items(move v)?
+    let .List(element) = ty else { fail Error.WrongType }
+    // Not the hash of a set, because it differs for 0 and -0.
+    let slots = Vec.with_capacity<Slot>(items.len())
+    for i in 0..items.len() { slots.push(Slot { digest: Digest { crc: 0, len: 0 }, key: member_key(.Whole(element), items[i]), at: i }) }
+    slots.sort_by { a, b => slot_order(a, b) }
+    let (_, firsts) = kept_slots(items, slots)
+    let kept: Vec<Data> = []
+    for i in 0..items.len() { if firsts[i] == i { kept.push(std.mem.replace(mut items[i], Data.Null)) } }
+    Value { ty: move ty, data: .Items(move kept) }
+}
+
+/// An operation on several sets. If there are more than two, the operation takes
+/// the first two, then the result and the third, and so on.
+@derive(Copy, Eq, Show)
+pub enum SetOperation {
+    /// The elements that are in at least one set.
+    Union,
+    /// The elements that are in all the sets.
+    Intersection,
+    /// The elements of the first set that are in no other set.
+    Subtraction,
+    /// The elements that are in an odd number of the sets.
+    SymmetricDifference,
+}
+
+/// The result of an operation on the sets in a list. There must be at least one,
+/// and all of them must be known. The list and the sets cannot have marks. An
+/// element with something unknown in it is equal to no other element.
+///
+/// For many sets, this is much faster than the operations of [[ValueSet]], which
+/// make a new set for each step.
+pub fn Value.combine_sets(move sets: Value, operation: SetOperation) -> Value fails { Error } {
+    if !(sets.ty is .List(.Set(_))) { fail Error.WrongType }
+    let (list, all) = take_items(move sets)?
+    let count = all.len()
+    if count == 0 { fail Error.NoSuchElement }
+    let items: Vec<Data> = []
+    let first_count: u64 = 0
+    for i in 0..count {
+        match std.mem.replace(mut all[i], Data.Null) {
+            .Members { items: own, .. } => items.append_move(move own),
+            .Marked { .. } => fail Error.Marked,
+            .Null => fail Error.Null,
+            _ => fail Error.Unknown,
+        }
+        if i == 0 { first_count = items.len() }
+    }
+    let .List(ty) = list else { fail Error.WrongType }
+    let .Set(element) = ty else { fail Error.WrongType }
+    let (_, firsts) = kept_slots(items, slots_of(.Whole(element), items))
+    // How many sets have the element, and the last place where it is.
+    let uses = Vec.filled<u64>(items.len(), 0)
+    let lasts = Vec.filled<u64>(items.len(), 0)
+    for i in 0..items.len() { uses[firsts[i]] = uses[firsts[i]] + 1; lasts[firsts[i]] = i }
+    let kept: Vec<Data> = []
+    for i in 0..items.len() {
+        let first = firsts[i]
+        let stays = match operation {
+            .Union => i == first,
+            .Intersection => i == first && uses[first] == count,
+            .Subtraction => i < first_count && uses[first] == 1,
+            // Each set with the element removes it or adds it again.
+            .SymmetricDifference => i == lasts[first] && uses[first] % 2 == 1,
+        }
+        if stays { kept.push(std.mem.replace(mut items[i], Data.Null)) }
+    }
+    let (members, slots) = make_members(.Whole(element), move kept)
+    Value { ty: ty.clone(), data: members_data(move members, move slots) }
+}
+
+/// The largest result of [[Value.product]] in bytes, which is 1 GiB.
+priv const MAX_PRODUCT: u64 = 1073741824
+
+/// About how many bytes a copy of the contents needs.
+priv fn data_bytes(d: Data) -> u64 {
+    let total: u64 = 0
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        total = total + std.mem.size_of<Data>()
+        match step.data {
+            .Str(s) => { total = total + s.len() },
+            .Num(_) => { total = total + 64 },
+            .Entries { keys, .. } => for key in keys { total = total + std.mem.size_of<str>() + key.len() },
+            .Members { slots, .. } => { total = total + slots.all.len() * std.mem.size_of<Slot>() },
+            .Marked { marks, .. } => for name in marks.names { total = total + std.mem.size_of<str>() + name.len() },
+            _ => (),
+        }
+        push_contents(step.data, mut steps)
+    }
+    total
+}
+
+/// The number of tuples in a product, or none if it needs more than
+/// [[MAX_PRODUCT]].
+priv fn product_size(lists: [Vec<Data>]) -> Option<u64> {
+    for items in lists { if items.len() == 0 { return .Some(0) } }
+    let total: u64 = 1
+    for items in lists {
+        if items.len() > MAX_PRODUCT / total { return .None }
+        total = total * items.len()
+    }
+    let left = MAX_PRODUCT
+    if total > left / std.mem.size_of<Data>() { return .None }
+    left = left - total * std.mem.size_of<Data>()
+    for items in lists {
+        let own: u64 = 0
+        for d in items { own = own + data_bytes(d) }
+        // Each item occurs this many times.
+        let times = total / items.len()
+        if own > left / times { return .None }
+        left = left - own * times
+    }
+    .Some(total)
+}
+
+/// All the tuples that take one element of each of the lists, as a list. The last
+/// element of a tuple changes first. The lists must be known, and they cannot have
+/// marks, but their elements keep theirs.
+///
+/// A few short lists can have a very large product. The result is none if it needs
+/// more than about 1 GiB.
+pub fn Value.product(move lists: Vec<Value>) -> Option<Value> fails { Error } {
+    let types = Vec.with_capacity<Type>(lists.len())
+    let all = Vec.with_capacity<Vec<Data>>(lists.len())
+    for list in move lists {
+        if !(list.ty is .List(_)) { fail Error.WrongType }
+        let (ty, items) = take_items(move list)?
+        types.push(match ty { .List(e) => e.clone(), _ => Type.Dynamic })
+        all.push(move items)
+    }
+    let .Some(total) = product_size(all) else { return .None }
+    let tuples = Vec.with_capacity<Data>(total)
+    let at = Vec.filled<u64>(all.len(), 0)
+    for _ in 0..total {
+        let tuple = Vec.with_capacity<Data>(all.len())
+        for i in 0..all.len() { tuple.push(all[i][at[i]].clone()) }
+        tuples.push(.Items(move tuple))
+        let i = all.len()
+        while i > 0 {
+            i = i - 1
+            at[i] = at[i] + 1
+            if at[i] < all[i].len() { break }
+            at[i] = 0
+        }
+    }
+    .Some(Value { ty: .List(.Tuple(move types)), data: .Items(move tuples) })
+}
+
+/// What the types of a known value and of an element say about the two.
+@derive(Copy)
+priv struct TypesFit {
+    same: bool,
+    /// Whether an unknown element can become a value with the type of the value.
+    can_match: bool,
+    /// Whether the types can become the same.
+    alike: bool,
+    /// Whether the type of the element has no dynamic type in it.
+    is_final: bool,
+}
+
+priv fn types_fit(x: ValueView, element: Option<view Type>) -> TypesFit {
+    let .Some(given) = x.ty else { return TypesFit { same: false, can_match: false, alike: false, is_final: false } }
+    let .Some(ty) = element else { return TypesFit { same: false, can_match: true, alike: true, is_final: false } }
+    let can_match = conforms(given, ty)
+    TypesFit { same: can_match && given == ty, can_match, alike: can_match || conforms(ty, given), is_final: !has_dynamic(ty) }
+}
+
+/// The same as [[equals_bare]] for a known value, but looks at the types only
+/// where `fit` does not say enough.
+priv fn compare_element(x: ValueView, x_is_final: bool, element: ValueView, fit: TypesFit) -> Verdict {
+    match compare_states(view_state(x), view_state(element)) {
+        .Some(.Unknown) => {
+            if !x.is_null() && (!fit.can_match || limits_exclude(move x, move element)) { return .Different }
+            return .Unknown
+        },
+        .Some(v) => { return v },
+        .None => (),
+    }
+    let .Stored(p) = x.data else { return .Unknown }
+    let .Stored(q) = element.data else { return .Unknown }
+    let .Some(ty) = element.ty else { return .Unknown }
+    if !x_is_final || !(fit.is_final || has_final_type(ty, q)) { return if fit.alike { .Unknown } else { .Different } }
+    if fit.same { compare_contents(p, q) } else { .Different }
+}
+
+/// Whether an element of a list, set, map, tuple or object is equal to the value, as
+/// [[ValueView.equals]] compares them: true, false, or an unknown bool. Both must
+/// be known, but they can have unknown values in them. They cannot have marks at
+/// any depth.
+///
+/// [[ValueView.has_element]] is faster for a set, but it accepts only values of the
+/// type of the elements.
+pub fn ValueView.has_equal(move v: ValueView, x: Value) -> Value fails { Error } {
+    if v.contains_marks() || x.contains_marks() { fail Error.Marked }
+    if !x.is_known() { fail Error.Unknown }
+    if !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    let .Some(ty) = v.ty else { fail Error.WrongType }
+    let items = view_items(v)?
+    let w = x.as_view()
+    let x_is_final = w.is_null() || has_final_type(x.ty, x.data)
+    // All elements of a collection have one type.
+    let has_one_type = ty.element_type().is_some()
+    let fit = types_fit(w, if has_one_type { type_at(ty, 0) } else { .None })
+    let is_unknown = false
+    for i in 0..items.len() {
+        let element = ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+        if !has_one_type { fit = types_fit(w, element.ty) }
+        match compare_element(w, x_is_final, element, fit) {
+            .Equal => { return Value.bool(true) },
+            .Unknown => { is_unknown = true },
+            .Different => (),
+        }
+    }
+    if is_unknown { unknown_bool() } else { Value.bool(false) }
+}
+
+/// The same as [[ValueView.has_equal]].
+pub fn Value.has_equal(v: Value, x: Value) -> Value fails { Error } { v.as_view().has_equal(x)? }

@@ -1,0 +1,222 @@
+/// The functions of cty.stdlib for collections, and the operations of cty that they
+/// use.
+namespace depth.stdlib_collections
+
+priv const CHECKS: [str; 16] = [
+    "elements", "elements_equal", "elements_sets", "elements_product", "std_read", "std_contains", "std_lists", "std_flatten", "std_maps", "std_merge",
+    "std_concat", "std_set_union", "std_set_intersection", "std_set_difference", "std_product", "std_errors",
+]
+
+/// Runs a check with a list, a map, a tuple, an object and a set as the outer value. A
+/// fifth of the levels is still far too deep for recursion with a small stack, so
+/// only the object and the sets have all levels.
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "std_flatten" { return flatten(levels) ?? false }
+    for kind in 0..5 {
+        let n = if kind < 3 { levels / 20 * 4 + kind + 1 } else { levels / 4 * 4 }
+        let v = nested(n, kind, cty.Value.string("a")) ?? { return false }
+        let other = nested(n, kind, cty.Value.string("b")) ?? { return false }
+        let unknown = nested(n, kind, cty.Value.unknown(.String)) ?? { return false }
+        if !(run(name, v, other, unknown) ?? false) { return false }
+    }
+    true
+}
+
+/// A deep value: nested sets, or for a kind below 4, a mix of the other kinds.
+priv fn nested(levels: u64, kind: u64, move leaf: cty.Value) -> Option<cty.Value> {
+    if kind < 4 { return depth.cty_values.deep_value(levels, move leaf) }
+    let v = move leaf
+    for _ in 0..levels { v = cty.Value.set([move v]) ?? { return .None } }
+    .Some(move v)
+}
+
+priv fn int(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+/// Whether the value has these elements.
+priv fn holds(v: cty.Value, elements: [cty.Value]) -> bool fails { cty.Error } {
+    if v.count()? != elements.len() { return false }
+    for i in 0..elements.len() { if v.value_at(i)?.to_value() != elements[i] { return false } }
+    true
+}
+
+priv fn is_true(v: cty.Value) -> bool { v.as_bool() ?? false }
+
+priv fn is_false(v: cty.Value) -> bool { !(v.as_bool() ?? true) }
+
+priv fn run(name: str, v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {
+    if name.starts_with("elements") { return elements(name, v, other, unknown)? }
+    if name == "std_read" { return read(v, other)? }
+    if name == "std_contains" { return contains(v, other, unknown)? }
+    if name == "std_lists" { return lists(v, other, unknown)? }
+    if name == "std_maps" { return maps(v, other)? }
+    if name == "std_merge" { return merge(v, other)? }
+    if name == "std_concat" { return concat(v, other)? }
+    if name == "std_set_union" { return unions(v, other, unknown)? }
+    if name.starts_with("std_set_") { return sets(name, v, other)? }
+    if name == "std_product" { return product(v, other)? }
+    errors(v)?
+}
+
+priv fn elements(name: str, v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), other.clone(), v.clone()])?
+    let tuple = cty.Value.tuple([v.clone(), other.clone()])
+    if name == "elements" {
+        let marks = cty.Marks.new()
+        let parts = list.clone().split_list(2)?
+        let is_picked = holds(list.pick([1])?, [other.clone()])? && holds(tuple.as_view().pick([1, 0])?, [other.clone(), v.clone()])?
+        let map = list.clone().with_keys(["a", "b", "c"])?
+        let object = tuple.with_keys(["b", "a"])?
+        return is_picked && parts.count()? == 2 && parts.join_lists(mut marks)? == list && holds(map, [v.clone(), other.clone(), v.clone()])?
+            && holds(object, [other.clone(), v.clone()])? && holds(list.distinct()?, [v.clone(), other.clone()])?
+    }
+    if name == "elements_equal" {
+        let set = cty.Value.set([v.clone()])?
+        let open = cty.Value.list([unknown.clone(), cty.Value.unknown(v.type_of().to_owned()), cty.Value.null(.Dynamic)])?
+        let typed = cty.Value.tuple([v.clone(), cty.Value.unknown(.Dynamic)])
+        return is_true(list.has_equal(other)?) && is_true(tuple.as_view().has_equal(v)?) && is_false(set.has_equal(other)?) && is_false(list.has_equal(typed)?)
+            && !open.has_equal(v)?.is_known() && !cty.Value.list([typed.clone()])?.has_equal(typed)?.is_known()
+    }
+    if name == "elements_sets" {
+        let two = cty.Value.set([v.clone(), other.clone()])?
+        let one = cty.Value.set([v.clone()])?
+        let both = cty.Value.list([two.clone(), one.clone()])?
+        let rest = cty.Value.set([other.clone()])?
+        return both.clone().combine_sets(.Union)? == two && both.clone().combine_sets(.Intersection)? == one
+            && both.clone().combine_sets(.Subtraction)? == rest && both.combine_sets(.SymmetricDifference)? == rest
+    }
+    let all = cty.Value.product([cty.Value.list([v.clone(), other.clone()])?, cty.Value.list([v.clone()])?])? ?? { return false }
+    holds(all, [cty.Value.tuple([v.clone(), v.clone()]), cty.Value.tuple([other.clone(), v.clone()])])?
+}
+
+priv fn read(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), other.clone()])?
+    let tuple = cty.Value.tuple([v.clone(), other.clone()])
+    let map = cty.Value.map([("a", v.clone())])?
+    if cty.stdlib.length(list.clone())? != int(2) || cty.stdlib.length(tuple.clone())? != int(2) { return false }
+    if !v.type_of().is_object() && cty.stdlib.length(v.clone())?.is_null() { return false }
+    if !is_true(cty.stdlib.has_index(list.clone(), int(1))?) || !is_false(cty.stdlib.has_index(map.clone(), cty.Value.string("b"))?) { return false }
+    if cty.stdlib.index(list.clone(), int(1))? != other || cty.stdlib.index(tuple.clone(), int(0))? != v { return false }
+    if cty.stdlib.index(move map, cty.Value.string("a"))? != v { return false }
+    cty.stdlib.element(move list, int(-1))? == other && cty.stdlib.element(tuple.clone(), int(2))? == v && !cty.stdlib.element(move tuple, cty.Value.unknown(.Number))?.is_known()
+}
+
+priv fn contains(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), unknown.clone()])?
+    let set = cty.Value.set([v.clone()])?
+    is_true(cty.stdlib.contains(list.clone(), v.clone())?) && !is_true(cty.stdlib.contains(move list, other.clone())?)
+        && is_true(cty.stdlib.contains(set.clone(), v.clone())?) && is_false(cty.stdlib.contains(set.clone(), other.clone())?)
+        && is_true(cty.stdlib.set_has_element(set.clone(), v.clone())?) && is_false(cty.stdlib.set_has_element(move set, other.clone())?)
+}
+
+priv fn lists(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), other.clone(), v.clone()])?
+    let tuple = cty.Value.tuple([v.clone(), other.clone()])
+    let none = cty.Value.list_of(v.type_of().to_owned(), [])?
+    if cty.stdlib.coalesce_list([none.clone(), list.clone()])? != list || cty.stdlib.coalesce_list([none.clone(), tuple.clone()])? != tuple { return false }
+    if !holds(cty.stdlib.distinct(list.clone())?, [v.clone(), other.clone()])? { return false }
+    if cty.stdlib.distinct(cty.Value.list([unknown.clone()])?)?.is_known() { return false }
+    if cty.stdlib.chunk_list(list.clone(), int(2))?.count()? != 2 || cty.stdlib.chunk_list(list.clone(), int(0))?.count()? != 1 { return false }
+    if !holds(cty.stdlib.reverse_list(tuple.clone())?, [other.clone(), v.clone()])? || cty.stdlib.reverse_list(list.clone())? != list { return false }
+    if cty.stdlib.reverse_list(cty.Value.set([v.clone()])?)?.count()? != 1 { return false }
+    if (try cty.stdlib.compact(list.clone())) is .Ok(_) { return false }
+    holds(cty.stdlib.slice(move list, int(0), int(2))?, [v.clone(), other.clone()])? && holds(cty.stdlib.slice(move tuple, int(1), int(2))?, [other.clone()])?
+}
+
+/// Nested lists, tuples and sets with one leaf, and a mix of lists and tuples with a
+/// second element at each level.
+priv fn flatten(levels: u64) -> bool fails { cty.CallError, cty.ElementsError } {
+    for kind in 0..4 {
+        for state in 0..3 {
+            // Only one state needs all levels.
+            let n = if state == 0 { levels } else { levels / 5 }
+            let v = if state == 0 { cty.Value.bool(true) } else if state == 1 { cty.Value.bool(true).with_mark("m") } else { cty.Value.unknown(.Bool) }
+            let leaf = v.clone()
+            for i in 0..n {
+                v = match if kind == 3 { i % 2 } else { kind } {
+                    0 => cty.Value.list([move v])?,
+                    1 => if kind == 3 { cty.Value.tuple([int(1), move v, int(2)]) } else { cty.Value.tuple([move v]) },
+                    _ => cty.Value.set([move v])?,
+                }
+            }
+            let flat = cty.stdlib.flatten(move v)?
+            let (plain, _) = flat.clone().unmark_deep()
+            let count = plain.count() ?? { return false }
+            if count != (if kind == 3 { n / 2 * 2 + 1 } else { 1 }) { return false }
+            if kind == 0 && flat != cty.Value.tuple([move leaf]) { return false }
+        }
+    }
+    true
+}
+
+priv fn maps(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {
+    let map = cty.Value.map([("a", v.clone()), ("b", other.clone())])?
+    let object = cty.Value.object([("a", v.clone()), ("b", int(1))])
+    let a = cty.Value.string("a")
+    let b = cty.Value.string("b")
+    let c = cty.Value.string("c")
+    if cty.stdlib.keys(map.clone())? != cty.Value.list([a.clone(), b.clone()])? || cty.stdlib.keys(object.clone())? != cty.Value.tuple([a.clone(), b.clone()]) { return false }
+    if cty.stdlib.lookup(map.clone(), a.clone(), other.clone())? != v || cty.stdlib.lookup(map.clone(), c.clone(), other.clone())? != other { return false }
+    if cty.stdlib.lookup(object.clone(), a.clone(), other.clone())? != v || cty.stdlib.lookup(object.clone(), c.clone(), other.clone())? != other { return false }
+    if !holds(cty.stdlib.values(map.clone())?, [v.clone(), other.clone()])? || !holds(cty.stdlib.values(object.clone())?, [v.clone(), int(1)])? { return false }
+    let keys = cty.Value.list([a.clone(), b.clone()])?
+    cty.stdlib.zip_map(keys.clone(), cty.Value.list([v.clone(), other.clone()])?)? == map && cty.stdlib.zip_map(move keys, cty.Value.tuple([v.clone(), int(1)]))? == object
+}
+
+priv fn merge(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let map = cty.Value.map([("a", v.clone()), ("b", v.clone())])?
+    let second = cty.Value.map([("b", other.clone())])?
+    if cty.stdlib.merge([map.clone(), move second])? != cty.Value.map([("a", v.clone()), ("b", other.clone())])? { return false }
+    let object = cty.Value.object([("b", other.clone()), ("c", int(1))])
+    let all = cty.Value.object([("a", v.clone()), ("b", other.clone()), ("c", int(1))])
+    cty.stdlib.merge([map.clone(), object.clone()])? == all && cty.stdlib.merge([move map, move object, cty.Value.null(.Dynamic)])? == all
+}
+
+priv fn concat(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone()])?
+    let second = cty.Value.list([other.clone()])?
+    if !holds(cty.stdlib.concat([list.clone(), move second])?, [v.clone(), other.clone()])? { return false }
+    // Lists of numbers and of deep values make a tuple.
+    if !holds(cty.stdlib.concat([list.clone(), cty.Value.tuple([other.clone()])])?, [v.clone(), other.clone()])? { return false }
+    // A type with a dynamic part.
+    let open = cty.Value.list([cty.Value.tuple([v.clone(), cty.Value.null(.Dynamic)])])?
+    cty.stdlib.concat([open.clone(), move open])?.count()? == 2
+}
+
+priv fn unions(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let two = cty.Value.set([v.clone(), other.clone()])?
+    let one = cty.Value.set([v.clone()])?
+    let open = cty.Value.set([unknown.clone()])?
+    cty.stdlib.set_union([one.clone(), cty.Value.set([other.clone()])?])? == two && cty.stdlib.set_union([one.clone(), open.clone()])?.is_known()
+        && !cty.stdlib.set_intersection([one.clone(), open.clone()])?.is_known()
+}
+
+priv fn sets(name: str, v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let two = cty.Value.set([v.clone(), other.clone()])?
+    let one = cty.Value.set([v.clone()])?
+    let rest = cty.Value.set([other.clone()])?
+    if name == "std_set_intersection" { return cty.stdlib.set_intersection([two.clone(), one.clone()])? == one }
+    cty.stdlib.set_subtract(two.clone(), one.clone())? == rest && cty.stdlib.set_symmetric_difference([two.clone(), one.clone()])? == rest
+}
+
+priv fn product(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), other.clone()])?
+    let set = cty.Value.set([v.clone()])?
+    let one = cty.Value.tuple([other.clone()])
+    let pairs = cty.stdlib.set_product([list.clone(), move one])?
+    if !holds(pairs, [cty.Value.tuple([v.clone(), other.clone()]), cty.Value.tuple([other.clone(), other.clone()])])? { return false }
+    let unknown = cty.Value.unknown(list.type_of().to_owned())
+    cty.stdlib.set_product([set.clone(), list.clone()])?.count()? == 2 && !cty.stdlib.set_product([move unknown, move set])?.is_known()
+}
+
+/// The errors have the name of a deep type or a path into a deep value.
+priv fn errors(v: cty.Value) -> bool fails { cty.ElementsError } {
+    let list = cty.Value.list([v.clone()])?
+    let object = cty.Value.object([("a", v.clone())])
+    for failed in [try cty.stdlib.element(object.clone(), int(0)), try cty.stdlib.merge([list.clone()]), try cty.stdlib.reverse_list(object.clone()), try cty.stdlib.concat([list.clone(), object.clone()]), try cty.stdlib.range([v.clone()]), try cty.stdlib.set_union([cty.Value.set([v.clone()])?, cty.Value.set([int(1)])?])] {
+        let .Err(e) = failed else { return false }
+        if "$e".len() == 0 { return false }
+    }
+    true
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

@@ -83,6 +83,10 @@ A read takes ownership of the body and gives its parts back: the content, and a 
 
 The body of a block has the same type as the body around it. A decoder thus keeps all the bodies that it did not read yet in one `Vec`, and needs no recursion. A body that is made from bodies of different syntaxes needs an enum that implements the trait.
 
+### Elements of one type
+
+A `Value` owns its type, and a list has the type of its elements only once. Code that takes the elements out as values thus copies the type for each one, and a short list with a large type can need much memory. The operations in `cty/elements.blood`, such as `Value.pick` and `Value.join_lists`, work on all the elements and copy the type once. The functions of `cty.stdlib` use them. The elements of a tuple and the attributes of an object need a type for each one, so a function that makes a tuple from a list has a limit for the size of these types.
+
 ### Capsules and marks
 
 A capsule holds a type name and a `u64`. The number is an index into a table that the caller owns. A mark is a string.

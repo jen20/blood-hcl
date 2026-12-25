@@ -43,6 +43,10 @@ A value is a type together with contents. The contents of an element hold no typ
 
 Types and contents are enums that hold nested types and contents directly or in a `Vec`. The attributes of an object are a sorted `Vec` of names and a `Vec` of types or contents with the same indexes. A `Map` or a separate struct for an attribute is not safe: the derived `==` then uses the stack for each level.
 
+The elements of a set are a `Vec` in the order of `go-cty`, without equal elements. For most types, that order comes from a text that `go-cty` makes for each element, and from the CRC-32 of this text. The set keeps the CRC-32 of each element to find one quickly. It also keeps the CRC-32 and the length of its own text. The CRC-32 of a joined text follows from those of its parts, so a set in a set needs no second look at its elements. Without this, a value with many levels of sets would need time for the square of the number of levels.
+
+Go compares two sets in both directions, so its time doubles for each level of sets in sets. One direction is sufficient for sets with the same number of elements, because no two elements of a set are equal.
+
 ### Numbers
 
 A number is a binary float with 512 bits of precision, or an infinity. The float uses `std.bigint`. The `rational` package is exact, so it gives different results from Go. For example, a simulation of the Go rounding gives false for `1.1 * 1.1 == 1.21`, and `rational` gives true. The `rational` package also has no infinity.
@@ -87,7 +91,7 @@ Each stage adds a test that runs its operations on input with 1,000,000 levels a
 
 ### Text
 
-`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL, and tables of Unicode 17.0.0 to count the characters in a column. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL, and tables of Unicode 17.0.0 to count the characters in a column. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
 
 ### Editing
 

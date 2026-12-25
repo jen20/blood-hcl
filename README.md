@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples and marks of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples and marks of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -22,9 +22,15 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 
 ### Lists, maps, objects and tuples
 
-- A list or map that is made from no values, or from values of different types, gives an error. Go panics. Use `Value.list_of` or `Value.map_of` to make an empty one.
+- A list, map or set that is made from no values, or from values of different types, gives an error. Go panics. Use `Value.list_of`, `Value.map_of` or `Value.set_of` to make an empty one.
 - If two names of a map or object are the same text in NFC, the last one counts. Go chooses one of them at random.
 - An object type with an optional attribute that it does not declare gives an error. Go panics.
+
+### Sets
+
+- `Value.has_element` accepts a value with marks in it, and the result has these marks. Go panics. In both, the result has the marks of the value itself.
+- A `ValueSet` gives an error for a value of a different type, for a value with marks at any depth, and for an operation on two sets with different types. Go panics.
+- The order of elements that are not strings, numbers or bools depends on which characters are printable. It always uses the rules of Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later. An older compiler has an older version of Unicode, so the order can differ for newer characters.
 
 ### Equality
 

@@ -47,8 +47,9 @@ go-textseg (github.com/apparentlymart/go-textseg)
             Atkins")
   Source:   https://github.com/apparentlymart/go-textseg (v17.0.1)
 
-Go (the Go standard library, src/math/big)
-  Location: cty/number.blood, cty/number_text.blood
+Go (the Go standard library, src/math/big and src/strconv)
+  Location: cty/number.blood, cty/number_text.blood, cty/set_hash.blood,
+            cty/print_tables.blood
   License:  BSD-3-Clause (the notice follows)
   Source:   https://go.dev
 
@@ -88,11 +89,13 @@ Go text packages (golang.org/x/text, unicode/norm)
 
 Unicode Character Database
   Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt,
+            cty/print_tables.blood,
             hcl/grapheme_tables.blood, hcl/identifier_tables.blood,
             hcl/testdata/graphemes.tsv
   License:  Unicode-3.0 (the notice follows)
   Source:   https://www.unicode.org/Public/15.0.0/ucd/ (cty)
-            https://www.unicode.org/Public/17.0.0/ucd/ (hcl)
+            https://www.unicode.org/Public/17.0.0/ucd/ (hcl,
+            cty/print_tables.blood)
 
   UNICODE LICENSE V3
 

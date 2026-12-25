@@ -15,6 +15,12 @@ priv enum EvalStep {
     Prepare(u64),
     /// Takes the results of those nodes from the list, and adds its own.
     Apply(u64),
+    /// Goes on with a `for` expression after the evaluation of a part of it.
+    For { node: u64, stage: ForStage },
+    /// Starts a splat after the evaluation of its source.
+    StartSplat { node: u64 },
+    /// Goes on with a splat after the evaluation for an element.
+    Splat { node: u64 },
 }
 
 /// What the evaluation of the nodes shares.
@@ -25,6 +31,15 @@ priv struct Evaluator {
     /// do. Without a limit, many diagnostics about nested expressions need time
     /// that grows with the square of the source.
     budget: u64,
+    /// The open `for` expressions and splats, with the inner one last.
+    fors: Vec<ForLoop>,
+    splats: Vec<SplatLoop>,
+    /// The values for [[NodeKind.Item]]. The evaluation of such a node takes the
+    /// last one, because the expression for the elements of a splat has only one.
+    items: Vec<cty.Value>,
+    /// The number of open splats whose diagnostics do not count. A diagnostic
+    /// then needs no variables.
+    quiet: u64,
 }
 
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
@@ -34,35 +49,56 @@ priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
 /// After an error, the parts that depend on it are unknown. A diagnostic also
 /// has the variables of the expression that it is about.
 pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET() }
+    evaluate(e, e.root, ctx)
+}
+
+/// Evaluates the part of an expression at a node.
+priv fn evaluate(e: Expression, root: u64, ctx: EvalContext) -> Outcome<cty.Value> from {} {
+    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET(), fors: [], splats: [], items: [], quiet: 0 }
     let loops = no_loop_variables()
-    let steps: Vec<EvalStep> = [EvalStep.Prepare(e.root)]
+    let steps: Vec<EvalStep> = [EvalStep.Prepare(root)]
     while (try steps.pop()) is .Ok(step) {
         match step {
             .Prepare(node) => {
-                steps.push(EvalStep.Apply(node))
+                steps.push(step_after(e.nodes[node].kind, node))
                 prepare(e, node, mut steps)
             },
             .Apply(node) => {
                 let found = apply(mut ev, e, Scope { ctx, loops }, node)
                 ev.results.push(move found)
             },
+            .For { node, stage } => step_for(mut ev, mut loops, e, ctx, node, stage, mut steps),
+            .StartSplat { node } => start_splat_loop(mut ev, e, Scope { ctx, loops }, node, mut steps),
+            .Splat { node } => step_splat(mut ev, e, node, mut steps),
         }
     }
     let Found { value, problems } = pop_result(mut ev)
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
 }
 
+/// The step after the nodes of [[prepare]]. A loop evaluates other nodes after
+/// its collection, so it has its own steps, and the last one adds the result.
+priv fn step_after(kind: NodeKind, node: u64) -> EvalStep {
+    match kind { .For { .. } => .For { node, stage: .Collection }, .Splat { .. } => .StartSplat { node }, _ => .Apply(node) }
+}
+
 /// Adds the steps for the nodes that a node needs. The last one runs first.
 priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
     match e.nodes[node].kind {
-        .Literal(_) | .SyntaxError { .. } => (),
+        .Literal(_) | .SyntaxError { .. } | .Item => (),
         .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => prepare_chain(e, node, mut steps),
         .Unary { operand, .. } => steps.push(EvalStep.Prepare(operand)),
         .Binary { left, right, .. } => { steps.push(EvalStep.Prepare(right)); steps.push(EvalStep.Prepare(left)) },
         .Conditional { condition, yes, no } => { steps.push(EvalStep.Prepare(no)); steps.push(EvalStep.Prepare(yes)); steps.push(EvalStep.Prepare(condition)) },
+        .Tuple { elements } => prepare_all(elements, mut steps),
+        .Object { items } => prepare_all(items, mut steps),
+        .ObjectKey { wrapped, name } => prepare_key(e, wrapped, name, mut steps),
+        .For { collection, .. } => steps.push(EvalStep.Prepare(collection)),
+        .Splat { source, .. } => steps.push(EvalStep.Prepare(source)),
     }
 }
+
+priv fn prepare_all(nodes: [u64], mut steps: Vec<EvalStep>) { for i in 0..nodes.len() { steps.push(EvalStep.Prepare(nodes[nodes.len() - 1 - i])) } }
 
 /// Makes the result of a node from the results of the nodes that it needs.
 priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Found from {} {
@@ -77,6 +113,12 @@ priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Foun
         .Unary { op, operand, .. } => apply_unary_node(mut ev, e, scope, node, op, operand),
         .Binary { op, left, right } => apply_binary_node(mut ev, e, scope, node, op, left, right),
         .Conditional { condition, yes, no } => apply_conditional(mut ev, e, scope, node, condition, yes, no),
+        .Tuple { elements } => apply_tuple(mut ev, elements.len()),
+        .Object { items } => apply_object(mut ev, e, scope, items),
+        .ObjectKey { wrapped, name } => apply_key(mut ev, e, wrapped, name),
+        .Item => Found { value: ev.items.pop() ?? cty.Value.unknown(.Dynamic), problems: 0 },
+        // These have their own steps: see step_after.
+        .For { .. } | .Splat { .. } => Found { value: cty.Value.unknown(.Dynamic), problems: 0 },
     }
 }
 
@@ -86,10 +128,15 @@ priv fn pop_result(mut ev: Evaluator) -> Found from {} { ev.results.pop() ?? Fou
 /// Makes a diagnostic about `about`, with the variables in it, and gives its
 /// number. The context is the source of the node `around`.
 priv fn problem_about(mut ev: Evaluator, e: Expression, scope: Scope, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
+    problem_in(mut ev, e, scope, about, move problem, subject, if around is .Some(n) { .Some(e.nodes[n].span) } else { .None })
+}
+
+/// The same as [[problem_about]], with the span of the context.
+priv fn problem_in(mut ev: Evaluator, e: Expression, scope: Scope, about: u64, move problem: Problem, subject: Span, around: Option<Span>) -> u64 {
     let Problem { summary, detail } = move problem
-    let context: Option<Range> = if around is .Some(n) { .Some(node_range(e, n)) } else { .None }
-    let evaluated = describe_expression(e, scope, about, mut ev.budget)
-    new_problem(mut ev.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(subject.in_file(e.filename)), context, evaluated: .Some(evaluated) })
+    let context: Option<Range> = if around is .Some(s) { .Some(s.in_file(e.filename)) } else { .None }
+    let evaluated: Option<EvaluatedExpression> = if ev.quiet == 0 { .Some(describe_expression(e, scope, about, mut ev.budget)) } else { .None }
+    new_problem(mut ev.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(subject.in_file(e.filename)), context: move context, evaluated: move evaluated })
 }
 
 /// The expression at a node and the values of the variables in it.

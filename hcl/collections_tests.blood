@@ -1,0 +1,125 @@
+namespace hcl
+
+/// What static analysis reads from an expression, as the function staticText in
+/// Go writes it.
+priv fn show_static(e: Expression) -> str fails { cty.TooManyDigits, cty.Error } {
+    let pattern = if (try e.as_traversal_pattern()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    "$pattern\t${show_elements(e)}\t${show_pairs(e)?}"
+}
+
+priv fn show_elements(e: Expression) -> str {
+    let out = "list"
+    for x in e.elements() ?? { return "none" } { out.push(";${show_range(x.range())}") }
+    out
+}
+
+priv fn show_pairs(e: Expression) -> str fails { cty.TooManyDigits, cty.Error } {
+    let out = "map"
+    for x in e.pairs() ?? { return "none" } {
+        let name = if (try x.key.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+        out.push(";${show_range(x.key.range())} $name=${show_range(x.value.range())}")
+    }
+    out
+}
+
+/// Whether a copy of each part gives the same results as the part.
+priv fn copies_agree(e: Expression, ctx: EvalContext) -> bool fails { cty.TooManyDigits, cty.Error } {
+    for x in e.elements() ?? { [] } { if !copy_agrees(x, ctx)? { return false } }
+    for x in e.pairs() ?? { [] } { if !copy_agrees(x.key, ctx)? || !copy_agrees(x.value, ctx)? { return false } }
+    copy_agrees(e.as_view(), ctx)?
+}
+
+priv fn copy_agrees(x: ExpressionView, ctx: EvalContext) -> bool fails { cty.TooManyDigits, cty.Error } { show_expression(x.to_expression(), ctx)? == show_expression_view(x, ctx)? }
+
+test "tuples, objects, for expressions and splats agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/collections.tsv")?
+        let root = EvalContext.of(fixture_variables(text)?)
+        let own: Map<str, cty.Value> = Map.new()
+        let _ = own.insert("half", value_of_program("n:0.5")?)
+        let _ = own.insert("inner", cty.Value.string("in"))
+        let ctx = root.child(move own)
+        let empty = EvalContext.new()
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { continue }
+            let src = read_hex(f[2])?
+            let result = parse_expression(src, "f", read_pos(f[1]))
+            let shown = if f[0] == "alone" { show_expression(result.value, empty)? } else { show_expression(result.value, ctx)? }
+            let got = "${show_diagnostics(result.diagnostics)}\t$shown\t${show_static(result.value)?}"
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            if !copies_agree(result.value, ctx)? { got.push(" copy") }
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 6500
+    }
+}
+
+priv fn text_values(all: [str]) -> cty.Value { cty.Value.tuple([cty.Value.string(s) for s in all]) }
+
+test "a for expression makes a tuple, an object or groups" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("users", cty.Value.list([cty.Value.object([("name", cty.Value.string(n)), ("role", cty.Value.string(r))]) for (n, r) in [("ann", "admin"), ("bob", "user"), ("cat", "admin")]])?)
+    let ctx = EvalContext.of(move all)
+    assert parsed("[for u in users : u.name if u.role == users[0].role]")?.value(ctx).get()? == text_values(["ann", "cat"])
+    assert parsed("{for i, u in users : u.name => i}.bob")?.value(ctx).get()? == cty.Value.number(cty.Number.from_i64(1))
+    let groups = parsed("{for u in users : u.role => u.name...}")?.value(ctx).get()?
+    assert groups == cty.Value.object([("admin", text_values(["ann", "cat"])), ("user", text_values(["bob"]))])
+    assert "${parsed("{for u in users : u.role => u.name}")?.value(ctx).diagnostics}".starts_with("main.hcl:1,19-25: Duplicate object key; ")
+    assert parsed("{for u in users : u.role => u.name}")?.variables().len() == 1
+}
+
+test "a splat reads an attribute of each element" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", cty.Value.object([("name", cty.Value.string("ann"))]))
+    let _ = all.insert("none", cty.Value.null(.Dynamic))
+    let ctx = EvalContext.of(move all)
+    assert parsed("[one, one][*].name")?.value(ctx).get()? == text_values(["ann", "ann"])
+    assert parsed("one[*].name")?.value(ctx).get()? == text_values(["ann"])
+    assert parsed("one.*.name")?.value(ctx).get()? == text_values(["ann"])
+    assert parsed("none[*].name")?.value(ctx).get()? == text_values([])
+}
+
+test "static analysis reads the parts of a literal without an evaluation" {
+    let e = parsed("[a.b, { c = d[*].e }]")?
+    let parts = e.elements()?
+    assert parts.len() == 2
+    assert "${parts[0].as_traversal()?.range()}" == "main.hcl:1,2-5"
+    assert parts[0].as_relative_traversal()?.len() == 2
+    let pair = parts[1].pairs()?[0]
+    assert pair.key.keyword() == .Some("c")
+    assert pair.value.as_traversal_pattern()?.is_pattern()
+    assert (try pair.value.as_traversal()) is .Err(_)
+    let copy = pair.value.to_expression()
+    assert "${copy.range()}" == "main.hcl:1,13-19"
+    assert copy.variables() == pair.value.variables()
+    assert pair.value.value(EvalContext.new()).diagnostics.has_errors()
+    let other = parsed("(a)")?
+    let error = ""
+    let none: Vec<ExpressionView> = other.elements() catch { d => { error = "$d"; [] } }
+    assert none.len() == 0
+    assert error.starts_with("main.hcl:1,2-3: Invalid expression; ")
+}
+
+test "an error in splats of splats does not take exponential time" {
+    let source = "[1]"
+    for _ in 0..200 { source.push("[*]") }
+    source.push(".a")
+    assert parsed(source)?.value(EvalContext.new()).diagnostics.items.len() == 1
+}
+
+/// The same as `show_expression`, for a part of an expression.
+priv fn show_expression_view(e: ExpressionView, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } {
+    let uses: Vec<str> = []
+    for t in e.variables() { uses.push(show_traversal(t)?) }
+    let variables = if uses.len() == 0 { "none" } else { std.text.join(uses, ";") }
+    let traversal = if (try e.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value(ctx))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
+}

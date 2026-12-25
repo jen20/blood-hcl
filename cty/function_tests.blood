@@ -1,0 +1,271 @@
+namespace cty
+
+@derive(Copy)
+priv struct JoinTexts { unused: u8 = 0 }
+
+impl Function for JoinTexts {
+    fn signature(_f: JoinTexts) -> Signature {
+        Signature { parameters: [Parameter { name: "separator", ty: .String }], variadic: .Some(Parameter { name: "texts", ty: .String }) }
+    }
+    fn return_type(_f: JoinTexts, _args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { .String }
+    fn run(_f: JoinTexts, move args: Vec<Value>, _ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } {
+        let texts: Vec<str> = []
+        for i in 1..args.len() { texts.push(args[i].as_str()?.to_owned()) }
+        Value.string(std.text.join(texts, args[0].as_str()?))
+    }
+    fn refine(_f: JoinTexts, move result: Refinements) -> Refinements fails { RefineError } { result.not_null()? }
+}
+
+priv fn texts(all: [str]) -> Vec<Value> {
+    let values: Vec<Value> = []
+    for s in all { values.push(Value.string(s)) }
+    values
+}
+
+test "a caller defines a function and calls it" {
+    let join = JoinTexts {}
+    assert call(join, texts(["-", "a", "b"]))? == Value.string("a-b")
+    assert call_type_for(join, [.String, .String])? == Type.String
+    assert call(join, [Value.string("-"), Value.unknown(.String)])? == Value.unknown(.String).refine_not_null()?
+    assert (try call(join, [])) is .Err(.WrongCount { required: 1, at_least: true, given: 0 })
+}
+
+/// A function from a description in functions.tsv, which
+/// tools/fixtures/functions.go explains.
+priv struct TestFunction { parameters: str, does: str, notnull: bool }
+
+priv fn parameter_of(text: str) -> Parameter fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let parts = text.split("+")
+    let flags = parts[1]
+    Parameter {
+        ty: type_of_program(std.text.trim(parts[0]))?,
+        allow_null: flags.contains("n"),
+        allow_unknown: flags.contains("u"),
+        allow_dynamic: flags.contains("d"),
+        allow_marked: flags.contains("m"),
+    }
+}
+
+priv fn signature_of(parameters: str) -> Signature fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let s = Signature {}
+    if parameters == "" { return s }
+    for text in parameters.split(", ") {
+        if text.starts_with("...") { s.variadic = .Some(parameter_of(text[3..])?) } else { s.parameters.push(parameter_of(text)?) }
+    }
+    s
+}
+
+impl Function for TestFunction {
+    fn signature(f: TestFunction) -> Signature { signature_of(f.parameters) ?? Signature {} }
+    fn return_type(f: TestFunction, args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } {
+        if f.does == "echo" {
+            let types: Vec<Type> = []
+            for v in args { types.push(v.type_of().to_owned()) }
+            return .Tuple(move types)
+        }
+        if f.does == "peek" { return if (try args[0].as_str()) is .Ok(s) { if s == "x" { Type.Number } else { Type.Bool } } else { Type.Dynamic } }
+        if f.does == "wrong" { return .Bool }
+        if f.does == "fail-type" { fail CallError.failed("no type") }
+        if f.does == "fail-type-arg" { fail CallError.argument(args.len() - 1, "no type") }
+        .String
+    }
+    fn run(f: TestFunction, move args: Vec<Value>, ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } {
+        if f.does == "echo" { return Value.tuple(move args) }
+        if f.does == "peek" {
+            if ty is .Number { return Value.number(Number.from_i64(1)) }
+            return if ty is .Bool { Value.bool(true) } else { args[0].clone() }
+        }
+        if f.does == "fail-run" { fail CallError.failed("no value") }
+        if f.does == "fail-run-arg" { fail CallError.argument(args.len() - 1, "no value") }
+        for v in args { if v.is_null() { return Value.null(.String) } }
+        Value.string("${args.len()}")
+    }
+    fn refine(f: TestFunction, move result: Refinements) -> Refinements fails { RefineError } { if f.notnull { result.not_null()? } else { result } }
+}
+
+/// `skip` is the number of arguments that Go leaves out of the index.
+priv fn call_error_text(e: CallError, skip: u64) -> str {
+    if e is .WrongResult { .. } | .WrongRefinement(_) { return "error" }
+    let .Argument { index, error } = e else { return "error $e" }
+    "argument ${index - skip}: $error"
+}
+
+priv fn call_texts<F: Function>(f: F, args: Vec<Value>, skip: u64) -> (str, str) from {} fails { TooManyDigits, Error } {
+    let ty = match try call_type<F>(f, args.clone()) { .Ok(t) => program_for_type(t), .Err(e) => call_error_text(e, skip) }
+    let result = match try call<F>(f, args.clone()) { .Ok(v) => program_for(v.as_view())?, .Err(e) => call_error_text(e, skip) }
+    (move ty, move result)
+}
+
+priv fn compare_calls(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/functions.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let halves = f[1].split(" => ")
+        let words = halves[1].split(" ")
+        let function = TestFunction { parameters: halves[0].clone(), does: words[0].clone(), notnull: words.contains("notnull") }
+        let skip = if kind == "variadic" { function.signature().parameters.len() } else { 0 }
+        let args: Vec<Value> = []
+        if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
+        let (ty, result) = if words.contains("unpredictable") { call_texts(Unpredictable { inner: move function }, args, skip)? } else { call_texts(function, args, skip)? }
+        if ty != f[3] || result != f[4] {
+            wrong = wrong + 1
+            if wrong <= 12 { dbg("got $ty | $result, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "calls match go-cty: arguments, marks, return types and refinements" { provide { std.sys.Host } { compare_calls("call", 4800)? } }
+
+// Go counts from the first variadic argument here. This counts from the first
+// argument of the call.
+test "calls match go-cty except for the index of a variadic argument" { provide { std.sys.Host } { compare_calls("variadic", 230)? } }
+
+test "an argument error has the index of the argument and the path in it" {
+    let f = TestFunction { parameters: "string +, ...bool object/a list +", does: "echo", notnull: false }
+    let good = Value.list([Value.object([("a", Value.bool(true))])])?
+    let bad = Value.list([Value.object([("a", Value.string("x"))])])?
+    let .Err(e) = try call(f, [Value.string("x"), move good, move bad]) else { assert false; return }
+    let .Argument { index, error } = e else { assert false; return }
+    assert index == 2 && error.message == "bool required, but received string"
+    assert error.path.steps().len() == 2 && error.path.steps()[1] is .Attribute("a")
+}
+
+test "a function that breaks its rules gives an error" {
+    let wrong = TestFunction { parameters: "", does: "wrong", notnull: false }
+    assert (try call(wrong, [])) is .Err(.WrongResult { given: .String, want: .Bool })
+    let null = TestFunction { parameters: "string +n", does: "count", notnull: true }
+    assert (try call(null, [Value.null(.String)])) is .Err(.WrongRefinement(.Contradiction))
+}
+
+/// Fails in the way that its argument says.
+@derive(Copy)
+priv struct Careless { unused: u8 = 0 }
+
+impl Function for Careless {
+    fn signature(_f: Careless) -> Signature { Signature { parameters: [Parameter { ty: .Dynamic }] } }
+    fn return_type(_f: Careless, args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { if args[0].as_str()? == "x" { .Dynamic } else { .Bool } }
+    fn run(_f: Careless, move args: Vec<Value>, ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } {
+        if ty is .Bool { return args[0].clone().convert(.Bool)? }
+        Value.list([])?
+    }
+}
+
+test "the errors of operations on values become call errors" {
+    let careless = Careless {}
+    let .Err(type_error) = try call(careless, [Value.bool(true)]) else { assert false; return }
+    assert type_error == CallError.failed("a value has the wrong type")
+    let .Err(no_elements) = try call(careless, texts(["x"])) else { assert false; return }
+    assert "$no_elements" == "the values cannot be the elements of one collection"
+    let .Err(no_bool) = try call(careless, texts(["y"])) else { assert false; return }
+    assert no_bool == CallError.failed("a bool is required")
+}
+
+/// A set around any other, with a new function and two that replace others.
+@derive(Copy)
+priv struct Extended<S> { inner: S, bonus: i64 }
+
+@derive(Copy)
+priv struct Bonus { bonus: i64 }
+
+impl Function for Bonus {
+    fn signature(_f: Bonus) -> Signature { Signature {} }
+    fn return_type(_f: Bonus, _args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { .Number }
+    fn run(f: Bonus, move _args: Vec<Value>, _ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } { Value.number(Number.from_i64(f.bonus)) }
+}
+
+impl<S: FunctionSet> FunctionSet for Extended<S> {
+    fn list(s: Extended<S>, mut l: Lookup) {
+        l.add("bonus", Bonus { bonus: s.bonus })
+        S.list(s.inner, mut l)
+        // The set in it has this one already.
+        l.add("join", Careless {})
+    }
+}
+
+@derive(Copy)
+priv struct Basic { unused: u8 = 0 }
+
+impl FunctionSet for Basic {
+    fn list(_s: Basic, mut l: Lookup) {
+        l.add("join", JoinTexts {})
+        l.add("careless", Careless {})
+        l.add("later", Unpredictable { inner: Bonus { bonus: 1 } })
+    }
+}
+
+test "a caller adds functions to a set" {
+    let set = Extended { inner: Extended { inner: Basic {}, bonus: 2 }, bonus: 5 }
+    assert call_named(set, "bonus", [])? == .Some(Value.number(Number.from_i64(5)))
+    assert call_named(set.inner, "bonus", [])? == .Some(Value.number(Number.from_i64(2)))
+    assert call_named(set, "join", texts(["-", "a", "b"]))? == .Some(Value.string("a-b"))
+    assert call_named(set, "later", [])? == .Some(Value.unknown(.Number))
+    assert call_named(set, "other", [])?.is_none()
+    assert call_named(NoFunctions {}, "join", [])?.is_none()
+    assert (try call_named(set, "join", [])) is .Err(.WrongCount { .. })
+    assert call_type_named(set, "join", texts(["-"]))? == .Some(Type.String)
+    assert call_type_named(set, "other", [])?.is_none()
+    assert (try call_type_named(set, "bonus", texts(["-"]))) is .Err(.WrongCount { required: 0, at_least: false, given: 1 })
+    let expected: Vec<str> = ["bonus", "careless", "join", "later"]
+    assert function_names(set) == expected
+    let signature = find_signature(set, "join") ?? { assert false; return }
+    assert signature.parameters[0].name == "separator" && signature.parameter_at(4).is_some()
+    assert find_signature(set, "other").is_none()
+}
+
+test "a function gets other descriptions" {
+    let f = with_descriptions(JoinTexts {}, "Joins texts.", ["Between them.", "The texts."])?
+    let s = f.signature()
+    assert s.description == "Joins texts." && s.parameters[0].description == "Between them." && s.parameters[0].name == "separator"
+    let p = s.parameter_at(1) ?? { assert false; return }
+    assert p.description == "The texts." && p.name == "texts"
+    assert call(f, texts(["-", "a", "b"]))? == Value.string("a-b")
+    assert (try with_descriptions(JoinTexts {}, "", ["one"])) is .Err(.NoSuchElement)
+}
+
+/// Reads a table that the caller keeps, without a copy.
+@derive(Copy)
+priv struct DoorName { doors: view Vec<str> }
+
+impl Function for DoorName {
+    fn signature(_f: DoorName) -> Signature { Signature { parameters: [Parameter { name: "door", ty: .Capsule("door") }] } }
+    fn return_type(_f: DoorName, _args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { .String }
+    fn run(f: DoorName, move args: Vec<Value>, _ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } {
+        let i = args[0].as_capsule("door")?
+        if i >= f.doors.len() { fail CallError.argument(0, "there is no such door") }
+        Value.string(f.doors[i].clone())
+    }
+}
+
+priv struct Doors { doors: Vec<str> }
+
+impl FunctionSet for Doors {
+    fn list(s: Doors, mut l: Lookup) { l.add("name", DoorName { doors: s.doors }) }
+}
+
+test "a function reads the table of the caller for a capsule" {
+    let set = Doors { doors: ["front", "back"] }
+    assert call_named(set, "name", [Value.capsule("door", 1)])? == .Some(Value.string("back"))
+    assert (try call_named(set, "name", [Value.capsule("door", 2)])) is .Err(.Argument { index: 0, .. })
+    let .Err(e) = try call_named(set, "name", [Value.capsule("key", 1)]) else { assert false; return }
+    assert "$e" == "door required, but received key"
+}
+
+/// The example in function.blood.
+@derive(Copy)
+priv struct Upper { unused: u8 = 0 }
+
+impl Function for Upper {
+    fn signature(_f: Upper) -> Signature { Signature { parameters: [Parameter { name: "text", ty: .String }] } }
+    fn return_type(_f: Upper, _args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { .String }
+    fn run(_f: Upper, move args: Vec<Value>, _ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } {
+        Value.string(std.text.upper(args[0].as_str()?))
+    }
+}
+
+test "the example of a function works" { assert call(Upper {}, texts(["abc"]))? == Value.string("ABC") }

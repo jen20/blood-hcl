@@ -1,0 +1,100 @@
+/// Functions and capsules of cty.
+namespace depth.cty_functions
+
+priv const CHECKS: [str; 9] = ["fn_call", "fn_marks", "fn_unknown", "fn_types", "fn_wrong_argument", "fn_wrong_result", "fn_sets", "fn_wrappers", "capsules"]
+
+/// Runs a check on a list, a map, a tuple and an object.
+priv fn check(name: str, levels: u64) -> bool {
+    for kind in 0..4 {
+        let n = levels + kind
+        let leaf = if name == "capsules" { cty.Value.capsule("door", 7) } else { cty.Value.string("a") }
+        let v = depth.cty_values.deep_value(n, move leaf) ?? { return false }
+        let done = if name == "capsules" { capsules(v, n) ?? false } else { functions(name, v, n) ?? false }
+        if !done { return false }
+    }
+    true
+}
+
+/// Gives its first argument back. Its parameters have the type `ty`.
+priv struct First { ty: cty.Type, allow: bool, wrong: bool }
+
+impl cty.Function for First {
+    fn signature(f: First) -> cty.Signature {
+        let p = cty.Parameter { ty: f.ty.clone(), allow_unknown: f.allow, allow_marked: f.allow }
+        cty.Signature { parameters: [move p], variadic: .Some(cty.Parameter { ty: f.ty.clone() }) }
+    }
+    fn return_type(f: First, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if f.wrong { .Bool } else { args[0].type_of().to_owned() }
+    }
+    fn run(_f: First, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args.reverse()
+        args.pop() ?? { fail cty.CallError.failed("no argument") }
+    }
+    fn refine(_f: First, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+impl cty.FunctionSet for First {
+    fn list(s: First, mut l: cty.Lookup) { l.add("first", s.clone()) }
+}
+
+priv fn first(ty: cty.Type) -> First { First { ty: ty.clone(), allow: false, wrong: false } }
+
+priv fn functions(name: str, v: cty.Value, n: u64) -> bool fails { cty.CallError, cty.Error } {
+    let f = first(v.type_of())
+    if name == "fn_call" {
+        return cty.call(f, [v.clone(), v.clone()])? == v && cty.call(first(.Dynamic), [v.clone()])? == v
+    }
+    if name == "fn_marks" {
+        let marked = depth.cty_values.deep_value(n, cty.Value.string("a").with_mark("m")) ?? { return false }
+        return cty.call(f, [marked.clone()])? == v.clone().with_mark("m") && cty.call(First { allow: true, ..f }, [marked.clone()])? == marked
+    }
+    if name == "fn_unknown" {
+        let some = cty.Value.unknown(v.type_of().to_owned())
+        let there = some.clone().refine_not_null() ?? { return false }
+        let inner = depth.cty_values.deep_value(n, cty.Value.unknown(.String)) ?? { return false }
+        return cty.call(f, [some.clone()])? == there && cty.call(f, [inner.clone()])? == inner && cty.call(First { allow: true, ..f }, [move some])? == there
+    }
+    if name == "fn_types" {
+        let ty = v.type_of()
+        return cty.call_type(f, [v.clone()])? == ty && cty.call_type_for(f, [ty.to_owned(), ty.to_owned()])? == ty
+    }
+    if name == "fn_wrong_argument" {
+        let other = depth.cty_values.deep_value(n, cty.Value.bool(true)) ?? { return false }
+        let .Err(e) = try cty.call(f, [v.clone(), move other]) else { return false }
+        if e.clone() != e || "$e" != "string required, but received bool" { return false }
+        return e is .Argument { index: 1, error } && error.path.steps().len() == n
+    }
+    if name == "fn_wrong_result" {
+        let .Err(e) = try cty.call(First { wrong: true, ..f }, [v.clone()]) else { return false }
+        return e is .WrongResult { .. } && e.clone() == e && "$e".len() > 0
+    }
+    if name == "fn_sets" {
+        let signature = cty.find_signature(f, "first") ?? { return false }
+        if signature.parameters[0].ty != v.type_of() || signature.parameter_at(3).is_none() || cty.function_names(f).len() != 1 { return false }
+        let ty = cty.call_type_named(f, "first", [v.clone()])? ?? { return false }
+        let result = cty.call_named(f, "first", [v.clone()])? ?? { return false }
+        return ty == v.type_of() && result == v && cty.call_named(f, "other", [v.clone()])?.is_none()
+    }
+    let described = cty.with_descriptions(f.clone(), "", ["a", "b"])?
+    let later = cty.Unpredictable { inner: move f }
+    cty.call(described, [v.clone()])? == v && cty.call_type(described, [v.clone()])? == v.type_of() && !cty.call(later, [v.clone()])?.is_known()
+}
+
+/// The operations whose code has a case for capsules.
+priv fn capsules(v: cty.Value, n: u64) -> bool fails { cty.Error, cty.PathError } {
+    let ty = v.type_of()
+    let other = depth.cty_values.deep_value(n, cty.Value.capsule("door", 8)) ?? { return false }
+    let key = depth.cty_values.deep_value(n, cty.Value.capsule("key", 7)) ?? { return false }
+    let marked = depth.cty_values.deep_value(n, cty.Value.capsule("door", 7).with_mark("m")) ?? { return false }
+    if v.clone() != v || v == other || !v.equals(v).as_bool()? || v.equals(other).as_bool()? || v.equals(key).as_bool()? { return false }
+    if !((try v.as_capsule("door")) is .Err(.WrongType)) || !((try v.as_view().as_capsule("door")) is .Err(.WrongType)) { return false }
+    if cty.Conversion.find(ty, key.type_of(), .Unsafe).is_some() || ty.mismatch(key.type_of()).len() == 0 { return false }
+    if ty.conformance_errors(key.type_of()).len() != 1 || ty.without_optional_attributes() != ty { return false }
+    let u = cty.Type.unify([ty.to_owned(), ty.to_owned()], .Safe) ?? { return false }
+    if u.ty != ty || v.clone().convert(.Dynamic)? != v { return false }
+    let set = cty.Value.set([v.clone(), move other, v.clone()]) ?? { return false }
+    let (plain, marks) = marked.unmark_deep()
+    set.count()? == 2 && set.has_element(v)?.as_bool()? && plain == v && marks.contains("m")
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

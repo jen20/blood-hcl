@@ -1,0 +1,255 @@
+/// Functions on values.
+///
+/// Blood cannot keep a function in a value, so each function is a type that
+/// implements [[Function]]. Most of these types have no fields. A field holds
+/// what the function needs, such as a table of capsules:
+///
+/// ```blood
+/// @derive(Copy)
+/// pub struct Upper { unused: u8 = 0 }
+///
+/// impl cty.Function for Upper {
+///     fn signature(_f: Upper) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { name: "text", ty: .String }] } }
+///     fn return_type(_f: Upper, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+///     fn run(_f: Upper, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+///         cty.Value.string(std.text.upper(args[0].as_str()?))
+///     }
+/// }
+/// ```
+///
+/// [[call]] calls a function, and function_set.blood puts functions
+/// together.
+namespace cty
+
+/// The rules for the arguments at one place of a call.
+///
+/// The special arguments are null, unknown, dynamic and marked ones. If the
+/// parameter does not allow them, [[call]] handles them, and the function never
+/// sees them.
+pub struct Parameter {
+    /// For documentation and messages.
+    pub name: str = "",
+    pub description: str = "",
+    /// The type to which each argument must conform. [[Type.Dynamic]], also in
+    /// another type, accepts any type.
+    pub ty: Type,
+    /// Whether an argument can be null. If not, a null argument is an error.
+    pub allow_null: bool = false,
+    /// Whether [[Function.run]] gets unknown arguments. If not, the result for one
+    /// is unknown. [[Function.return_type]] always gets them.
+    pub allow_unknown: bool = false,
+    /// Whether [[Function.return_type]] gets arguments of the dynamic type. If
+    /// not, the result for one is the unknown value of the dynamic type.
+    ///
+    /// These arguments are also unknown, or null. So for [[Function.run]] to get
+    /// them, the parameter must also allow that. A function that always has the
+    /// same return type should allow this, so that its result has that type.
+    pub allow_dynamic: bool = false,
+    /// Whether the function gets arguments with marks, at any depth. If not, the
+    /// call takes the marks away and puts them on the result. If so, the function
+    /// must put them on its result. They are lost if the call makes an unknown
+    /// result itself.
+    pub allow_marked: bool = false,
+}
+
+/// What a caller must know to call a function.
+pub struct Signature {
+    pub description: str = "",
+    pub parameters: Vec<Parameter> = [],
+    /// The parameter for all arguments after the others. Without it, there can be
+    /// no more arguments.
+    pub variadic: Option<Parameter> = .None,
+}
+
+/// The reason why a call has no result.
+@derive(Eq)
+pub enum CallError {
+    /// The call has fewer or more arguments than the function has parameters. If
+    /// `at_least` is true, there can be more than `required`.
+    WrongCount { required: u64, at_least: bool, given: u64 },
+    /// The problem is the argument at `index`, or a value in it at the path of
+    /// `error`. The first argument of the call has the index 0, and a variadic
+    /// argument counts from there too.
+    Argument { index: u64, error: PathError },
+    /// The problem is not one argument.
+    Failed(PathError),
+    /// The function has a bug: its result does not have the type that it gave
+    /// before.
+    WrongResult { given: Type, want: Type },
+    /// The function has a bug: its result does not agree with
+    /// [[Function.refine]].
+    WrongRefinement(RefineError),
+}
+
+/// An error that is not about one argument.
+pub fn CallError.failed(move message: str) -> CallError { .Failed(PathError { path: Path.new(), message: move message }) }
+
+/// An error about a whole argument.
+pub fn CallError.argument(index: u64, move message: str) -> CallError {
+    .Argument { index, error: PathError { path: Path.new(), message: move message } }
+}
+
+impl std.Show for CallError {
+    /// Writes the message without the place of an argument.
+    fn show(e: CallError, mut out: str) {
+        match e {
+            .WrongCount { required, at_least, given } => {
+                let least = if at_least { "at least " } else { "" }
+                out.push("wrong number of arguments ($least$required required; $given given)")
+            },
+            .Argument { error, .. } => out.push(error.message),
+            .Failed(error) => out.push(error.message),
+            .WrongResult { given, want } => out.push("the function returned ${given.name()}, but its return type is ${want.name()}"),
+            .WrongRefinement(_) => out.push("the function returned a value that does not agree with its refinements"),
+        }
+    }
+}
+
+/// A function that takes and gives values.
+///
+/// It must be pure, or only read: the same arguments always give the same result.
+/// See [[Unpredictable]] for a function that is not.
+///
+/// Its functions can fail with the errors of the operations on values. A caller
+/// sees them as a [[CallError]].
+pub trait Function {
+    fn signature(f: Self) -> Signature from {}
+
+    /// The type of the result for these arguments. They conform to the
+    /// parameters, but each one can be unknown. If one is known, the type can
+    /// depend on its value.
+    fn return_type(f: Self, args: [Value]) -> Type from {} fails { CallError, Error, ElementsError, PathError }
+
+    /// The result for these arguments. `ty` is the type that
+    /// [[Function.return_type]] gave for them, and the result must conform to it.
+    fn run(f: Self, move args: Vec<Value>, ty: Type) -> Value from {} fails { CallError, Error, ElementsError, PathError }
+
+    /// Adds what is known about each result, also about one that is unknown,
+    /// such as [[Refinements.not_null]].
+    fn refine(f: Self, move result: Refinements) -> Refinements from {} fails { RefineError } { result }
+}
+
+/// Calls a function.
+///
+/// This checks the arguments, gets the return type, and runs the function. It
+/// does not convert an argument that has the wrong type. If an argument is
+/// unknown or dynamic and its parameter does not allow that, the function does
+/// not run, and the result is unknown.
+pub fn call<F: Function>(f: F, move args: Vec<Value>) -> Value from {} fails { CallError } {
+    let signature = F.signature(f)
+    let marks = take_call_marks(signature, mut args)?
+    if !check_arguments(signature, args)? { return Value.unknown(.Dynamic).with_marks(move marks) }
+    let ty = type_for<F>(f, args)?
+    let result = if has_all_known(signature, args) { run_for<F>(f, move args, ty)? } else { Value.unknown(ty.clone()) }
+    if !conforms(result.ty, ty) { fail CallError.WrongResult { given: result.ty.clone(), want: move ty } }
+    let refined = F.refine(f, result.with_marks(move marks).refine()) catch { e => fail CallError.WrongRefinement(e) }
+    refined.finish()
+}
+
+/// The type of the result of a call with these arguments. An unknown value can
+/// stand for an argument that the caller does not know yet.
+pub fn call_type<F: Function>(f: F, move args: Vec<Value>) -> Type from {} fails { CallError } {
+    let signature = F.signature(f)
+    let _ = take_call_marks(signature, mut args)?
+    if !check_arguments(signature, args)? { return .Dynamic }
+    type_for<F>(f, args)?
+}
+
+/// The type of the result of a call with unknown arguments of these types.
+pub fn call_type_for<F: Function>(f: F, move types: Vec<Type>) -> Type from {} fails { CallError } {
+    let args = Vec.with_capacity<Value>(types.len())
+    for ty in move types { args.push(Value.unknown(move ty)) }
+    call_type<F>(f, move args)?
+}
+
+priv fn type_for<F: Function>(f: F, args: [Value]) -> Type from {} fails { CallError } {
+    F.return_type(f, args) catch {
+        PathError { path, message } => fail CallError.Failed(PathError { path, message }),
+        ElementsError.Empty | ElementsError.Mixed { .. } => fail CallError.failed("the values cannot be the elements of one collection"),
+        Error.WrongType => fail read_failure(.WrongType),
+        Error.Null => fail read_failure(.Null),
+        Error.Unknown => fail read_failure(.Unknown),
+        Error.NoSuchElement => fail read_failure(.NoSuchElement),
+        Error.Marked => fail read_failure(.Marked),
+        Error.Undefined => fail read_failure(.Undefined),
+        _ => ?
+    }
+}
+
+priv fn run_for<F: Function>(f: F, move args: Vec<Value>, ty: Type) -> Value from {} fails { CallError } {
+    F.run(f, move args, ty) catch {
+        PathError { path, message } => fail CallError.Failed(PathError { path, message }),
+        ElementsError.Empty | ElementsError.Mixed { .. } => fail CallError.failed("the values cannot be the elements of one collection"),
+        Error.WrongType => fail read_failure(.WrongType),
+        Error.Null => fail read_failure(.Null),
+        Error.Unknown => fail read_failure(.Unknown),
+        Error.NoSuchElement => fail read_failure(.NoSuchElement),
+        Error.Marked => fail read_failure(.Marked),
+        Error.Undefined => fail read_failure(.Undefined),
+        _ => ?
+    }
+}
+
+/// The error for a function that cannot read a value.
+priv fn read_failure(e: Error) -> CallError {
+    CallError.failed(match e {
+        .WrongType => "a value has the wrong type",
+        .Null => "a value is null",
+        .Unknown => "a value is unknown",
+        .NoSuchElement => "a value does not have the element",
+        .Marked => "a value has marks",
+        .Undefined => "the operation has no result for these values",
+    })
+}
+
+/// Lends the parameter for the argument at `i`, if there is one.
+pub fn Signature.parameter_at(s: Signature, i: u64) -> Option<view Parameter> from { s } {
+    if i < s.parameters.len() { return .Some(s.parameters[i]) }
+    match s.variadic { .Some(p) => .Some(p), .None => .None }
+}
+
+/// Checks the number of the arguments. Then takes the marks away from the
+/// arguments that cannot have them, and gives these marks.
+priv fn take_call_marks(s: Signature, mut args: Vec<Value>) -> Marks fails { CallError } {
+    let required = s.parameters.len()
+    let at_least = s.variadic.is_some()
+    if args.len() < required || args.len() > required && !at_least {
+        fail CallError.WrongCount { required, at_least, given: args.len() }
+    }
+    let marks = Marks.new()
+    for i in 0..args.len() {
+        let allowed = match s.parameter_at(i) { .Some(p) => p.allow_marked, .None => false }
+        if allowed || !args[i].contains_marks() { continue }
+        let v = Value.null(.Dynamic)
+        std.mem.swap(mut args[i], mut v)
+        let (plain, own) = v.unmark_deep()
+        marks.add(own)
+        args[i] = move plain
+    }
+    marks
+}
+
+/// Checks the arguments up to the first one with a dynamic type that its
+/// parameter does not allow. The result says if there is no such argument.
+priv fn check_arguments(s: Signature, args: [Value]) -> bool fails { CallError } {
+    for i in 0..args.len() {
+        let .Some(p) = s.parameter_at(i) else { break }
+        if args[i].is_null() && !p.allow_null { fail CallError.argument(i, "argument must not be null") }
+        if args[i].ty is .Dynamic {
+            if !p.allow_dynamic { return false }
+        } else if first_conformance_error(args[i].ty, p.ty) is .Some(error) {
+            fail CallError.Argument { index: i, error }
+        }
+    }
+    true
+}
+
+/// Whether no argument is unknown whose parameter does not allow that.
+priv fn has_all_known(s: Signature, args: [Value]) -> bool {
+    for i in 0..args.len() {
+        if args[i].is_known() { continue }
+        let allowed = match s.parameter_at(i) { .Some(p) => p.allow_unknown, .None => false }
+        if !allowed { return false }
+    }
+    true
+}

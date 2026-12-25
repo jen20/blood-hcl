@@ -35,7 +35,18 @@ priv fn step_of(kind: StepKind) -> Option<PathStep> {
 ///
 /// The path of an error goes through the types. A step into a list, map or set
 /// has an unknown key, which stands for each element.
-pub fn Type.conformance_errors(given: Type, want: Type) -> Vec<PathError> {
+pub fn Type.conformance_errors(given: Type, want: Type) -> Vec<PathError> { find_conformance_errors(given, want, false) }
+
+/// The first of the [[Type.conformance_errors]]. Each error holds a copy of its
+/// path, so it takes much less time than all of them.
+priv fn first_conformance_error(given: Type, want: Type) -> Option<PathError> {
+    let errors = find_conformance_errors(given, want, true)
+    errors.reverse()
+    errors.try_pop()
+}
+
+/// All errors, or only those of the first types that have some.
+priv fn find_conformance_errors(given: Type, want: Type, only_first: bool) -> Vec<PathError> {
     let errors: Vec<PathError> = []
     let path = Path.new()
     let steps: Vec<ConformStep> = [ConformStep { given, want, depth: 0, step: .Root }]
@@ -46,6 +57,7 @@ pub fn Type.conformance_errors(given: Type, want: Type) -> Vec<PathError> {
         let messages: Vec<str> = []
         compare_step(at, path.steps.len(), mut messages, mut steps)
         for message in move messages { errors.push(PathError { path: path.clone(), message: move message }) }
+        if only_first && errors.len() > 0 { break }
     }
     errors
 }

@@ -1,0 +1,148 @@
+/// The logarithm and the power of floats, with the results of Go.
+///
+/// This follows `math.Log` and `math.Pow` of Go step by step, because the functions
+/// of `std` round in other ways: `pow(1.1, 10)` is 2.593742460100002 in Go and
+/// 2.5937424601000023 there.
+///
+/// On some processors, Go calculates `log` and `exp` with assembly, or joins a
+/// multiplication and an addition to one step. Then the last bit of a logarithm,
+/// or of a power that is not whole, can differ from this.
+///
+/// The method and the constants of `log` and `exp` are from FreeBSD, from the
+/// files e_log.c and e_exp.c in /usr/src/lib/msun/src. NOTICE has their notices.
+namespace cty.stdlib
+
+priv const LN2_HIGH: f64 = 6.93147180369123816490e-01
+priv const LN2_LOW: f64 = 1.90821492927058770002e-10
+priv const TWO_POW_63: f64 = 9223372036854775808.0
+priv const TWO_POW_53: f64 = 9007199254740992.0
+
+/// Splits a float into a fraction from 0.5 up to 1 and a power of two. Zero, an
+/// infinity and a NaN stay the same.
+priv fn split_float(x: f64) -> (f64, i64) {
+    if x == 0.0 || !std.f64.is_finite(x) { return (x, 0) }
+    // A subnormal number becomes a normal one first.
+    let small = std.f64.abs(x) < std.f64.MIN_POSITIVE
+    let bits = (if small { x * 4503599627370496.0 } else { x }).to_bits()
+    let exp = ((bits >> 52) & 2047).to_i64() - 1022 - if small { 52 } else { 0 }
+    (std.f64.from_bits(bits & ~(2047u64 << 52) | (1022u64 << 52)), exp)
+}
+
+/// `x * 2^exp`, rounded once.
+priv fn scale_float(x: f64, exp: i64) -> f64 {
+    if x == 0.0 || !std.f64.is_finite(x) { return x }
+    let (fraction, own) = split_float(x)
+    // The leading bit is worth 2^top.
+    let top = own + exp - 1
+    if top < -1075 { return std.f64.copysign(0.0, x) }
+    if top > 1023 { return std.f64.copysign(std.f64.INFINITY, x) }
+    let small = top < -1022
+    let biased = (top + 1023 + if small { 53 } else { 0 }).to_u64()
+    let y = std.f64.from_bits(fraction.to_bits() & ~(2047u64 << 52) | (biased << 52))
+    if small { y / TWO_POW_53 } else { y }
+}
+
+/// The natural logarithm.
+priv fn float_log(x: f64) -> f64 {
+    if std.f64.is_nan(x) || x == std.f64.INFINITY { return x }
+    if x < 0.0 { return std.f64.NAN }
+    if x == 0.0 { return std.f64.NEG_INFINITY }
+
+    let (fraction, exp) = split_float(x)
+    // The square root of 0.5.
+    if fraction < 0.70710678118654752440 {
+        fraction = fraction * 2.0
+        exp = exp - 1
+    }
+    let f = fraction - 1.0
+    let k = exp.to_f64()
+
+    let s = f / (2.0 + f)
+    let s2 = s * s
+    let s4 = s2 * s2
+    let t1 = s2 * (6.666666666666735130e-01 + s4 * (2.857142874366239149e-01 + s4 * (1.818357216161805012e-01 + s4 * 1.479819860511658591e-01)))
+    let t2 = s4 * (3.999999999940941908e-01 + s4 * (2.222219843214978396e-01 + s4 * 1.531383769920937332e-01))
+    let r = t1 + t2
+    let half = 0.5 * f * f
+    k * LN2_HIGH - ((half - (s * (half + r) + k * LN2_LOW)) - f)
+}
+
+/// `e^x`.
+priv fn float_exp(x: f64) -> f64 {
+    if std.f64.is_nan(x) { return x }
+    if x > 7.09782712893383973096e+02 { return std.f64.INFINITY }
+    if x < -7.45133219101941108420e+02 { return 0.0 }
+    // 2^-28.
+    if std.f64.abs(x) < 3.725290298461914e-09 { return 1.0 + x }
+
+    // x = high - low + k * ln 2.
+    let k = std.f64.trunc(1.44269504088896338700e+00 * x + if x < 0.0 { -0.5 } else { 0.5 })
+    let high = x - k * LN2_HIGH
+    let low = k * LN2_LOW
+    let r = high - low
+    let t = r * r
+    let c = r - t * (1.66666666666666657415e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))))
+    let y = 1.0 - ((low - (r * c) / (2.0 - c)) - high)
+    scale_float(y, k.to_i64())
+}
+
+priv fn is_odd(x: f64) -> bool {
+    std.f64.abs(x) < TWO_POW_53 && std.f64.trunc(x) == x && x.to_i64() % 2 != 0
+}
+
+/// `x^y`. The result is a NaN if it is not a real number.
+priv fn float_pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if y == 1.0 { return x }
+    if std.f64.is_nan(x) || std.f64.is_nan(y) { return std.f64.NAN }
+    if x == 0.0 || std.f64.is_infinite(x) {
+        // The results of an infinity are those of 1/x and -y.
+        let grows = (x == 0.0) == (y < 0.0)
+        let size = if grows { std.f64.INFINITY } else { 0.0 }
+        return if is_odd(y) { std.f64.copysign(size, x) } else { size }
+    }
+    if y == 0.5 { return std.f64.sqrt(x) }
+    if y == -0.5 { return 1.0 / std.f64.sqrt(x) }
+
+    let whole = std.f64.trunc(std.f64.abs(y))
+    let rest = std.f64.abs(y) - whole
+    if std.f64.is_infinite(y) || whole >= TWO_POW_63 {
+        if x == -1.0 { return 1.0 }
+        return if (std.f64.abs(x) < 1.0) == (y > 0.0) { 0.0 } else { std.f64.INFINITY }
+    }
+    if rest != 0.0 && x < 0.0 { return std.f64.NAN }
+
+    // The result is a * 2^exp.
+    let a = 1.0
+    let exp: i64 = 0
+    let n = whole.to_i64()
+    if rest != 0.0 {
+        if rest > 0.5 {
+            rest = rest - 1.0
+            n = n + 1
+        }
+        a = float_exp(rest * float_log(x))
+    }
+
+    // Multiply by the powers of x for the bits of n.
+    let (base, base_exp) = split_float(x)
+    while n != 0 {
+        if base_exp < -4096 || base_exp > 4096 {
+            // The result is out of range in any case.
+            exp = exp + base_exp
+            break
+        }
+        if n % 2 == 1 {
+            a = a * base
+            exp = exp + base_exp
+        }
+        base = base * base
+        base_exp = base_exp * 2
+        if base < 0.5 {
+            base = base + base
+            base_exp = base_exp - 1
+        }
+        n = n / 2
+    }
+    if y < 0.0 { scale_float(1.0 / a, -exp) } else { scale_float(a, exp) }
+}

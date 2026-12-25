@@ -25,6 +25,15 @@ priv enum Pending {
     Parentheses { open: Token, before: u64 },
     /// A value and an opening bracket, which wait for the key.
     Key { of: StepsOf, open: Span, before: u64 },
+    /// A value and `[*]`, which wait for the end of the steps after them.
+    Splat { of: StepsOf, marker: Span },
+    /// The start of a tuple, which waits for an element.
+    Element { items: ItemsFrom, before: u64 },
+    /// The start of an object, which waits for a key or for a value.
+    ObjectKey { items: ItemsFrom, before: u64 },
+    ObjectValue { items: ItemsFrom, before: u64 },
+    /// The last item of `Parser.fors`, which waits for one of its parts.
+    For { part: ForPart },
     /// The start of a sequence in the current template, which waits for the
     /// expression in it.
     Sequence { open: Span, kind: SequenceKind },
@@ -131,7 +140,8 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
             unsupported(mut p, start.span)
         },
         .OQuote | .OHeredoc => return open_template(mut p, mut waiting),
-        .OBrack | .OBrace => unsupported(mut p, start.span),
+        .OBrack => return start_tuple(mut p, mut waiting),
+        .OBrace => return start_object(mut p, mut waiting),
         .EOF => if !p.recovery { report(mut p, "Missing expression", "The source ends where an expression must start.", start.span) },
         _ => if !p.recovery { report(mut p, "Invalid expression", "An expression cannot start with this.", start.span) },
     }
@@ -141,7 +151,7 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
 }
 
 priv fn unsupported(mut p: Parser, span: Span) {
-    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read collections and function calls.", span) }
+    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read function calls.", span) }
 }
 
 /// The node for a name: a keyword or a variable.
@@ -163,9 +173,13 @@ priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner
             let span = start.to(p.nodes[inner].span)
             .Whole { node: add_node(mut p, span, .Conditional { condition, yes, no: inner }) }
         },
+        .Element { items, before } => finish_element(mut p, mut waiting, items, before, inner),
+        .ObjectKey { items, before } => finish_object_key(mut p, mut waiting, items, before, inner),
+        .ObjectValue { items, before } => finish_object_value(mut p, mut waiting, items, before, inner),
+        .For { part } => finish_for_part(mut p, mut waiting, part, inner),
         .Sequence { open, kind } => finish_sequence(mut p, mut waiting, open, kind, inner),
-        // These wait for an operand, so finish_operand ends them.
-        .Expression { .. } | .Unary { .. } | .Binary { .. } => .Whole { node: inner },
+        // These wait for an operand, so finish_operand and finish_splats end them.
+        .Expression { .. } | .Unary { .. } | .Binary { .. } | .Splat { .. } => .Whole { node: inner },
     }
 }
 

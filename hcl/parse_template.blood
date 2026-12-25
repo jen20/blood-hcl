@@ -101,8 +101,6 @@ priv fn trim_last_text(mut parts: Vec<TemplatePart>) {
     }
 }
 
-priv fn is_word(p: Parser, t: Token, word: str) -> bool { t.kind == .Ident && t.bytes(p.src) == std.bytes.of_str(word) }
-
 /// Reads a directive up to its expression, and gives its kind. If it has no
 /// expression or an error, this reads all of it and gives none.
 priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
@@ -112,8 +110,8 @@ priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
         return .None
     }
     let _ = read(mut p)
-    if is_word(p, word, "if") { return .Some(.If) }
-    if is_word(p, word, "for") {
+    if is_word(p, word, b"if") { return .Some(.If) }
+    if is_word(p, word, b"for") {
         let names = read_loop_names(mut p) ?? { return .None }
         let top = p.templates.len() - 1
         p.templates[top].names = .Some(names)
@@ -121,7 +119,7 @@ priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
     }
     for kind in [MarkerKind.Else, MarkerKind.EndIf, MarkerKind.EndFor] {
         let name = marker_name(kind)
-        if !is_word(p, word, name) { continue }
+        if !is_word(p, word, std.bytes.of_str(name)) { continue }
         add_part(mut p, .Marker { kind, span: open.span.to(peek(p).span) })
         close_directive(mut p, name)
         return .None
@@ -146,7 +144,7 @@ priv fn read_loop_names(mut p: Parser) -> Option<LoopNames> from {} {
         let _ = read(mut p)
         names = LoopNames { key: .Some(names.value), value: text_of(p, second) }
     }
-    if !is_word(p, peek(p), "in") { return bad_loop(mut p, "The keyword \"in\" must come after the names.") }
+    if !is_word(p, peek(p), b"in") { return bad_loop(mut p, "The keyword \"in\" must come after the names.") }
     let _ = read(mut p)
     .Some(names)
 }

@@ -22,12 +22,17 @@ priv struct Parser {
     diagnostics: Diagnostics,
     /// The nodes of the current expression.
     nodes: Vec<Node>,
+    /// The nodes in the open tuples and objects, with those of the inner one
+    /// last. An object has a key and then its value.
+    items: Vec<u64>,
+    /// The open `for` expressions.
+    fors: Vec<ForParts>,
+    /// The templates around the next token, from the outermost one.
+    templates: Vec<OpenTemplate>,
     /// The number of diagnostics before the current expression.
     expression_from: u64,
     /// Whether the current expression has a [[NodeKind.SyntaxError]].
     syntax_errors: bool,
-    /// The templates around the next token, from the outermost one.
-    templates: Vec<OpenTemplate>,
 }
 
 /// Parses a configuration. If there are errors, the body has the parts that
@@ -61,7 +66,7 @@ priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } { pa
 
 priv fn parser_of(src: [u8], filename: str, move lexed: Outcome<Vec<Token>>) -> Parser from { src } {
     let Outcome { value: tokens, diagnostics } = move lexed
-    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], expression_from: 0, syntax_errors: false, templates: [] }
+    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], items: [], fors: [], templates: [], expression_from: 0, syntax_errors: false }
 }
 
 /// The next token that is not a comment, and the index of the token after it.

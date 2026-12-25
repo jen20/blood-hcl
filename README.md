@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, templates and heredocs. It cannot read lists, objects, `for` expressions, splats and function calls yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates and heredocs. It cannot read function calls yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -157,12 +157,17 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. All the summaries of one evaluation together have a limit of 1,000,000 units, and after it the diagnostics have no variables. A node of the syntax tree is one unit. Each byte in the source of a variable, in a string value and in the name of a type is one more. Go evaluates all the variables again for each message, which can take time for the square of the source.
 - If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
-- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. A chain that starts at a conditional, such as `(a ? b : c).d`, also copies its end, so many such chains in each other can take time for the square of the depth. In Go, the uses share one value.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. A chain that starts at a conditional, such as `(a ? b : c).d`, also copies its end, so many such chains in each other can take time for the square of the depth. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
+- If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
+- Go evaluates the condition of a `for` expression once without an element and then for each element, and the key in `list[*][key]` for each element. For loops in such parts of other loops, this takes exponential time. Here, the evaluator uses the result of an inner loop again while the variables that it uses come from the same elements. The results are the same. The time can still be exponential if the inner loops use the variables of many outer loops, or if each loop has two or more elements that the inner loops use.
+- A diagnostic does not show the elements of a marked collection in a `for` expression or a `for` directive. In Go, the elements of such a collection have no marks, so a message can show them. This is a fix of `swift-hcl`.
+- If a loop uses a result again, its diagnostics occur again, as in Go. After about 100,000 such copies, an evaluation gives each diagnostic only once. Go gives all of them, and their number can be exponential.
+- `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
 ### Templates
 
-- A diagnostic does not show the elements of a marked collection in a `for` directive. In Go, the elements of such a collection have no marks, so a message can show them. This is a fix of `swift-hcl`.
+- If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
 - A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
 - `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
 

@@ -1,10 +1,11 @@
 /// Templates and heredocs: parse, ask and evaluate.
 namespace depth.hcl_templates
 
-priv const CHECKS: [str; 30] = [
+priv const CHECKS: [str; 34] = [
     "quotes", "quotes_text", "heredocs", "indented", "only_interpolations", "parentheses", "prefix", "marks", "error_values", "if_yes",
     "if_no", "if_else", "if_unknown", "if_many", "if_condition", "conditional", "for_nested", "for_quotes", "for_many", "for_deep_variable",
     "for_unknown", "for_errors", "bad_unclosed", "bad_directives", "bad_markers", "literal_keys", "questions", "copy", "wide", "bare",
+    "in_tuples", "in_objects", "in_loops", "for_conditions",
 ]
 
 priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
@@ -63,6 +64,15 @@ priv fn is_bad(move parsed: hcl.Outcome<hcl.Expression>, errors: Option<u64>) ->
     let _ = e.variables()
     let _ = e.start_range()
     n > 0 && n == (errors ?? n)
+}
+
+/// Templates in collections and loops, and these in templates. The text does not
+/// grow, because each level has its own value with a copy of it.
+priv fn check_mixed(name: str, n: u64) -> bool {
+    if name == "in_tuples" { return is_text(expression(nested("\"$${[", "s", "][0]}\"", n)), b"x") }
+    if name == "in_objects" { return is_text(expression(nested("\"$${{\"k$${s}\" = ", "s", "}.kx}\"", n)), b"x") }
+    if name == "in_loops" { return is_text(expression(nested("\"$${[for i in l : ", "s", "][0]}\"", n)), b"x") }
+    is_text(expression(nested("[for x in l : \"a\" if \"%{ for y in l }$${", "s", "}%{ endfor }\" != \"\"][0]", n)), b"a")
 }
 
 priv fn check_quotes(name: str, n: u64) -> bool {
@@ -165,6 +175,7 @@ priv fn check(name: str, n: u64) -> bool {
     if name.starts_with("for_") { return check_for(name, n) }
     if name.starts_with("bad_") { return check_bad(name, n) }
     for x in ["literal_keys", "questions", "copy", "wide"] { if name == x { return check_questions(name, n) } }
+    for x in ["in_tuples", "in_objects", "in_loops", "for_conditions"] { if name == x { return check_mixed(name, n) } }
     check_quotes(name, n)
 }
 

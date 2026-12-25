@@ -50,6 +50,7 @@ func constant(e hclsyntax.Expression) (string, bool) {
 		switch node.(type) {
 		case *hclsyntax.ParenthesesExpr, *hclsyntax.LiteralValueExpr, *hclsyntax.UnaryOpExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.ConditionalExpr,
 			*hclsyntax.ScopeTraversalExpr, *hclsyntax.RelativeTraversalExpr, *hclsyntax.IndexExpr, *hclsyntax.ExprSyntaxError,
+			*hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr, *hclsyntax.ForExpr, *hclsyntax.SplatExpr, *hclsyntax.AnonSymbolExpr, hclsyntax.ChildScope,
 			*hclsyntax.TemplateExpr, *hclsyntax.TemplateWrapExpr, *hclsyntax.TemplateJoinExpr:
 		default:
 			ok = false
@@ -67,8 +68,8 @@ func constant(e hclsyntax.Expression) (string, bool) {
 		text = "unknown " + v.Type().FriendlyName()
 	case v.Type() == cty.Bool:
 		text = fmt.Sprint(v.True())
-	case v.Type() == cty.String:
-		text = stringWord(v.AsString())
+	case v.Type() != cty.Number:
+		text = programFor(v)
 	default:
 		text = v.AsBigFloat().Text('f', -1)
 	}
@@ -140,62 +141,16 @@ func hclAttributes(w *bufio.Writer) error {
 }
 
 // supported reports whether the parser of blood-hcl can read all parts of the
-// source. It cannot read a collection, a splat or a call yet.
+// source. It cannot read a call yet.
 func supported(source []byte) bool {
 	tokens, _ := hclsyntax.LexConfig(source, "", hcl.InitialPos)
 	tokens = slices.DeleteFunc(tokens, func(t hclsyntax.Token) bool {
-		return t.Type == hclsyntax.TokenComment && !strings.HasSuffix(string(t.Bytes), "\n")
+		return t.Type == hclsyntax.TokenNewline || t.Type == hclsyntax.TokenComment
 	})
-	// A bracket after one of these is an index, and not a tuple.
-	ends := []hclsyntax.TokenType{hclsyntax.TokenIdent, hclsyntax.TokenNumberLit, hclsyntax.TokenCParen, hclsyntax.TokenCBrack, hclsyntax.TokenCQuote, hclsyntax.TokenCHeredoc}
-	// A brace after one of these is not a part of a block.
-	starts := []hclsyntax.TokenType{
-		hclsyntax.TokenEqual, hclsyntax.TokenOParen, hclsyntax.TokenOBrack, hclsyntax.TokenQuestion, hclsyntax.TokenColon, hclsyntax.TokenBang, hclsyntax.TokenMinus,
-		hclsyntax.TokenPlus, hclsyntax.TokenStar, hclsyntax.TokenSlash, hclsyntax.TokenPercent, hclsyntax.TokenAnd, hclsyntax.TokenOr, hclsyntax.TokenEqualOp,
-		hclsyntax.TokenNotEqual, hclsyntax.TokenLessThan, hclsyntax.TokenLessThanEq, hclsyntax.TokenGreaterThan, hclsyntax.TokenGreaterThanEq,
-	}
-	// The parser skips the sequences in a label, so all tokens can be there.
-	sequences, label := 0, false
 	for i, t := range tokens {
-		// Newlines and comments do not matter in parentheses, so look back
-		// over all of them.
-		at := i - 1
-		for at >= 0 && (tokens[at].Type == hclsyntax.TokenNewline || tokens[at].Type == hclsyntax.TokenComment) {
-			at--
-		}
-		before := hclsyntax.TokenNil
-		if at >= 0 {
-			before = tokens[at].Type
-		}
-		switch t.Type {
-		case hclsyntax.TokenOQuote, hclsyntax.TokenOHeredoc:
-			if sequences == 0 {
-				label = i > 0 && !slices.Contains(starts, before)
-			}
-		case hclsyntax.TokenTemplateInterp, hclsyntax.TokenTemplateControl:
-			if !label {
-				sequences++
-			}
-		case hclsyntax.TokenTemplateSeqEnd:
-			if !label {
-				sequences--
-			}
-		case hclsyntax.TokenOBrack:
-			if !slices.Contains(ends, before) {
-				return false
-			}
-		case hclsyntax.TokenOBrace:
-			if sequences > 0 || slices.Contains(starts, before) {
-				return false
-			}
-		case hclsyntax.TokenStar:
-			if before == hclsyntax.TokenDot || before == hclsyntax.TokenOBrack {
-				return false
-			}
-		case hclsyntax.TokenOParen, hclsyntax.TokenDoubleColon:
-			if before == hclsyntax.TokenIdent {
-				return false
-			}
+		isCall := t.Type == hclsyntax.TokenOParen || t.Type == hclsyntax.TokenDoubleColon
+		if isCall && i > 0 && tokens[i-1].Type == hclsyntax.TokenIdent {
+			return false
 		}
 	}
 	return true

@@ -36,7 +36,7 @@ test "templates and heredocs agree with Go" {
             }
         }
         assert wrong == 0
-        assert rows == 6085
+        assert rows == 6071
     }
 }
 
@@ -95,4 +95,19 @@ test "a diagnostic does not show the elements of a marked collection" {
     let .Some(evaluated) = result.diagnostics.items[0].evaluated else { fail cty.Error.Null }
     assert evaluated.variables[0].traversal.root == "s"
     assert show_summary(evaluated.variables[0].value)? == "marked"
+}
+
+/// Evaluates in time that grows with the number of levels. If each level doubled
+/// the time, 40 levels would need more steps than any limit.
+@budget(max_steps: 60000000)
+priv fn evaluate_without_doubling(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} { e.value(ctx) }
+
+test "a for directive in the condition of a loop does not double the time" {
+    let open = "[for x in [1] : \"a\" if \"%{ for y in [1] }$${"
+    let close = "}%{ endfor }\" != \"\"][0]"
+    let text = ""
+    for _ in 0..40 { text.push(open) }
+    text.push("\"b\"")
+    for _ in 0..40 { text.push(close) }
+    assert evaluate_without_doubling(parsed(text)?, EvalContext.new()).get()? == cty.Value.string("a")
 }

@@ -102,11 +102,11 @@ func hclTemplates(w *bufio.Writer) error {
 		}
 		return b.String()
 	}
-	for range 1700 {
+	for range 1330 {
 		templates = append(templates, random())
 	}
 	heredocs := slices.Clone(heredocSources)
-	for range 450 {
+	for range 330 {
 		var b strings.Builder
 		for range 1 + rnd.Intn(4) {
 			b.WriteString([]string{"", " ", "  ", "    ", "\t"}[rnd.Intn(5)] + randomTemplate(rnd, names, rnd.Intn(2)) + "\n")
@@ -190,4 +190,70 @@ func hclTemplates(w *bufio.Writer) error {
 		row("value", source, expression)
 	}
 	return nil
+}
+
+// hclMixed writes the results of templates in collections and loops, and of
+// collections and loops in templates, as hclCollections does.
+func hclMixed(w *bufio.Writer) error {
+	sources := []string{
+		`["a", "b${n}"]`, `["a"][0]`, `{"a" = 1}`, `{"a b" = 1, "c${n}" = 2}`, `{"${s}" = 1}`, `{"${n}" = 1}`, `{"a": "b"}`, `{"a" = 1, "a" = 2}`, `{"${nul}" = 1}`, `{"${u}" = 1}`, `{"a${mka}" = 1}`, `{"a.b" = 1}["a.b"]`, `{a = 1}["a"]`, `{a = 1}["${s}"]`, `{"a" 1}`, `{"a"}`, `{"a" = <<A
+b
+A
+}`,
+		`[for x in ls : "v${x}"]`, `[for x in ls : x if x == "a"]`, `{for x in ls : "k-${x}" => x}`, `{for x in ls : "k" => x...}`, `[for x in "abc" : x]`, `[for x in l : "${x}"]`, `[for k, v in o2 : "${k}=${v}"]`, `[for x in ml : "a${x}"]`, `[for x in l : "%{ for y in l }${x}${y}%{ endfor }"]`, `[for x in l : x if "%{ for y in l }${y}%{ endfor }" != ""]`,
+		`"${[1, 2]}"`, `"a${[1, 2]}"`, `"${[for x in l : x]}"`, `"${[for x in ls : "<${x}>"][0]}!"`, `"${{a = 1}.a}b"`, `"${{a = "}"}.a}b"`, `"%{ for x in [1, 2, 3] }${x},%{ endfor }"`, `"%{ for x in [for y in l : y * 2] }${x},%{ endfor }"`, `"%{ for x in lo }${x.a}%{ endfor }"`, `"%{ for x in lo[*].a }${x}%{ endfor }"`, `"%{ if [1] == [1] }a%{ endif }"`, `"%{ for k, v in {a = 1, b = "c"} }${k}${v}%{ endfor }"`,
+		`["a", "b"][*]`, `"a"[*]`, `"a"[*].b`, `"${ls[*]}"`, `lo[*]["a"]`, `lo[*]["${"a"}"]`, `lo.*["a"]`, `l["0"]`, `l[*]["a"]`, `a["b"][*].c`, `a["b${c}"]`,
+		`"%{ for x in l }%{ for y in l }.%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${x}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${y}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${nul}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${u}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${mka}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in ml }${mka}%{ endfor }%{ for y in nul }%{ endfor }%{ endfor }"`,
+	}
+	rnd := rand.New(rand.NewSource(11))
+	pick := func(list ...string) string { return list[rnd.Intn(len(list))] }
+	name := func() string { return pick("x", "y", "z") }
+	collection := func() string {
+		return pick("[1]", "[1, 2]", "l", "ls", "["+name()+"]", "[mka]", "ul", "mset", "{a = 1}", name(), "[u]", "[[1]]", "[nul]", "o2")
+	}
+	var text func(depth int) string
+	value := func(depth int) string {
+		if depth <= 0 {
+			return pick("x", "y", "z", "k", "n", "s", "u", "nope", "nul", "mka", "true", "1", "\"a\"", "\"-\"")
+		}
+		inner := text(depth - 1)
+		switch rnd.Intn(6) {
+		case 0:
+			return "[for " + pick("", "k, ") + name() + " in " + collection() + ": " + pick("1", name(), inner) + " if " + inner + pick(" == \"\"", " != \"\"", " == \"1\"") + "]"
+		case 1:
+			return "{for k, " + name() + " in " + collection() + ": " + pick("k", name(), inner) + " => " + pick("1", inner) + pick("", "...") + "}"
+		case 2:
+			return "{" + pick("a", inner, "(s)") + " = " + inner + ", " + pick("b", inner) + " = " + name() + "}"
+		case 3:
+			return "[" + inner + ", " + name() + "]" + pick("", "[0]", "[*]")
+		case 4:
+			return "(" + inner + " == \"\" ? " + inner + " : " + pick("1", "\"b\"", name()) + ")"
+		default:
+			return inner
+		}
+	}
+	text = func(depth int) string {
+		var b strings.Builder
+		for range 1 + rnd.Intn(3) {
+			switch rnd.Intn(5) {
+			case 0:
+				b.WriteString(pick("a", "-", " ", "b "))
+			case 1:
+				b.WriteString("${" + pick("", "~ ") + value(depth-1) + "}")
+			case 2:
+				b.WriteString("%{ if " + pick("true", "t", "f", "ub", "mt", name()+" == 1") + " }" + pick("", "a") + "${" + value(depth-1) + "}" + pick("", "%{ else }b") + "%{ endif }")
+			default:
+				body := pick("", "a", "${"+name()+"}", "${"+value(depth-1)+"}")
+				if depth > 1 && rnd.Intn(2) == 0 {
+					body += strings.Trim(text(depth-1), `"`)
+				}
+				b.WriteString("%{ for " + pick("", "k, ") + name() + " in " + collection() + " }" + body + "%{ endfor }")
+			}
+		}
+		return `"` + b.String() + `"`
+	}
+	for range 2600 {
+		sources = append(sources, value(1+rnd.Intn(4)))
+	}
+	return writeCollections(w, sources)
 }

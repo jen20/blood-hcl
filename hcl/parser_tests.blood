@@ -5,8 +5,8 @@ priv fn show_value(v: cty.Value) -> str fails { cty.Error, cty.TooManyDigits } {
     if v.is_null() { return "null" }
     if !v.is_known() { return "unknown ${v.type_of()}" }
     if v.type_of() is .Bool { return "${v.as_bool()?}" }
-    if v.type_of() is .String { return string_word(v.as_str()?) }
-    v.as_number()?.to_text()?
+    if v.type_of() is .Number { return v.as_number()?.to_text()? }
+    program_for(v.as_view())?
 }
 
 test "attributes, ranges, values and diagnostics agree with Go" {
@@ -35,7 +35,7 @@ test "attributes, ranges, values and diagnostics agree with Go" {
             let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
             assert "${f[2]} $all" == "${f[2]} ${f[5]}"
         }
-        assert rows == 4719
+        assert rows == 5291
     }
 }
 
@@ -60,7 +60,7 @@ test "bad input gives diagnostics and the parts that are good" {
 }
 
 test "an expression that is not supported yet is an error" {
-    let result = parse(b"a = [1, 2]\nd = 4\n", "f")
+    let result = parse(b"a = \"b${\"\n\"}\"\nd = 4\n", "f")
     assert result.diagnostics.has_errors()
     assert result.value.attributes().len() == 2
 }

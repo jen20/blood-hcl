@@ -50,6 +50,19 @@ priv enum NodeKind {
     Unary { op: UnaryOperator, operand: u64, symbol: Span },
     Binary { op: BinaryOperator, left: u64, right: u64 },
     Conditional { condition: u64, yes: u64, no: u64 },
+    Tuple { elements: Vec<u64> },
+    /// Each key, and after it its value. Each key is an [[NodeKind.ObjectKey]].
+    Object { items: Vec<u64> },
+    /// A key of an object. If it is only a name, this is the name, and not the
+    /// value of a variable.
+    ObjectKey { wrapped: u64, name: Option<str> },
+    /// A `for` expression. The result is an object if there is a key.
+    For { key_name: Option<str>, value_name: str, collection: u64, key: Option<u64>, value: u64, condition: Option<u64>, group: bool },
+    /// `source[*]` or `source.*`, and the expression for each element.
+    /// `marker` is the source of the star with its brackets or dot.
+    Splat { source: u64, each: u64, marker: Span, only_attributes: bool },
+    /// The element of a splat, in the `each` of that splat.
+    Item,
     /// A template. The text of its parts makes one string. There is at least
     /// one part, and text in the source is a literal.
     Template { parts: Vec<u64> },
@@ -64,24 +77,70 @@ priv enum NodeKind {
     SyntaxError { first: u64, end: u64 },
 }
 
-/// The names of the variables of a loop.
-priv struct LoopNames { key: Option<str>, value: str }
-
-/// Adds the nodes in a node to `out`, in the order of the source. The first node
-/// in a loop is its collection, and the others can use its variables.
+/// Adds the nodes in a node to `out`, in the order of the source.
 priv fn children(kind: NodeKind, mut out: Vec<u64>) {
     match kind {
-        .Literal(_) | .Variable { .. } | .SyntaxError { .. } => (),
+        .Literal(_) | .Variable { .. } | .SyntaxError { .. } | .Item => (),
         .Parentheses { inner } | .Interpolation { inner } => out.push(inner),
         .Steps { source, .. } => out.push(source),
         .Index { collection, key, .. } => { out.push(collection); out.push(key) },
         .Unary { operand, .. } => out.push(operand),
         .Binary { left, right, .. } => { out.push(left); out.push(right) },
         .Conditional { condition, yes, no } => { out.push(condition); out.push(yes); out.push(no) },
-        .Template { parts } => for p in parts { out.push(p) },
+        .Tuple { elements } => out.append_copy(elements),
+        .Object { items } => out.append_copy(items),
+        .ObjectKey { wrapped, name } => if name.is_none() { out.push(wrapped) },
+        .For { collection, key, value, condition, .. } => {
+            out.push(collection)
+            if key is .Some(k) { out.push(k) }
+            out.push(value)
+            if condition is .Some(c) { out.push(c) }
+        },
+        .Template { parts } => out.append_copy(parts),
         .ForDirective { collection, body, .. } => { out.push(collection); out.push(body) },
+        .Splat { source, each, .. } => { out.push(source); out.push(each) },
     }
 }
+
+/// The names of the variables of a loop: that of the key, if there is one, and
+/// that of the value.
+priv struct LoopNames { key: Option<str>, value: str }
+
+/// The names that a loop adds, or none for another node. The first node of
+/// [[children]] is the collection. All the others can use these names.
+priv fn loop_names(kind: NodeKind) -> Option<LoopNames> from {} {
+    match kind {
+        .For { key_name, value_name, .. } => .Some(LoopNames { key: key_name.clone(), value: value_name.clone() }),
+        .ForDirective { names, .. } => .Some(names.clone()),
+        _ => .None,
+    }
+}
+
+/// A copy of a node for a tree that does not have the first `n` nodes and the
+/// first `errors` errors.
+priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
+    let kind: NodeKind = match node.kind {
+        .Literal(_) | .Variable { .. } | .Item => node.kind.clone(),
+        .SyntaxError { first, end } => .SyntaxError { first: first.saturating_sub(errors), end: end.saturating_sub(errors) },
+        .Interpolation { inner } => .Interpolation { inner: inner.saturating_sub(n) },
+        .Template { parts } => .Template { parts: [i.saturating_sub(n) for i in parts] },
+        .ForDirective { names, collection, body, open } => .ForDirective { names: names.clone(), collection: collection.saturating_sub(n), body: body.saturating_sub(n), open },
+        .Parentheses { inner } => .Parentheses { inner: inner.saturating_sub(n) },
+        .Steps { source, steps } => .Steps { source: source.saturating_sub(n), steps: steps.clone() },
+        .Index { collection, key, brackets } => .Index { collection: collection.saturating_sub(n), key: key.saturating_sub(n), brackets },
+        .Unary { op, operand, symbol } => .Unary { op, operand: operand.saturating_sub(n), symbol },
+        .Binary { op, left, right } => .Binary { op, left: left.saturating_sub(n), right: right.saturating_sub(n) },
+        .Conditional { condition, yes, no } => .Conditional { condition: condition.saturating_sub(n), yes: yes.saturating_sub(n), no: no.saturating_sub(n) },
+        .Tuple { elements } => .Tuple { elements: [i.saturating_sub(n) for i in elements] },
+        .Object { items } => .Object { items: [i.saturating_sub(n) for i in items] },
+        .ObjectKey { wrapped, name } => .ObjectKey { wrapped: wrapped.saturating_sub(n), name: name.clone() },
+        .For { key_name, value_name, collection, key, value, condition, group } => .For { key_name: key_name.clone(), value_name: value_name.clone(), collection: collection.saturating_sub(n), key: moved_index(key, n), value: value.saturating_sub(n), condition: moved_index(condition, n), group },
+        .Splat { source, each, marker, only_attributes } => .Splat { source: source.saturating_sub(n), each: each.saturating_sub(n), marker, only_attributes },
+    }
+    Node { span: node.span, kind: move kind, is_text: node.is_text }
+}
+
+priv fn moved_index(i: Option<u64>, n: u64) -> Option<u64> { if i is .Some(x) { .Some(x.saturating_sub(n)) } else { .None } }
 
 /// An expression that always has this value. A caller can use it in place of
 /// one from a file.
@@ -97,25 +156,33 @@ priv fn node_range(e: Expression, node: u64) -> Range from {} { e.nodes[node].sp
 
 /// The source of a part of the expression that shows where it is, such as the
 /// left operand of an operator or the opening bracket of an index.
-pub fn Expression.start_range(e: Expression) -> Range {
-    let at = e.root
+pub fn Expression.start_range(e: Expression) -> Range { start_range_at(e, e.root) }
+
+priv fn start_range_at(e: Expression, node: u64) -> Range from {} {
+    let at = node
     while true {
         match e.nodes[at].kind {
             .Unary { symbol, .. } => return symbol.in_file(e.filename),
-            .Index { brackets, .. } => {
-                // As in Go, this is only the opening bracket.
-                let p = brackets.start
-                return Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }.in_file(e.filename)
-            },
+            // As in Go, this is only the opening bracket.
+            .Index { brackets, .. } => return first_character(brackets).in_file(e.filename),
+            .Tuple { .. } | .Object { .. } | .For { .. } => return first_character(e.nodes[at].span).in_file(e.filename),
+            .Splat { marker, .. } => return marker.in_file(e.filename),
             .Binary { left, .. } => at = left,
             .Conditional { condition, .. } => at = condition,
             .Parentheses { inner } => at = inner,
+            .ObjectKey { wrapped, .. } => at = wrapped,
             .Template { parts } => at = parts[0],
             .ForDirective { open, .. } => return open.in_file(e.filename),
-            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } => return node_range(e, at),
+            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return node_range(e, at),
         }
     }
-    e.range()
+    node_range(e, node)
+}
+
+/// The span of the bracket at the start of a span.
+priv fn first_character(s: Span) -> Span {
+    let p = s.start
+    Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }
 }
 
 /// Whether the expression is only text in quotes or in a heredoc. This is false
@@ -127,124 +194,74 @@ pub fn Expression.is_string_literal(e: Expression) -> bool {
 }
 
 /// The variables that the expression uses, with the steps after each one, in
-/// the order of the source. A variable that occurs twice is here twice.
+/// the order of the source. A variable that occurs twice is here twice. The
+/// variables that a `for` makes are not here.
 ///
 /// A caller can use this to find what it must evaluate first.
-pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} {
+pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} { variables_at(e, e.root) }
+
+priv fn variables_at(e: Expression, node: u64) -> Vec<Traversal> from {} {
     let out: Vec<Traversal> = []
     let no_limit: u64 = 18446744073709551615
-    for i in variable_nodes(e, e.root, mut no_limit) { if variable_of(e, i) is .Some(t) { out.push(t) } }
+    for i in variable_nodes(e, node, mut no_limit) { if variable_of(e, i) is .Some(t) { out.push(t) } }
     out
 }
 
-/// What the search for variables does next.
+/// A step of the search for variables.
 @derive(Copy)
-priv enum VariableStep {
-    Look(u64),
-    /// Starts and ends the part of a loop that can use its variables.
-    Enter(u64),
-    Leave(u64),
+priv enum SearchStep {
+    Visit(u64),
+    /// The names of this loop are not variables of the caller.
+    Hide(u64),
+    /// The end of the last loop.
+    Show,
 }
 
-priv fn is_loop(kind: NodeKind) -> bool { kind is .ForDirective { .. } }
-
-/// Counts how many of the loops around the next node have each name.
-priv fn count_names(mut around: Map<str, u64>, kind: NodeKind, enter: bool) {
-    let .ForDirective { names, .. } = kind else { return }
-    count_name(mut around, names.value, enter)
-    if names.key is .Some(key) { count_name(mut around, key, enter) }
-}
-
-priv fn count_name(mut around: Map<str, u64>, name: str, enter: bool) {
-    let n = around.get_cloned_str(name) ?? 0
-    let _ = around.put(name.clone(), if enter { n + 1 } else { n - 1 })
-}
-
-/// The nodes in `root` that are variables, apart from those of the loops in it.
-/// It stops if it has seen `budget` nodes and bytes of the source of variables.
+/// The nodes in `root` that are variables, but not those that a loop in `root`
+/// makes. It stops if it has seen `budget` nodes and bytes of the source of
+/// variables.
 priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> from {} {
     let out: Vec<u64> = []
     let inside: Vec<u64> = []
-    let around: Map<str, u64> = Map.new()
-    let work: Vec<VariableStep> = [VariableStep.Look(root)]
+    // The names count here, and not the values.
+    let hidden = no_loop_variables()
+    let work: Vec<SearchStep> = [SearchStep.Visit(root)]
     while (try work.pop()) is .Ok(step) {
-        let i = match step {
-            .Look(node) => node,
-            .Enter(node) => { count_names(mut around, e.nodes[node].kind, true); continue },
-            .Leave(node) => { count_names(mut around, e.nodes[node].kind, false); continue },
-        }
-        let is_variable = e.nodes[i].kind is .Variable { .. }
-        let cost = if is_variable { e.nodes[i].span.end.byte - e.nodes[i].span.start.byte + 1 } else { 1 }
-        if cost > budget { budget = 0; return out }
-        budget = budget - cost
-        if e.nodes[i].kind is .Variable { name, .. } {
-            if around.is_empty() || (around.get_cloned_str(name) ?? 0) == 0 { out.push(i) }
-            continue
-        }
-        children(e.nodes[i].kind, mut inside)
-        let has_names = is_loop(e.nodes[i].kind)
-        if has_names { work.push(VariableStep.Leave(i)) }
-        while (try inside.pop()) is .Ok(c) {
-            if has_names && inside.len() == 0 { work.push(VariableStep.Enter(i)) }
-            work.push(VariableStep.Look(c))
+        match step {
+            .Show => leave_loop(mut hidden),
+            .Hide(i) => if loop_names(e.nodes[i].kind) is .Some(names) {
+                let LoopNames { key, value } = move names
+                let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
+                enter_loop(mut hidden, move own, value, cty.Value.bool(true), 0, false)
+            },
+            .Visit(i) => {
+                let is_variable = e.nodes[i].kind is .Variable { .. }
+                let cost = if is_variable { e.nodes[i].span.end.byte - e.nodes[i].span.start.byte + 1 } else { 1 }
+                if cost > budget { budget = 0; return out }
+                budget = budget - cost
+                if is_variable {
+                    if !is_loop_variable(e, i, hidden) { out.push(i) }
+                    continue
+                }
+                children(e.nodes[i].kind, mut inside)
+                let is_loop = e.nodes[i].kind is .For { .. } | .ForDirective { .. }
+                if is_loop { work.push(SearchStep.Show) }
+                while (try inside.pop()) is .Ok(c) {
+                    if is_loop && inside.len() == 0 { work.push(SearchStep.Hide(i)) }
+                    work.push(SearchStep.Visit(c))
+                }
+            },
         }
     }
     out
+}
+
+priv fn is_loop_variable(e: Expression, node: u64, hidden: LoopVariables) -> bool {
+    if e.nodes[node].kind is .Variable { name, .. } { loop_variable(hidden, name).is_some() } else { false }
 }
 
 /// The traversal of a variable node, or none for another node.
 priv fn variable_of(e: Expression, node: u64) -> Option<Traversal> from {} {
     let .Variable { name, name_span, steps } = e.nodes[node].kind else { return .None }
     .Some(Traversal { filename: e.filename.clone(), root: name.clone(), root_span: name_span, steps: steps.clone() })
-}
-
-/// The expression as a traversal, without an evaluation. It fails for an
-/// expression that is more than a name and steps with literal keys.
-///
-/// Here `true`, `false` and `null` are names, and not values.
-pub fn Expression.as_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } {
-    if static_traversal(e) is .Some(t) { return t }
-    fail not_static(e, "A static variable reference is necessary here: a name, and then only attributes and literal keys.")
-}
-
-/// The expression as steps from a value that the caller has. The name at the
-/// start is then the name of an attribute. See [[Expression.as_traversal]].
-pub fn Expression.as_relative_traversal(e: Expression) -> Vec<TraversalStep> from {} fails { Diagnostics } {
-    if static_traversal(e) is .Some(t) { return Traversal.into_relative(t) }
-    fail not_static(e, "A static reference to an attribute is necessary here: a name, and then only attributes and literal keys.")
-}
-
-/// The name, if the expression is only a name. A caller can use this for its
-/// own keywords. `true`, `false` and `null` are also names here.
-pub fn Expression.keyword(e: Expression) -> Option<str> from {} {
-    if e.nodes[e.root].kind is .Steps { .. } { return .None }
-    let .Some(t) = static_traversal(e) else { return .None }
-    if t.steps.len() > 0 { return .None }
-    let Traversal { root, .. } = move t
-    .Some(root)
-}
-
-priv fn not_static(e: Expression, detail: str) -> Diagnostics from {} {
-    Diagnostics { items: [Diagnostic { severity: .Error, summary: "Invalid expression", detail: detail.clone(), subject: .Some(e.range()), context: .None }] }
-}
-
-priv fn static_traversal(e: Expression) -> Option<Traversal> from {} {
-    // The parser puts all literal steps after a term in one node.
-    if e.nodes[e.root].kind is .Steps { source, steps } {
-        let .Some(t) = static_root(e, source) else { return .None }
-        for s in steps { t.steps.push(s.clone()) }
-        return .Some(t)
-    }
-    static_root(e, e.root)
-}
-
-priv fn static_root(e: Expression, node: u64) -> Option<Traversal> from {} {
-    let .Literal(v) = e.nodes[node].kind else { return variable_of(e, node) }
-    if v.as_view().is_marked() { return .None }
-    let root = "null"
-    if !v.is_null() {
-        let .Ok(b) = (try v.as_bool()) else { return .None }
-        root = if b { "true" } else { "false" }
-    }
-    .Some(Traversal { filename: e.filename.clone(), root, root_span: e.nodes[node].span, steps: [] })
 }

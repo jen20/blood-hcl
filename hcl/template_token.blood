@@ -1,0 +1,148 @@
+/// The parts of a template: text, interpolations and the markers of directives.
+namespace hcl
+
+/// A part of a template, before the parser finds which markers belong together.
+priv enum TemplatePart {
+    /// Text without its escape sequences. The space that a `~` or a heredoc
+    /// removes is not in it.
+    Text { text: Vec<u8>, span: Span },
+    /// The expression in `${...}`.
+    Interpolation { node: u64 },
+    If { condition: u64, span: Span },
+    For { names: LoopNames, collection: u64, span: Span },
+    /// `else`, `endif` or `endfor`.
+    Marker { kind: MarkerKind, span: Span },
+}
+
+@derive(Copy, Eq)
+priv enum MarkerKind { Else, EndIf, EndFor }
+
+priv fn marker_name(kind: MarkerKind) -> str { match kind { .Else => "else", .EndIf => "endif", .EndFor => "endfor" } }
+
+/// Adds the text that a literal in a heredoc or a bare template stands for.
+/// Only `$${` and `%%{` are escape sequences there.
+priv fn unescape_bare(src: [u8], mut out: Vec<u8>) {
+    let at: u64 = 0
+    while at < src.len() {
+        let end = at + 1
+        if src[at] is '$' | '%' {
+            // Each two of the same character belong together.
+            if byte_at(src, end) == src[at] { end = end + 1 }
+            if end == at + 2 && byte_at(src, end) == '{' {
+                out.push_bytes(src[at + 1..end + 1])
+                at = end + 1
+                continue
+            }
+        } else {
+            while end < src.len() && !(src[end] is '$' | '%') { end = end + 1 }
+        }
+        out.push_bytes(src[at..end])
+        at = end
+    }
+}
+
+/// The number of bytes of space at the start of the text.
+priv fn leading_space(text: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < text.len() {
+        let (char, end) = decode_char(text, at) ?? { break }
+        if !is_space(char) { break }
+        at = end
+    }
+    at
+}
+
+/// The length of the text without the space at its end.
+priv fn trimmed_length(text: [u8]) -> u64 {
+    let to = text.len()
+    while to > 0 {
+        let start = to - 1
+        while start > 0 && text[start] & 0xC0 == 0x80 { start = start - 1 }
+        let (char, end) = decode_char(text, start) ?? { break }
+        if end != to || !is_space(char) { break }
+        to = start
+    }
+    to
+}
+
+/// Removes the space that all lines of a `<<-` heredoc have at their start.
+///
+/// As in Go, this counts only the space in the source, and not that of a value.
+/// A line of only space does not count. A line that starts with a sequence has
+/// no space.
+priv fn remove_indentation(mut parts: Vec<TemplatePart>) {
+    // The parts that start a line, and the least number of characters of space.
+    let starts: Vec<u64> = []
+    let least: Option<u64> = .None
+    let line_start = true
+    for i in 0..parts.len() {
+        if parts[i] is .Text { text, .. } {
+            if line_start {
+                let space = leading_space(text)
+                if !(space == text.len() && ends_line(text)) {
+                    starts.push(i)
+                    least = .Some(std.num.min(least ?? space, characters_in(text[..space])))
+                }
+            }
+            line_start = ends_line(text)
+        } else {
+            if line_start { least = .Some(0) }
+            line_start = false
+        }
+    }
+    let n = least ?? 0
+    if n == 0 { return }
+    for i in starts { if parts[i] is .Text { text, span } { parts[i] = without_characters(text, span, n) } }
+}
+
+priv fn ends_line(text: [u8]) -> bool { text.ends_with(b"\n") }
+
+priv fn characters_in(text: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        at = next_grapheme(text, at)
+        n = n + 1
+    }
+    n
+}
+
+/// The text without its first `n` characters.
+priv fn without_characters(text: Vec<u8>, span: Span, n: u64) -> TemplatePart {
+    let at: u64 = 0
+    for _ in 0..n { at = next_grapheme(text, at) }
+    let start = Pos { line: span.start.line, column: span.start.column + n, byte: span.start.byte + at }
+    .Text { text: text[at..].to_vec(), span: Span { start, end: span.end } }
+}
+
+/// Joins each text to the text before it.
+priv fn join_texts(move parts: Vec<TemplatePart>) -> Vec<TemplatePart> {
+    let out: Vec<TemplatePart> = []
+    let joined: Option<(Vec<u8>, Span)> = .None
+    for part in move parts {
+        match move part {
+            .Text { text, span } => {
+                joined = match move std.mem.replace(mut joined, .None) {
+                    .Some(before) => {
+                        let (all, start) = move before
+                        all.push_bytes(text)
+                        .Some((move all, start.to(span)))
+                    },
+                    .None => .Some((move text, span)),
+                }
+            },
+            other => {
+                push_text(mut out, std.mem.replace(mut joined, .None))
+                out.push(move other)
+            },
+        }
+    }
+    push_text(mut out, move joined)
+    out
+}
+
+priv fn push_text(mut out: Vec<TemplatePart>, move joined: Option<(Vec<u8>, Span)>) {
+    let .Some(all) = move joined else { return }
+    let (text, span) = move all
+    out.push(TemplatePart.Text { text: move text, span })
+}

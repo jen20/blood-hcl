@@ -93,6 +93,12 @@ pub fn Value.unknown(move ty: Type) -> Value { Value { ty: move ty, data: .Unkno
 
 pub fn Value.type_of(v: Value) -> view Type from { v } { v.ty }
 
+/// Takes the type out of the value, without a copy.
+pub fn Value.into_type(move v: Value) -> Type {
+    let Value { ty, .. } = move v
+    ty
+}
+
 pub fn Value.is_known(v: Value) -> bool { v.as_view().is_known() }
 
 /// Whether the value is null. An unknown value is not, but it can become null.

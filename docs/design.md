@@ -69,6 +69,10 @@ Blood stops the program if a shift of a `BigInt` is too large, so no operation s
 
 The nodes of an expression are in one `Vec`, and a node names the nodes in it by their index. The parser adds a node after the nodes in it. Copy and release thus need no recursion, and the pending steps of the evaluator are numbers, not borrowed data.
 
+Each group of constructs has its own files, for example `parse_operators.blood` and `evaluate_operators.blood`. The parser is one loop over the constructs that wait for an expression (`Pending`). A new construct adds a case to `Pending` and a kind of node. It also adds the nodes in this node to `children`, the steps for them to `prepare`, and its result to `apply`.
+
+One function parses all binary operators. It keeps the operators that wait for a right operand in a `Vec`. An operator takes its operands when the next operator does not bind more strongly.
+
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
 
 ### Bodies
@@ -102,6 +106,10 @@ There are two ways to decode: `@derive(hcl.Decode)` for structs, and specificati
 ### Diagnostics
 
 Parsing and evaluation return a value together with diagnostics (errors and warnings about the configuration). A `.get()` call fails with the diagnostics if there is an error. Errors and source ranges match Go. The text of a message does not have to match.
+
+A diagnostic of an evaluation owns the source range of its expression and a summary of each variable in it. It does not borrow the context, so a caller can keep it. The evaluation makes the summary at once, because only then are the variables of a `for` expression known. The summary never holds the contents of a marked value, which can be a secret.
+
+An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
 
 ### No stack overflow
 

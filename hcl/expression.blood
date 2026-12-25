@@ -1,4 +1,5 @@
-/// Expressions: the syntax tree and its evaluation.
+/// Expressions: the syntax tree and the questions that it answers without an
+/// evaluation.
 namespace hcl
 
 /// The expression of an attribute, or one that [[parse_expression]] reads.
@@ -7,33 +8,168 @@ namespace hcl
 /// index. The parser adds a node after the nodes in it, so each index in a node
 /// is less than the index of that node. A nested expression thus needs no
 /// recursion to copy, compare or release.
-pub struct Expression { priv filename: str, priv nodes: Vec<Node>, priv root: u64 }
+pub struct Expression {
+    priv filename: str,
+    priv nodes: Vec<Node>,
+    priv root: u64,
+    /// The errors of the parser in this expression, if it has a
+    /// [[NodeKind.SyntaxError]].
+    priv errors: Vec<Diagnostic>,
+}
 
 priv struct Node { span: Span, kind: NodeKind }
 
+/// A new kind of node needs a case in [[children]], and in `prepare` and
+/// `apply` of the evaluator.
 priv enum NodeKind {
     /// A value that the source gives, or a placeholder for one that has an
     /// error.
     Literal(cty.Value),
     /// An expression in parentheses. The span includes them.
     Parentheses { inner: u64 },
+    /// A variable and the steps after it.
+    Variable { name: str, name_span: Span, steps: Vec<TraversalStep> },
+    /// The steps after another expression.
+    Steps { source: u64, steps: Vec<TraversalStep> },
+    /// `collection[key]` with a key that is not a literal. `brackets` is the
+    /// source from the opening bracket to the closing one.
+    Index { collection: u64, key: u64, brackets: Span },
+    Unary { op: UnaryOperator, operand: u64, symbol: Span },
+    Binary { op: BinaryOperator, left: u64, right: u64 },
+    Conditional { condition: u64, yes: u64, no: u64 },
+    /// A part that the parser could not read. Its errors are a part of
+    /// `Expression.errors`.
+    SyntaxError { first: u64, end: u64 },
+}
+
+/// Adds the nodes in a node to `out`, in the order of the source.
+priv fn children(kind: NodeKind, mut out: Vec<u64>) {
+    match kind {
+        .Literal(_) | .Variable { .. } | .SyntaxError { .. } => (),
+        .Parentheses { inner } => out.push(inner),
+        .Steps { source, .. } => out.push(source),
+        .Index { collection, key, .. } => { out.push(collection); out.push(key) },
+        .Unary { operand, .. } => out.push(operand),
+        .Binary { left, right, .. } => { out.push(left); out.push(right) },
+        .Conditional { condition, yes, no } => { out.push(condition); out.push(yes); out.push(no) },
+    }
+}
+
+/// An expression that always has this value. A caller can use it in place of
+/// one from a file.
+pub fn Expression.constant(move v: cty.Value, range: Range) -> Expression from {} {
+    let span = Span { start: range.start, end: range.end }
+    Expression { filename: range.filename.clone(), nodes: [Node { span, kind: .Literal(move v) }], root: 0, errors: [] }
 }
 
 /// The source of the expression.
-pub fn Expression.range(e: Expression) -> Range { e.nodes[e.root].span.in_file(e.filename) }
+pub fn Expression.range(e: Expression) -> Range { node_range(e, e.root) }
 
-/// Evaluates the expression without variables and functions.
-///
-/// After a syntax error, the parts that could not be read are unknown.
-pub fn Expression.value(e: Expression) -> Outcome<cty.Value> from {} {
-    let steps: Vec<u64> = [e.root]
-    let values: Vec<cty.Value> = []
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        match e.nodes[step].kind {
-            .Literal(v) => values.push(v.clone()),
-            .Parentheses { inner } => steps.push(inner),
+priv fn node_range(e: Expression, node: u64) -> Range from {} { e.nodes[node].span.in_file(e.filename) }
+
+/// The source of a part of the expression that shows where it is, such as the
+/// left operand of an operator or the opening bracket of an index.
+pub fn Expression.start_range(e: Expression) -> Range {
+    let at = e.root
+    while true {
+        match e.nodes[at].kind {
+            .Unary { symbol, .. } => return symbol.in_file(e.filename),
+            .Index { brackets, .. } => {
+                // As in Go, this is only the opening bracket.
+                let p = brackets.start
+                return Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }.in_file(e.filename)
+            },
+            .Binary { left, .. } => at = left,
+            .Conditional { condition, .. } => at = condition,
+            .Parentheses { inner } => at = inner,
+            .Literal(_) | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } => return node_range(e, at),
         }
     }
-    Outcome { value: values.pop() ?? cty.Value.unknown(.Dynamic), diagnostics: .new() }
+    e.range()
+}
+
+/// The variables that the expression uses, with the steps after each one, in
+/// the order of the source. A variable that occurs twice is here twice.
+///
+/// A caller can use this to find what it must evaluate first.
+pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} {
+    let out: Vec<Traversal> = []
+    let no_limit: u64 = 18446744073709551615
+    for i in variable_nodes(e, e.root, mut no_limit) { if variable_of(e, i) is .Some(t) { out.push(t) } }
+    out
+}
+
+/// The nodes in `root` that are variables. It stops if it has seen `budget`
+/// nodes and bytes of the source of variables.
+priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> from {} {
+    let out: Vec<u64> = []
+    let inside: Vec<u64> = []
+    let work: Vec<u64> = [root]
+    while (try work.pop()) is .Ok(i) {
+        let is_variable = e.nodes[i].kind is .Variable { .. }
+        let cost = if is_variable { e.nodes[i].span.end.byte - e.nodes[i].span.start.byte + 1 } else { 1 }
+        if cost > budget { budget = 0; return out }
+        budget = budget - cost
+        if is_variable { out.push(i); continue }
+        children(e.nodes[i].kind, mut inside)
+        while (try inside.pop()) is .Ok(c) { work.push(c) }
+    }
+    out
+}
+
+/// The traversal of a variable node, or none for another node.
+priv fn variable_of(e: Expression, node: u64) -> Option<Traversal> from {} {
+    let .Variable { name, name_span, steps } = e.nodes[node].kind else { return .None }
+    .Some(Traversal { filename: e.filename.clone(), root: name.clone(), root_span: name_span, steps: steps.clone() })
+}
+
+/// The expression as a traversal, without an evaluation. It fails for an
+/// expression that is more than a name and steps with literal keys.
+///
+/// Here `true`, `false` and `null` are names, and not values.
+pub fn Expression.as_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } {
+    if static_traversal(e) is .Some(t) { return t }
+    fail not_static(e, "A static variable reference is necessary here: a name, and then only attributes and literal keys.")
+}
+
+/// The expression as steps from a value that the caller has. The name at the
+/// start is then the name of an attribute. See [[Expression.as_traversal]].
+pub fn Expression.as_relative_traversal(e: Expression) -> Vec<TraversalStep> from {} fails { Diagnostics } {
+    if static_traversal(e) is .Some(t) { return Traversal.into_relative(t) }
+    fail not_static(e, "A static reference to an attribute is necessary here: a name, and then only attributes and literal keys.")
+}
+
+/// The name, if the expression is only a name. A caller can use this for its
+/// own keywords. `true`, `false` and `null` are also names here.
+pub fn Expression.keyword(e: Expression) -> Option<str> from {} {
+    if e.nodes[e.root].kind is .Steps { .. } { return .None }
+    let .Some(t) = static_traversal(e) else { return .None }
+    if t.steps.len() > 0 { return .None }
+    let Traversal { root, .. } = move t
+    .Some(root)
+}
+
+priv fn not_static(e: Expression, detail: str) -> Diagnostics from {} {
+    Diagnostics { items: [Diagnostic { severity: .Error, summary: "Invalid expression", detail: detail.clone(), subject: .Some(e.range()), context: .None }] }
+}
+
+priv fn static_traversal(e: Expression) -> Option<Traversal> from {} {
+    // The parser puts all literal steps after a term in one node.
+    if e.nodes[e.root].kind is .Steps { source, steps } {
+        let .Some(t) = static_root(e, source) else { return .None }
+        for s in steps { t.steps.push(s.clone()) }
+        return .Some(t)
+    }
+    static_root(e, e.root)
+}
+
+priv fn static_root(e: Expression, node: u64) -> Option<Traversal> from {} {
+    let .Literal(v) = e.nodes[node].kind else { return variable_of(e, node) }
+    if v.as_view().is_marked() { return .None }
+    let root = "null"
+    if !v.is_null() {
+        let .Ok(b) = (try v.as_bool()) else { return .None }
+        root = if b { "true" } else { "false" }
+    }
+    .Some(Traversal { filename: e.filename.clone(), root, root_span: e.nodes[node].span, steps: [] })
 }

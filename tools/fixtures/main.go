@@ -68,6 +68,7 @@ func main() {
 		"sets.tsv":                          sets,
 		"walk.tsv":                          walks,
 		filepath.Join(library, "regex.tsv"): regexes,
+		"json.tsv":                          jsonTexts,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

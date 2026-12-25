@@ -145,10 +145,13 @@ priv fn parse_header(mut p: Parser, mut h: Header) -> bool {
                 h.open = read(mut p).span
                 return true
             },
-            .OQuote => h.labels.push(parse_quoted_label(mut p)),
+            .OQuote => {
+                let label = parse_quoted_label(mut p)
+                push_exact(mut h.labels, move label)
+            },
             .Ident => {
                 let _ = read(mut p)
-                h.labels.push(Label { text: text_of(p, t), span: t.span })
+                push_exact(mut h.labels, Label { text: text_of(p, t), span: t.span })
             },
             _ => {
                 let detail = match t.kind {

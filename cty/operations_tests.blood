@@ -1,0 +1,264 @@
+namespace cty
+
+/// Whether a word of a program refines the value on top of the stack.
+/// tools/fixtures/operations.go describes these words.
+priv fn is_refine_word(word: str) -> bool {
+    word.starts_with("len") || word.starts_with("^") || (word.starts_with(">") || word.starts_with("<")) && !word.ends_with(">")
+}
+
+priv fn add_refinement(move r: Refinements, word: str) -> Refinements from {} fails { RefineError, NotANumber, std.Malformed, std.Overflow } {
+    if word == "set" { return r.not_null()? }
+    if word == "null" { return r.null()? }
+    if word.starts_with("len>=") { return r.length_range(std.num.parse_u64(word[5..])?, .None)? }
+    if word.starts_with("len<=") { return r.length_range(0, .Some(std.num.parse_u64(word[5..])?))? }
+    if word.starts_with("^") { return r.full_prefix(word[1..].clone())? }
+    if word.starts_with("~") { return r.prefix(word[1..].clone())? }
+    let inclusive = word.byte(1) == '='
+    let n = Number.parse(word[if inclusive { 2 } else { 1 }..])?
+    let bound: Bound = if inclusive { .Inclusive(move n) } else { .Exclusive(move n) }
+    if word.starts_with(">") { r.number_range(move bound, .Unbounded)? } else { r.number_range(.Unbounded, move bound)? }
+}
+
+priv fn refined(move v: Value, words: str) -> Value fails { RefineError, NotANumber, std.Malformed, std.Overflow } {
+    let r = v.refine()
+    for word in words.split(" ") { r = add_refinement(move r, word)? }
+    r.finish()
+}
+
+/// The words for what is known about an unknown value, apart from whether it
+/// can be null.
+priv fn refinement_words(move v: ValueView) -> str fails { TooManyDigits, Error } {
+    let r = v.range()?
+    let words = ""
+    if v.known_type() is .Some(.Number) {
+        let low = bound_text(r.lower_bound()?)?
+        let high = bound_text(r.upper_bound()?)?
+        if low != "" { words.push(" >$low") }
+        if high != "" { words.push(" <$high") }
+    } else if v.known_type() is .Some(.String) {
+        if r.prefix()? is .Some(s) { words.push(" ^$s") }
+    } else if v.known_type() is .Some(.List(_) | .Map(_)) {
+        if r.min_length()? > 0 { words.push(" len>=${r.min_length()?}") }
+        if r.max_length()? is .Some(n) { words.push(" len<=$n") }
+    }
+    words
+}
+
+priv fn bound_text(b: Bound) -> str fails { TooManyDigits } {
+    match b { .Unbounded => "", .Inclusive(n) => "=${n.to_text()?}", .Exclusive(n) => n.to_text()? }
+}
+
+/// All that a range says, as the function rangeText in Go gives it.
+priv fn range_text(v: Value) -> str fails { TooManyDigits } {
+    let r = v.range() ?? { return "error\terror\terror\terror\terror\terror" }
+    let fields: Vec<str> = ["${r.can_be_null()}"]
+    fields.push(match try r.lower_bound() { .Ok(b) => "n${bound_text(b)?}", .Err(_) => "error" })
+    fields.push(match try r.upper_bound() { .Ok(b) => "n${bound_text(b)?}", .Err(_) => "error" })
+    fields.push(match try r.prefix() { .Ok(s) => "^${s ?? ""}", .Err(_) => "error" })
+    fields.push(match try r.min_length() { .Ok(n) => "$n", .Err(_) => "error" })
+    fields.push(match try r.max_length() { .Ok(n) => "${n ?? 9223372036854775807}", .Err(_) => "error" })
+    std.text.join(fields, "\t")
+}
+
+/// The result of an operation on one or two values.
+priv fn operate(op: str, a: Value, b: Value) -> Value fails { Error } {
+    if op == "add" { return a.add(b)? }
+    if op == "sub" { return a.sub(b)? }
+    if op == "mul" { return a.mul(b)? }
+    if op == "div" { return a.div(b)? }
+    if op == "rem" { return a.rem(b)? }
+    if op == "lt" { return a.less_than(b)? }
+    if op == "gt" { return a.greater_than(b)? }
+    if op == "le" { return a.less_or_equal(b)? }
+    if op == "ge" { return a.greater_or_equal(b)? }
+    if op == "and" { return a.and(b)? }
+    if op == "or" { return a.or(b)? }
+    if op == "eq" { return a.equals(b) }
+    if op == "ne" { return a.not_equal(b) }
+    if op == "includes" { return a.range()?.includes(b) }
+    if op == "neg" { return a.neg()? }
+    if op == "abs" { return a.abs()? }
+    if op == "not" { return a.not()? }
+    if op == "asnull" { return a.clone().unknown_as_null() }
+    if op == "wholly" { return Value.bool(a.is_wholly_known()) }
+    if op == "length" { return a.length()? }
+    a.clone()
+}
+
+priv fn optional_program(v: Option<Value>) -> str fails { TooManyDigits, Error } {
+    match v { .Some(x) => program_for(x.as_view())?, .None => "error" }
+}
+
+/// Compares every row of these kinds with the result from go-cty.
+priv fn compare_operations(kinds: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/operations.tsv")?
+    let wanted = kinds.split(" ")
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if !wanted.contains(f[0]) { continue }
+        rows = rows + 1
+        let a = value_of_program(f[1])?
+        let got = "${f[0]}\t${f[1]}\t"
+        if f[0] == "range" {
+            got.push(range_text(a)?)
+        } else if f[0] == "refine" {
+            let result: Option<Value> = try refined(move a, f[2])
+            got.push("${f[2]}\t${optional_program(result)?}")
+        } else if f[0] == "same" {
+            got.push("${f[2]}\t${a == value_of_program(f[2])?}")
+        } else {
+            let b = if f.len() == 4 { value_of_program(f[2])? } else { Value.null(.Dynamic) }
+            if f.len() == 4 { got.push("${f[2]}\t") }
+            let result: Option<Value> = try operate(f[0], a, b)
+            got.push(optional_program(result)?)
+        }
+        if got != line {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "operations match go-cty: programs with refinements" { provide { std.sys.Host } { compare_operations("value", 100)? } }
+test "operations match go-cty: refinements" { provide { std.sys.Host } { compare_operations("refine", 6000)? } }
+test "operations match go-cty: ranges" { provide { std.sys.Host } { compare_operations("range", 600)? } }
+test "operations match go-cty: values in ranges" { provide { std.sys.Host } { compare_operations("includes", 3000)? } }
+test "operations match go-cty: arithmetic" { provide { std.sys.Host } { compare_operations("add sub mul div rem neg abs", 9000)? } }
+test "operations match go-cty: order" { provide { std.sys.Host } { compare_operations("lt gt le ge", 7000)? } }
+test "operations match go-cty: logic" { provide { std.sys.Host } { compare_operations("and or not", 900)? } }
+test "operations match go-cty: equality" { provide { std.sys.Host } { compare_operations("eq ne same", 7000)? } }
+test "operations match go-cty: length" { provide { std.sys.Host } { compare_operations("length", 600)? } }
+test "operations match go-cty: null in the place of unknown" { provide { std.sys.Host } { compare_operations("asnull", 900)? } }
+test "operations match go-cty: known at any depth" { provide { std.sys.Host } { compare_operations("wholly", 900)? } }
+
+priv fn text_of_hex(hex: str) -> str fails { std.Malformed } {
+    if hex == "-" { return "" }
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_hex_decoded(hex)?
+    out.to_str()?
+}
+
+/// Compares every row of one kind with the prefix that go-cty keeps.
+priv fn compare_prefixes() needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let rows: u64 = 0
+    let chars: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text("cty/testdata/operations.tsv")?.lines() {
+        let f = line.split("\t")
+        if f[0] == "prefix" {
+            rows = rows + 1
+            let text = text_of_hex(f[1])?
+            let want = text_of_hex(f[2])?
+            if safe_prefix(text) != want { wrong = wrong + 1; if wrong <= 10 { dbg("got ${safe_prefix(text).len()}, want $line") } }
+        } else if f[0] == "char" {
+            // Characters after "-", and how many bytes stay.
+            let from = std.num.parse_u64(f[1])?
+            let to = std.num.parse_u64(f[2])?
+            let want = std.num.parse_u64(f[3])?
+            for c in from..to + 1 {
+                if c >= 0xD800 && c < 0xE000 { continue }
+                let text = "-"
+                text.push_scalar(c.to_u32())
+                if safe_prefix(text).len() != want { wrong = wrong + 1; if wrong <= 10 { dbg("got ${safe_prefix(text).len()}, want $line: $c") } }
+                chars = chars + 1
+            }
+        }
+    }
+    assert wrong == 0
+    assert rows > 3000
+    assert chars == 0x110000 - 0x800
+}
+
+test "operations match go-cty: prefixes that later text cannot change" { provide { std.sys.Host } { compare_prefixes()? } }
+
+priv fn int(n: i64) -> Value { Value.number(Number.from_i64(n)) }
+
+test "an operation without a result is an error" {
+    let up = Value.number(Number.infinity(false))
+    let down = Value.number(Number.infinity(true))
+    assert (try up.sub(up)) is .Err(.Undefined)
+    assert (try up.add(down)) is .Err(.Undefined)
+    assert (try int(0).mul(up)) is .Err(.Undefined)
+    assert (try int(0).div(int(0))) is .Err(.Undefined)
+    assert (try up.div(down)) is .Err(.Undefined)
+    assert (try int(1).rem(up)) == (try up.rem(int(1)))
+    assert int(1).div(int(0))?.equals(up).as_bool()?
+}
+
+test "an operation says why it cannot use an operand" {
+    let text = Value.string("a")
+    let null = Value.null(.Number)
+    assert (try text.neg()) is .Err(.WrongType)
+    assert (try text.less_than(Value.unknown(.Number))) is .Err(.WrongType)
+    assert (try null.abs()) is .Err(.Null)
+    assert (try null.less_than(int(1))) is .Err(.Null)
+    assert (try Value.bool(true).and(Value.null(.Bool))) is .Err(.Null)
+    assert (try Value.null(.Bool).not()) is .Err(.Null)
+    // Go gives null for the remainder of null and zero.
+    assert (try null.rem(int(0))) is .Err(.Null)
+}
+
+test "a refinement that does not agree with the value is an error" {
+    let number = Value.unknown(.Number)
+    assert (try number.clone().refine().full_prefix("a")) is .Err(.WrongType)
+    assert (try number.clone().refine().length(1)) is .Err(.WrongType)
+    assert (try Value.unknown(.Tuple([])).refine().length(0)) is .Err(.WrongType)
+    assert (try Value.null(.Number).refine().number_range(.Inclusive(Number.zero()), .Unbounded)) is .Err(.Null)
+    assert (try Value.null(.Number).refine_not_null()) is .Err(.Contradiction)
+    assert (try int(1).refine().number_range(.Inclusive(Number.from_i64(2)), .Unbounded)) is .Err(.Contradiction)
+    assert (try number.refine().number_range(.Inclusive(Number.from_i64(2)), .Exclusive(Number.from_i64(2)))) is .Err(.Contradiction)
+}
+
+test "a refinement that says nothing changes nothing" {
+    assert Value.unknown(.String).refine().prefix("a")?.finish() == Value.unknown(.String)
+    assert Value.unknown(.List(.Bool)).refine().length_range(0, .None)?.finish() == Value.unknown(.List(.Bool))
+    let all = Value.unknown(.Number).refine().number_range(.Inclusive(Number.infinity(true)), .Inclusive(Number.infinity(false)))?.finish()
+    assert all == Value.unknown(.Number)
+}
+
+// Go says that a refined number cannot be an infinity, but 1/0 is one.
+test "an unknown number can be an infinity" {
+    let up = Value.number(Number.infinity(false))
+    let some = Value.unknown(.Number).refine_not_null()?
+    assert !some.equals(up).is_known()
+    assert !some.range()?.includes(up).is_known()
+    let small = some.refine().number_range(.Unbounded, .Inclusive(Number.from_i64(5)))?.finish()
+    assert !small.equals(up).as_bool()?
+    assert !small.equals(Value.number(Number.infinity(true))).is_known()
+}
+
+// Go gives zero if the zero is its own object `cty.Zero`.
+test "zero times an unknown number is not known, because infinity times zero does not exist" {
+    let some = Value.unknown(.Number)
+    assert !int(0).mul(some)?.is_known()
+    let small = some.refine().number_range(.Inclusive(Number.from_i64(1)), .Inclusive(Number.from_i64(5)))?.finish()
+    assert int(0).mul(small)? == int(0)
+}
+
+test "a value in a range gives its marks to the result" {
+    let small = Value.unknown(.Number).refine().number_range(.Unbounded, .Exclusive(Number.from_i64(5)))?.finish()
+    let result = small.range()?.includes(int(7).with_mark("a"))
+    assert result == Value.bool(false).with_mark("a")
+    assert (try small.with_mark("b").range()) is .Err(.Marked)
+}
+
+/// The budget fails the test if the length decides how much memory this uses.
+@budget(max_heap_allocs: 20)
+priv fn list_with_length(n: u64) -> Value fails { RefineError } { Value.unknown(.List(.String)).refine().not_null()?.length(n)?.finish() }
+
+test "the length of a list does not decide how much memory it uses" {
+    let short = list_with_length(1024)?
+    assert short.count()? == 1024
+    for n in [1025u64, 67108864, 9223372036854775807, 18446744073709551615] {
+        let long = list_with_length(n)?
+        assert !long.is_known() && long.is_definitely_not_null()
+        assert long.length()? == Value.number(Number.from_u64(n))
+        assert long.range()?.min_length()? == n && long.range()?.max_length()? == .Some(n)
+        assert !long.equals(short).as_bool()?
+        assert !long.unknown_as_null().equals(short).as_bool()?
+    }
+}

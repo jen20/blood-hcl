@@ -1,0 +1,43 @@
+/// Unknown values at any depth: find them, and replace them.
+namespace cty
+
+/// The value with a null value of the same type in the place of each unknown
+/// value, at any depth. The marks stay. Use it before you write a value in a
+/// format that has no unknown values, such as JSON.
+pub fn Value.unknown_as_null(move v: Value) -> Value {
+    let Value { ty, data } = move v
+    let (own, inner) = split_marks(move data)
+    let frames: Vec<Frame> = [open_frame(move own, null_if_unknown(move inner))]
+    let result: Data = .Null
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let i = frames[last].next
+        if i < frames[last].items.len() {
+            let (marks, contents) = split_marks(take_item(mut frames, last, i))
+            frames.push(open_frame(move marks, null_if_unknown(move contents)))
+            continue
+        }
+        let frame = frames.pop() ?? { break }
+        let done = close_frame(move frame)
+        if frames.len() == 0 { result = move done; break }
+        put_item(mut frames, last - 1, move done)
+    }
+    Value { ty: move ty, data: move result }
+}
+
+priv fn null_if_unknown(move d: Data) -> Data { if d is .Unknown(_) { return .Null }; d }
+
+/// Whether the value has no unknown value in it, at any depth. A null value is
+/// known.
+pub fn ValueView.is_wholly_known(move v: ValueView) -> bool {
+    let .Stored(root) = v.data else { return v.is_known() }
+    let steps: Vec<DataStep> = [DataStep { data: root }]
+    while (try steps.pop()) is .Ok(step) {
+        if step.data is .Unknown(_) { return false }
+        push_contents(step.data, mut steps)
+    }
+    true
+}
+
+/// The same as [[ValueView.is_wholly_known]].
+pub fn Value.is_wholly_known(v: Value) -> bool { v.as_view().is_wholly_known() }

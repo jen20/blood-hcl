@@ -187,13 +187,17 @@ priv fn parse_duration(text: str) -> i64 fails { cty.CallError } {
     if at >= text.len() { fail bad_duration(text) }
     let total: u64 = 0
     while at < text.len() {
-        total = total + duration_part(text, mut at)?
+        total = wrapping_sum(total, duration_part(text, mut at)?)
         if total > MAX_DURATION { fail bad_duration(text) }
     }
     if negative { return if total == MAX_DURATION { std.i64.MIN } else { -total.to_i64() } }
     if total == MAX_DURATION { fail bad_duration(text) }
     total.to_i64()
 }
+
+/// The sum of two parts. As in Go, two parts of [[MAX_DURATION]] give zero.
+@overflow(wrap)
+priv fn wrapping_sum(a: u64, b: u64) -> u64 { a + b }
 
 priv fn bad_duration(text: str) -> cty.CallError { cty.CallError.failed("invalid duration ${cty.quoted(text)}") }
 

@@ -1,6 +1,6 @@
 namespace cty.stdlib
 
-test "format and formatlist match go-cty" { provide { std.sys.Host } { compare_rows(FormatFunctions {}, "format.tsv", 7600)? } }
+test "format and formatlist match go-cty" { provide { std.sys.Host } { compare_rows(FormatFunctions {}, "format.tsv", 12400)? } }
 
 /// The text that a call gives, or the text of its error.
 priv fn text_or_error(r: Result<cty.Value, cty.CallError>) -> str {
@@ -16,6 +16,10 @@ test "a very large width gives a result or an error" {
     assert formatted_text("%10000000s", [word.clone()]).len() == 10000000
     assert formatted_text("%10000000d", [number_of("1")]).len() == 10000000
     assert formatted_text("%.10000000f", [number_of("0.1")]).len() == 10000002
+    // The largest width and precision for a number.
+    assert formatted_text("%10000009d", [number_of("1")]).len() == 10000009
+    assert formatted_text("%.10000009d", [number_of("-1")]).len() == 10000010
+    assert formatted_text("%-10000009.10000009e", [number_of("0.1")]).len() == 10000015
     let too_large = "the result is too large"
     assert formatted_text("%1073741825s", [word.clone()]) == too_large
     assert formatted_text("%9223372036854775807s", [word.clone()]) == too_large

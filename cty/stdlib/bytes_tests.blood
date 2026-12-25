@@ -65,3 +65,29 @@ test "a table without free numbers gives an error" {
     assert (try table.add([1, 2, 3])) is .Err(_)
     assert (try table.add([1])) is .Ok(_)
 }
+
+test "the largest and smallest offsets, lengths and capsules" {
+    let table = BufferTable.new()
+    let none = table.add([])?
+    let data = table.add([10, 20, 30])?
+    let part = bytes_slice(table, move data, int_value(1), int_value(2))?
+    let limits = [std.i64.MIN, std.i64.MIN + 1, -1, 0, 1, 2, 3, std.i64.MAX - 1, std.i64.MAX]
+    for offset in limits {
+        for length in limits {
+            let is_inside = offset >= 0 && length >= 0 && offset <= 2 && length <= 2 - offset
+            let result = try bytes_slice(table, part.clone(), int_value(offset), int_value(length))
+            assert result.is_ok() == is_inside
+            assert (try bytes_slice(table, none.clone(), int_value(offset), int_value(length))).is_ok() == (offset == 0 && length == 0)
+        }
+    }
+    for id in [std.u64.MAX, std.u64.MAX - 1, 17, std.i64.MAX.to_u64(), std.i64.MAX.to_u64() + 1] {
+        let foreign = cty.Value.capsule(BYTES.clone(), id)
+        assert (try table.bytes_of(foreign)) is .Err(_) && (try bytes_len(table, foreign.clone())) is .Err(_)
+        assert (try bytes_slice(table, move foreign, int_value(0), int_value(0))) is .Err(_)
+        assert (try bytes_len(BufferTable.new(), cty.Value.capsule(BYTES.clone(), id))) is .Err(_)
+    }
+    for text in ["1e600000000", "-1e600000000", "inf", "-inf", "9223372036854775808", "-9223372036854775809", "1e-600000000"] {
+        assert slice_error(table, part, number_of(text), int_value(0)) == "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+        assert slice_error(table, part, int_value(0), number_of(text)) == "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+    }
+}

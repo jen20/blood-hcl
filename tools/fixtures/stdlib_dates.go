@@ -76,6 +76,41 @@ func dates(path string) error {
 			}
 		}
 	}
+	// The largest and smallest parts of a duration, alone and together. A sum of 2^64
+	// nanoseconds wraps around to zero.
+	parts := []string{
+		"0ns", "1ns", "1h", "9223372036854775806ns", "9223372036854775807ns", "9223372036854775808ns", "9223372036854775809ns", "18446744073709551615ns", "18446744073709551616ns",
+		"9223372036854775us", "9223372036854776us", "9223372036854ms", "9223372036855ms", "9223372036s", "9223372037s", "153722867m", "153722868m", "2562047h", "2562048h",
+		"9223372036854775.807us", "9223372036854775.808us", "9223372036854775.809us", "9223372036.854775808s", "153722867.280912930133333m", "2562047.788015215302h", "2562047.999999999999999999999h",
+		"0.9223372036854775807s", "0.9223372036854775808h", "0.9223372036854775809h", ".99999999999999999999h", "." + strings.Repeat("0", 400) + "1h", "9223372036854775808.5ns", "0.5ns",
+	}
+	for _, sign := range []string{"", "-", "+"} {
+		for _, a := range parts {
+			add(times[1], sign+a)
+			add("0000-01-01T00:00:00.999999999+23:59", sign+a)
+			add("9999-12-31T23:59:59.999999999-23:59", sign+a)
+			for _, b := range parts {
+				add(times[3], sign+a+b)
+			}
+		}
+		half := "9223372036854775808ns"
+		for n := 2; n <= 5; n++ {
+			add(times[0], sign+strings.Repeat(half, n))
+			add(times[0], sign+strings.Repeat(half, n)+"1h")
+			add(times[0], sign+"1h"+strings.Repeat(half, n))
+			add(times[0], sign+strings.Repeat(half, n)+"x")
+		}
+	}
+	for _, time := range []string{"0000-01-01T00:00:00+23:59", "0000-01-01T00:00:00.999999999-23:59", "9999-12-31T23:59:59.999999999+23:59", "9999-12-31T23:59:59.999999999-23:59"} {
+		for _, text := range formats {
+			format(text, time)
+		}
+		for _, duration := range []string{"2562047h47m16.854775807s", "-2562047h47m16.854775808s", "1ns", "-1ns", "24h", "-24h"} {
+			add(time, duration)
+		}
+	}
+	format("YYYY", "2006-01-02T15:04:05."+strings.Repeat("9", 400)+"Z")
+	add("2006-01-02T15:04:05."+strings.Repeat("9", 400)+"Z", "1ns")
 	special := []string{"string null", "string unknown", "string notnull", "dynamic unknown", "n:1", stringWordOf(times[1]) + " mark/a"}
 	for _, a := range special {
 		for _, b := range append(special, stringWordOf("1h")) {

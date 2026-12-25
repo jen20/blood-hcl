@@ -47,6 +47,32 @@ func textFormats(path string) error {
 			format("%"+option+string(letter), "n:-1.5")
 		}
 	}
+	// The largest and smallest numbers in each place of a verb.
+	limits := []string{
+		"2147483647", "2147483648", "4294967295", "4294967296", "9223372036854775806", "9223372036854775807", "9223372036854775808", "9223372036854775809", "18446744073709551614", "18446744073709551615",
+		"18446744073709551616", "18446744073709551617", "27670116110564327423", "27670116110564327424", strings.Repeat("9", 400),
+	}
+	for _, limit := range limits {
+		for _, letter := range letters {
+			// The text of Go would have this length if the wrapped number is large.
+			n := int64(0)
+			for _, c := range limit {
+				n = n*10 + int64(c-'0')
+			}
+			isText := strings.ContainsRune("vsq", letter)
+			for _, v := range []string{"n:5", "n:-1.5", "s:abc"} {
+				if !isText || n < 100 {
+					for _, flags := range []string{"", "-", "0", "-0+#"} {
+						format("%"+flags+limit+string(letter), v)
+					}
+					format("%"+limit+"."+limit+string(letter), v)
+				}
+				format("%."+limit+string(letter), v)
+				format("%["+limit+"]"+string(letter), v)
+				format("%"+string(letter)+"%["+limit+"]"+string(letter)+"%"+string(letter), v)
+			}
+		}
+	}
 	for _, letter := range "acijklmnpruwyzABCDFHIJKLMNOPQRSTUVWYZ" {
 		format("%"+string(letter), "n:1")
 	}

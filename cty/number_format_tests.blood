@@ -47,3 +47,16 @@ test "digits in another base need a whole number" {
     assert Number.parse("1.5")?.to_base(10)?.is_none() && Number.infinity(true).to_base(10)?.is_none()
     assert Number.from_i64(3).to_base(37)?.is_none() && Number.from_i64(3).to_base(1)?.is_none()
 }
+
+test "a precision or a base at its limit gives a result or an error" {
+    for text in ["0", "1.5", "-1e600000000", "1e-600000000"] {
+        let x = Number.parse(text)?
+        for style in [NumberStyle.Exponent, NumberStyle.Fixed, NumberStyle.General] {
+            for precision in [10000010u64, std.i64.MAX.to_u64(), std.i64.MAX.to_u64() + 1, std.u64.MAX] { assert (try x.format(style, .Some(precision))) is .Err(_) }
+            let _ = x.format(style, .Some(0)) ?? ""
+            let _ = x.format(style, .Some(10000009)) ?? ""
+        }
+    }
+    for base in [0u32, 1, 37, std.u32.MAX] { assert Number.from_i64(5).to_base(base)?.is_none() }
+    assert Number.from_i64(std.i64.MIN).to_base(2)? == .Some("-1${std.text.repeat("0", 63)}")
+}

@@ -61,14 +61,14 @@ priv struct DecodeState {
     /// What is left for [[describe_expression]].
     budget: u64,
     /// Whether the value of a variable has marks at any depth, by its name. This
-    /// has only the variables that [[uses_marks]] needed.
+    /// has only the variables that [[attribute_uses_marks]] needed.
     marked_variables: Map<str, bool>,
 }
 
 /// Whether an expression uses a variable with marks at any depth. The name of an
 /// attribute can come from a marked key, and an error about types can name it.
 /// The marks can be gone by then, so the value alone does not tell.
-priv fn uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState) -> bool {
+priv fn attribute_uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState) -> bool {
     for t in e.variables() {
         if st.marked_variables.lookup(t.root) is .Some(known) {
             if known { return true }
@@ -237,7 +237,7 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
     let has_marks = value.contains_marks()
     out.value = value.convert(how.ty) catch {
         err => {
-            let hides = has_marks || uses_marks(in, e, mut st)
+            let hides = has_marks || attribute_uses_marks(in, e, mut st)
             let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
             // Without the reason, this is what the type says.
             let reason = if hides { "${how.ty.constraint_name()} required" } else { "$err" }

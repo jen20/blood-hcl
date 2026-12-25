@@ -71,8 +71,9 @@ priv struct Scope {
 /// Variables, and the values that `Scope.latest` had for their names before.
 ///
 /// If `hidden`, a diagnostic must not show the values, apart from those with a
-/// name in `shown`.
-priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>>, hidden: bool, shown: Set<str> }
+/// name in `shown`. `chosen_by` is the call of a function that
+/// chose the names, so these can have contents of its arguments.
+priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>>, hidden: bool, shown: Set<str>, chosen_by: Option<u64> }
 
 priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0, elements: [], first_loop: 0, hidden: 0 } }
 
@@ -82,7 +83,7 @@ priv fn add_variables(mut s: Scope, move values: Map<str, cty.Value>, hidden: bo
         before.push(s.latest.lookup_str(name))
         s.latest.insert(name.clone(), s.added.len())
     }
-    s.added.push(AddedVariables { values, before, hidden, shown })
+    s.added.push(AddedVariables { values, before, hidden, shown, chosen_by: .None })
     if hidden { s.hidden = s.hidden + 1 }
 }
 
@@ -113,20 +114,24 @@ priv fn is_hidden(s: Scope, name: str) -> bool {
 /// a limit.
 priv const SUGGESTION_BUDGET: u64 = 20000000
 
-/// The error about a name that no context has, as a summary and a detail.
-priv fn unknown_variable(s: Scope, name: str, mut budget: u64) -> Problem {
+/// The error about a name that no context has, as a summary and a detail. If
+/// `hides_chosen`, it does not suggest a name that a function chose. See
+/// [[hides_chosen_names]].
+priv fn unknown_variable(s: Scope, name: str, mut budget: u64, hides_chosen: bool) -> Problem {
     if s.first == s.added.len() && !allows_variables(s.context) { return Problem { summary: "Variables not allowed", detail: "This expression cannot use variables." } }
     let detail = "There is no variable with the name \"$name\"."
-    if similar_variable(s, name, mut budget) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+    if similar_variable(s, name, mut budget, hides_chosen) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
     Problem { summary: "Unknown variable", detail }
 }
 
 /// The name of a variable that is almost the same: the first one by the order
 /// of the text, from the nearest context that has one.
-priv fn similar_variable(s: Scope, name: str, mut budget: u64) -> Option<str> {
+priv fn similar_variable(s: Scope, name: str, mut budget: u64, hides_chosen: bool) -> Option<str> {
+    if budget == 0 { return .None }
     let i = s.added.len()
     while i > s.first {
         i = i - 1
+        if hides_chosen && s.added[i].chosen_by.is_some() { budget = budget - 1; if budget == 0 { return .None }; continue }
         if first_similar(name, s.added[i].values.keys_view(), mut budget) is .Some(other) { return .Some(other) }
         if budget == 0 { return .None }
     }

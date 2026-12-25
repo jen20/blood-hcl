@@ -120,7 +120,9 @@ priv fn step_to_element(move v: cty.ValueView, key: cty.Value) -> Option<cty.Pat
     if ty is .Set(_) { fail invalid_index("The elements of a set have no keys, so an expression can use only all of them together.") }
     if !(ty is .List(_) | .Tuple(_) | .Map(_) || ty.is_object()) { fail invalid_index("This value has no elements.") }
     let want: cty.Type = if ty is .List(_) | .Tuple(_) { .Number } else { .String }
-    let k = key.clone().convert(want) catch { e => fail invalid_index("The key does not fit this value: $e.") }
+    // The reason would be about the value of the key, which can be a secret.
+    let kind = if want is .Number { "a number" } else { "a string" }
+    let k = key.clone().convert(want) ?? { fail invalid_index("The key must be $kind, or a value that converts to one.") }
     if ty.is_object() {
         if !k.is_known() { return .None }
         let (bare, _) = k.unmark()

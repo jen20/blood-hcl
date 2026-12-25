@@ -97,7 +97,8 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
     let Found { value: yes_value, problems: yes_problems, is_plain: yes_plain } = pop_result(mut ev)
     let Found { value: asked, problems: test_problems } = pop_result(mut ev)
     let .Some(how) = agree(yes_value, no_value) else {
-        let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
+        let shows = reveal(mut ev, e, scope, [yes, no])
+        let detail = type_mismatch(yes_value.type_of(), no_value.type_of(), shows)
         let span = e.nodes[yes].span.to(e.nodes[no].span)
         let problems = problem_about(mut ev, e, scope, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
@@ -122,7 +123,8 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
         .TypeOfYes => if is_yes { yes_bare } else { null_of(yes_bare, yes_plain) },
         .Unified(u) => u.convert(if is_yes { 0 } else { 1 }, if is_yes { yes_bare } else { no_bare }) catch {
             err => {
-                let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
+                let reason = shown_reason(reveal(mut ev, e, scope, [yes, no]), err, u.ty)
+                let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $reason."
                 let found = problem_about(mut ev, e, scope, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
                 problems = join_problems(mut ev.problems, problems, found)
                 cty.Value.unknown(u.ty.clone())

@@ -2,17 +2,23 @@
 namespace hcl
 
 /// Converts an operand to the type that an operator needs. None is any type.
-priv fn convert_operand(move v: cty.Value, want: Option<cty.Type>, side: str) -> cty.Value from {} fails { Problem } {
+priv fn convert_operand(move v: cty.Value, want: Option<cty.Type>) -> cty.Value from {} fails { cty.PathError } {
     let .Some(ty) = want else { return v }
-    v.convert(ty) catch { e => fail Problem { summary: "Invalid operand", detail: "The $side operand does not have a type that fits: $e." } }
+    v.convert(ty)?
+}
+
+/// The error about the type of an operand. `side` says which one it is.
+priv fn unfit_operand(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, operand: u64, side: str, err: cty.PathError, want: Option<cty.Type>) -> u64 {
+    let reason = shown_reason(reveal(mut ev, e, scope, [operand]), err, want ?? cty.Type.Dynamic)
+    problem_about(mut ev, e, scope, operand, Problem { summary: "Invalid operand", detail: "The $side operand does not have a type that fits: $reason." }, e.nodes[operand].span, .Some(node))
 }
 
 priv fn apply_unary_node(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, op: UnaryOperator, operand: u64) -> Found from {} {
     let Found { value, problems } = pop_result(mut ev)
     let ty: cty.Type = if op == .Not { .Bool } else { .Number }
-    let v = convert_operand(value, .Some(ty.clone()), "only") catch {
-        Problem { summary, detail } => {
-            let found = problem_about(mut ev, e, scope, operand, Problem { summary, detail }, e.nodes[operand].span, .Some(node))
+    let v = convert_operand(value, .Some(ty.clone())) catch {
+        err => {
+            let found = unfit_operand(mut ev, e, scope, node, operand, "only", err, .Some(ty.clone()))
             return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, problems, found) }
         }
     }
@@ -31,15 +37,15 @@ priv fn apply_binary_node(mut ev: Evaluator, e: Expression, scope: Scope, node: 
     let Found { value: left_value, problems: left_problems } = pop_result(mut ev)
     // The errors of the conversions come before those of the operands.
     let unfit: u64 = 0
-    let a = convert_operand(left_value, operand_type(op), "left") catch {
-        Problem { summary, detail } => {
-            unfit = problem_about(mut ev, e, scope, left, Problem { summary, detail }, e.nodes[left].span, .Some(node))
+    let a = convert_operand(left_value, operand_type(op)) catch {
+        err => {
+            unfit = unfit_operand(mut ev, e, scope, node, left, "left", err, operand_type(op))
             cty.Value.unknown(.Dynamic)
         }
     }
-    let b = convert_operand(right_value, operand_type(op), "right") catch {
-        Problem { summary, detail } => {
-            let found = problem_about(mut ev, e, scope, right, Problem { summary, detail }, e.nodes[right].span, .Some(node))
+    let b = convert_operand(right_value, operand_type(op)) catch {
+        err => {
+            let found = unfit_operand(mut ev, e, scope, node, right, "right", err, operand_type(op))
             unfit = join_problems(mut ev.problems, unfit, found)
             cty.Value.unknown(.Dynamic)
         }

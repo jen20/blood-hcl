@@ -224,9 +224,9 @@ test "a diagnostic about JSON does not show a marked name" {
     let twice = parse_json_expression(b"{\"${secret}\": 1, \"${secret}\": 2}", "f", .initial()).get()?.value(ctx)
     assert twice.value.is_marked()
     assert twice.diagnostics.items.len() == 1
-    assert twice.diagnostics.items[0].detail == "An attribute with this name is already at f:1,2-13."
+    assert twice.diagnostics.items[0].detail == "There is already a value for one of the attributes at f:1,2-13."
     let open = parse_json_expression(b"{\"${open}\": 1, \"${open}\": 2}", "f", .initial()).get()?.value(ctx)
-    assert open.diagnostics.items[0].detail == "An attribute with the name \"name\" is already at f:1,2-11."
+    assert open.diagnostics.items[0].detail == "There is already a value for the attribute \"name\" at f:1,2-11."
     let wrong = parse_json_expression(b"{\"${wrong}\": 1}", "f", .initial()).get()?.value(ctx)
     assert wrong.diagnostics.items.len() == 1
     assert !wrong.diagnostics.items[0].detail.contains("password")

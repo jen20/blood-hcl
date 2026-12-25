@@ -172,8 +172,8 @@ priv fn apply_json_object(mut ev: Evaluator, e: Expression, scope: Scope, node: 
         let name = match move name_from(move key, false, mut marks) {
             .Name(name) => move name,
             .Unknown => { known = false; continue },
-            .Bad { problem, .. } => {
-                let Problem { detail, .. } = move problem
+            bad => {
+                let Problem { detail, .. } = key_problem(mut ev, e, scope, place, bad)
                 // As in Go, the expression of the diagnostic is the value.
                 let own = problem_about(mut ev, e, scope, items[2 * i + 1], Problem { summary: "Invalid object key expression", detail }, e.nodes[place].span, .None)
                 problems = join_problems(mut ev.problems, problems, own)
@@ -181,9 +181,8 @@ priv fn apply_json_object(mut ev: Evaluator, e: Expression, scope: Scope, node: 
             },
         }
         if places.lookup_str(name) is .Some(before) {
-            // The name can come from a value with marks.
-            let what = if marks.is_empty() && scope.hidden == 0 { "An attribute with the name \"$name\"" } else { "An attribute with this name" }
-            let problem = Problem { summary: "Duplicate object attribute", detail: "$what is already at ${node_range(e, before)}." }
+            let what = shown_attribute(reveal(mut ev, e, scope, [before, place]), name)
+            let problem = Problem { summary: "Duplicate object attribute", detail: "There is already a value for $what at ${node_range(e, before)}." }
             let own = problem_about(mut ev, e, scope, node, move problem, e.nodes[place].span, .None)
             problems = join_problems(mut ev.problems, problems, own)
             continue

@@ -127,10 +127,11 @@ priv fn try_condition(mut ev: Evaluator, e: Expression, scope: Scope, node: u64,
     let Found { value, problems } = move found
     ev.fors[last].problems = join_problems(mut ev.problems, ev.fors[last].problems, problems)
     let condition = nodes.condition ?? nodes.value
-    let is_null = value.is_null()
     let marks = cty.Marks.new()
-    if test_result(move value, false, mut marks) is .Bad(detail) {
-        report_in_for(mut ev, e, scope, node, condition, Problem { summary: if is_null { "Condition is null" } else { "Invalid 'for' condition" }, detail })
+    let result = test_result(move value, false, mut marks)
+    if result is .Null | .WrongType(_) {
+        let detail = condition_detail(mut ev, e, scope, condition, result)
+        report_in_for(mut ev, e, scope, node, condition, Problem { summary: if result is .Null { "Condition is null" } else { "Invalid 'for' condition" }, detail })
     } else if problems == 0 {
         // The marks of this result count only if there are no elements to test.
         if !ev.fors[last].collection.is_known() { ev.fors[last].marks.add(marks) }
@@ -187,18 +188,25 @@ priv fn evaluate_element(node: u64, nodes: ForNodes, has_key: bool, mut steps: V
 }
 
 /// What a condition says about an element.
-priv enum TestResult { Include, Skip, Unknown, Bad(str) }
+priv enum TestResult { Include, Skip, Unknown, Null, WrongType(cty.PathError) }
 
 /// Reads the value of a condition, and adds its marks to `marks`. As in Go, an
 /// unknown value of a wrong type is not an error if `lenient`.
 priv fn test_result(move v: cty.Value, lenient: bool, mut marks: cty.Marks) -> TestResult from {} {
-    if v.is_null() { return .Bad("The condition cannot be null.") }
+    if v.is_null() { return .Null }
     let (bare, own) = v.unmark()
     marks.add(own)
     if lenient && !bare.is_known() { return .Unknown }
-    let answer = bare.convert(.Bool) catch { err => { return .Bad("The condition must be a bool, or a value that converts to one: $err.") } }
+    let answer = bare.convert(.Bool) catch { err => { return .WrongType(err) } }
     if !answer.is_known() { return .Unknown }
     if answer.as_bool() ?? false { .Include } else { .Skip }
+}
+
+/// What is wrong with the condition at a node.
+priv fn condition_detail(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, bad: TestResult) -> str {
+    let .WrongType(err) = bad else { return "The condition cannot be null." }
+    let reason = shown_reason(reveal(mut ev, e, scope, [node]), err, .Bool)
+    "The condition must be a bool, or a value that converts to one: $reason."
 }
 
 /// Whether the loop needs the key and the value of the current element.
@@ -208,8 +216,9 @@ priv fn test_element(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, 
         .Include => true,
         .Skip => false,
         .Unknown => { ev.fors[last].known = false; false },
-        .Bad(detail) => {
+        bad => {
             // Only the first problem of this kind is of use.
+            let detail = condition_detail(mut ev, e, scope, nodes.condition ?? node, bad)
             if std.mem.replace(mut ev.fors[last].known, false) { report_in_for(mut ev, e, scope, node, nodes.condition ?? node, Problem { summary: "Invalid 'for' condition", detail }) }
             false
         },
@@ -222,8 +231,8 @@ priv fn read_key(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, node
     match move name_from(move value, true, mut ev.fors[last].marks) {
         .Name(name) => { ev.fors[last].key = move name; true },
         .Unknown => { ev.fors[last].known = false; false },
-        .Bad { problem, .. } => {
-            let Problem { detail, .. } = move problem
+        bad => {
+            let Problem { detail, .. } = key_problem(mut ev, e, scope, nodes.key ?? node, bad)
             if std.mem.replace(mut ev.fors[last].known, false) { report_in_for(mut ev, e, scope, node, nodes.key ?? node, Problem { summary: "Invalid object key", detail }) }
             false
         },

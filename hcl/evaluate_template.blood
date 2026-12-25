@@ -120,7 +120,13 @@ priv fn add_result(mut ev: Evaluator, e: Expression, scope: Scope, template: u64
     add_marks(mut ev.writer.texts[top].marks, marks)
     // After this, the evaluation goes on only to find the other errors.
     if !bare.is_known() { ev.writer.texts[top].known = false; return }
-    let text = bare.convert(.String) catch { err => { reject_part(mut ev, e, scope, template, part, "A template cannot contain this value: $err."); return } }
+    let text = bare.convert(.String) catch {
+        err => {
+            let reason = shown_reason(reveal(mut ev, e, scope, [part]), err, .String)
+            reject_part(mut ev, e, scope, template, part, "A template cannot contain this value: $reason.")
+            return
+        }
+    }
     if !ev.writer.texts[top].known || ev.writer.texts[top].problems != 0 { return }
     if (try text.as_str()) is .Ok(s) { ev.writer.buffer.push_str(s) }
 }

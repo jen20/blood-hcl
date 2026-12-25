@@ -63,6 +63,28 @@ pub fn ValueView.unmark(move v: ValueView, mut marks: Marks) -> ValueView from {
 /// Whether the value or a value in it has a mark.
 pub fn ValueView.contains_marks(move v: ValueView) -> bool { any_marks(v, .None) }
 
+/// The same as [[ValueView.contains_marks]], with a limit for the number of
+/// values to look at. It takes that number from `budget`. After the budget is
+/// empty, the answer is always true.
+///
+/// A caller that asks again for each level of a deep value can use one budget
+/// for all levels, so that the time does not grow with the square of the depth.
+pub fn ValueView.contains_marks_within(move v: ValueView, mut budget: u64) -> bool {
+    let .Stored(d) = v.data else { return false }
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        if budget == 0 { return true }
+        budget = budget - 1
+        let step = steps.pop() ?? { break }
+        if step.data is .Marked { .. } { return true }
+        let before = steps.len()
+        push_markable(step.data, mut steps)
+        // A list can have more elements than the rest of the budget.
+        if steps.len() - before > budget { budget = 0 }
+    }
+    false
+}
+
 /// Whether the value itself has the mark.
 pub fn ValueView.has_mark(move v: ValueView, mark: str) -> bool {
     match own_marks(v) { .Some(own) => own.contains(mark), .None => false }

@@ -449,3 +449,43 @@ test "a caller uses a part of a specification" {
     let result = content.decode_with<Body, NoFunctions, NoActions>(body_of("a = 5\n"), EvalContext.new(), NoFunctions {}, mut NoActions {})
     assert show_decoded(result)? == "n:5"
 }
+
+/// Functions that quote their argument, or the names in its type, in the error.
+priv struct TellingActions { unused: u8 = 0 }
+
+impl SpecActions for TellingActions {
+    fn call(mut _a: TellingActions, name: str, move v: cty.Value) -> cty.Value fails { cty.CallError } {
+        let text = std.text.join(texts_in(v), " ")
+        if name == "argument" { fail cty.CallError.argument(0, "bad $text") }
+        if name == "null" { return cty.Value.null(v.type_of().to_owned()) }
+        fail cty.CallError.failed("bad $text")
+    }
+}
+
+/// The details of a decode with [[TellingActions]].
+priv fn details_of_calls(spec: Spec, source: str) -> str from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("secret", cty.Value.string("hunter2").with_mark("m"))
+    variables.insert("open", cty.Value.string("name"))
+    let result = spec.decode_with<TestBody, OnValues<DropMarks>, TellingActions>(TestBody { inner: body_of(source) }, EvalContext.of(move variables), OnValues { set: DropMarks {} }, mut TellingActions {})
+    std.text.join([d.detail.clone() for d in result.diagnostics.items], "|")
+}
+
+test "the error of a function in a specification does not show a value with marks" {
+    let hidden = "Decoder transform returned an error: $HIDDEN_REASON."
+    for name in ["failed", "argument"] {
+        let spec = Spec.attribute("a", .Dynamic).call(name)
+        assert details_of_calls(spec, "a = open\n") == "Decoder transform returned an error: bad name."
+        assert details_of_calls(spec, "a = { (open) = 1 }\n").contains("bad name")
+        // The last ones have no marks, but their types have the name.
+        for value in ["secret", "[secret]", "{ (secret) = 1 }", "drop({ (secret) = 1 })", "true ? null : { (secret) = 1 }"] { assert details_of_calls(spec, "a = $value\n") == hidden }
+        // The first function takes the marks off.
+        assert details_of_calls(Spec.attribute("a", .Dynamic).call("null").call(name), "a = { (secret) = 1 }\n") == hidden
+        assert details_of_calls(Spec.tuple([Spec.attribute("a", .Dynamic), Spec.attribute("c", .Dynamic)]).call(name), "a = 1\nc = drop({ (secret) = 1 })\n") == hidden
+        assert details_of_calls(Spec.expression(parsed("drop({ (secret) = 1 })")?).call(name), "") == hidden
+        // The label has no marks, but its block has.
+        let label = Spec.block("b", Spec.tuple([Spec.label(0, "k").call(name), Spec.attribute("marked", .Number)]))
+        assert details_of_calls(label, "b \"open\" {\n}\n").contains("bad open")
+        assert details_of_calls(label, "b \"hunter2\" {\n marked = 1\n}\n") == hidden
+    }
+}

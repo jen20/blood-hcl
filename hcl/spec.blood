@@ -301,6 +301,9 @@ pub fn Spec.as_view(s: Spec) -> SpecView from { s } { SpecView { of: s, node: to
 pub trait SpecActions {
     /// Runs the function of a [[Spec.call]]. For functions of a
     /// [[cty.FunctionSet]], use [[cty.call_named]].
+    ///
+    /// If the value has marks, or can have a name from a marked key, the
+    /// diagnostic does not show the message of the error.
     fn call(mut _a: Self, name: str, move _v: cty.Value) -> cty.Value from {} fails { cty.CallError } { fail cty.CallError.failed("there is no function with the name \"$name\"") }
 
     /// The type of the result of [[SpecActions.call]] for a value of this type.

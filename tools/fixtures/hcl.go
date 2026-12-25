@@ -56,6 +56,8 @@ func hclFixtures(dir, only string) error {
 		"../file/testdata/files.tsv":           hclFiles,
 		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
+		"../write/testdata/values.tsv":         hclValues(26, 1500),
+		"../write/testdata/encodings.tsv":      hclEncodings(26, 60),
 	} {
 		if only != "" && only != filepath.Base(path) {
 			continue

@@ -37,6 +37,12 @@ namespace hcl
 /// The `T` in a `Map<str, T>` is an [[Expression]], an [[Attribute]] or a
 /// [[cty.Convertible]].
 ///
+/// [[encode]] makes attributes and blocks from the struct again, and `hcl.write`
+/// writes them. These fields write nothing: an [[Expression]] or an [[Attribute]],
+/// `remain` with these or a [[KeptBody]], `body`, a range, and `skip`. A `remain`
+/// with another struct or other values writes them in the place of the field. An
+/// attribute that is none writes nothing, but `null` if the field has a default.
+///
 /// A struct can contain itself as `Vec<Self>` or `Option<Box<Self>>` blocks. The
 /// decoder does not call itself for them, so they can nest to any depth. The
 /// derive refuses a struct that contains itself in any other way, also through
@@ -52,7 +58,9 @@ namespace hcl
     std.Option, hcl.plan_attribute, hcl.plan_expression, hcl.plan_label, hcl.plan_blocks, hcl.plan_body, hcl.plan_body_values, hcl.plan_body_attributes, hcl.plan_kept_body, hcl.finish_struct,
     hcl.field_value, hcl.set_field, hcl.attribute_field, hcl.expression_field, hcl.optional_expression_field, hcl.whole_attribute_field, hcl.optional_whole_attribute_field, hcl.label_field,
     hcl.optional_range_field, hcl.range_field, hcl.blocks_field, hcl.block_field, hcl.optional_block_field, hcl.boxed_block_field, hcl.optional_boxed_block_field, hcl.own_blocks_field, hcl.own_block_field,
-    hcl.kept_body_field, hcl.body_field, hcl.body_attributes_field, hcl.body_attribute_map_field, hcl.body_expression_map_field, hcl.body_values_field,
+    hcl.kept_body_field, hcl.body_field, hcl.body_attributes_field, hcl.body_attribute_map_field, hcl.body_expression_map_field, hcl.body_values_field, hcl.encode_attribute,
+    hcl.encode_optional_attribute, hcl.encode_label, hcl.encode_blocks, hcl.encode_block, hcl.encode_optional_block, hcl.encode_boxed_block, hcl.encode_optional_boxed_block, hcl.encode_own_blocks,
+    hcl.encode_own_block, hcl.lend_block, hcl.lend_boxed_block, hcl.no_block, hcl.encode_rest, hcl.encode_rest_values,
 ])
 pub trait Decode {
     /// A name that no other type has.
@@ -63,6 +71,14 @@ pub trait Decode {
 
     /// Makes the struct from the current body of the decoder.
     fn from_body(mut d: StructDecoder, mut own: OwnBlocks<Self>) -> Self from {} fails { NoStruct };
+
+    /// Adds the fields to the current body of the encoder. For the blocks of the
+    /// same type as the struct, it adds only their number.
+    fn encode_fields(x: Self, mut e: StructEncoder) fails { EncodeError };
+
+    /// Lends the block with the index `i` of a field. `field` counts only the
+    /// fields with blocks of the same type as the struct.
+    fn own_block(x: Self, field: u64, i: u64) -> Option<view Self> from { x };
 }
 
 /// What `@hcl.Decode(..)` can set on a field. See [[Decode]].
@@ -135,22 +151,22 @@ priv fn has_type_parameter(s: std.meta.Schema, start: std.meta.Ty) -> bool {
     false
 }
 
-/// How a struct has the blocks of a type: the function that reads them, the type
-/// of the struct for each block, and whether there can be only one block.
-priv struct BlockShape { read: str, item: std.meta.Ty, only_first: bool, own: bool }
+/// How a struct has the blocks of a type: the functions that read and write them,
+/// the type of the struct for each block, and whether there can be only one block.
+priv struct BlockShape { read: str, write: str, item: std.meta.Ty, only_first: bool, own: bool }
 
 priv fn block_shape(s: std.meta.Schema, f: std.meta.Field) -> BlockShape {
-    let shape = BlockShape { read: "hcl.block_field", item: f.ty, only_first: true, own: false }
+    let shape = BlockShape { read: "hcl.block_field", write: "hcl.encode_block", item: f.ty, only_first: true, own: false }
     if std.meta.instance_item(s, f.ty, "std.Vec") is .Some(item) {
-        shape = BlockShape { read: "hcl.blocks_field", item, only_first: false, own: false }
-        if is_target(s, item) { return BlockShape { read: "hcl.own_blocks_field", item, only_first: false, own: true } }
+        shape = BlockShape { read: "hcl.blocks_field", write: "hcl.encode_blocks", item, only_first: false, own: false }
+        if is_target(s, item) { return BlockShape { read: "hcl.own_blocks_field", write: "hcl.encode_own_blocks", item, only_first: false, own: true } }
     } else if std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner) {
-        shape = BlockShape { read: "hcl.optional_block_field", item: inner, only_first: true, own: false }
+        shape = BlockShape { read: "hcl.optional_block_field", write: "hcl.encode_optional_block", item: inner, only_first: true, own: false }
         if std.meta.instance_item(s, inner, "std.Box") is .Some(item) {
-            shape = BlockShape { read: "hcl.optional_boxed_block_field", item, only_first: true, own: false }
-            if is_target(s, item) { return BlockShape { read: "hcl.own_block_field", item, only_first: true, own: true } }
+            shape = BlockShape { read: "hcl.optional_boxed_block_field", write: "hcl.encode_optional_boxed_block", item, only_first: true, own: false }
+            if is_target(s, item) { return BlockShape { read: "hcl.own_block_field", write: "hcl.encode_own_block", item, only_first: true, own: true } }
         }
-    } else if std.meta.instance_item(s, f.ty, "std.Box") is .Some(item) { shape = BlockShape { read: "hcl.boxed_block_field", item, only_first: true, own: false } }
+    } else if std.meta.instance_item(s, f.ty, "std.Box") is .Some(item) { shape = BlockShape { read: "hcl.boxed_block_field", write: "hcl.encode_boxed_block", item, only_first: true, own: false } }
     shape
 }
 
@@ -214,8 +230,18 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
         let finish = std.meta.declared_use(s, "hcl.finish_struct")?
         let field_value = std.meta.declared_use(s, "hcl.field_value")?
         let set_field = std.meta.declared_use(s, "hcl.set_field")?
+        let types = names_of(s, "block")?
         let first = std.meta.param(mut b, 0)
         let second = std.meta.param(mut b, 1)
+        let third = std.meta.param(mut b, 2)
+        let writes: Vec<std.meta.Expr> = []
+        let nothing = std.meta.declared_use(s, "hcl.no_block")?
+        let own_ty = std.meta.push_ty(mut b, std.meta.TyNode.SelfType)
+        let own_block = quote { $(nothing)<$(own_ty)>() }
+        let own_count: u64 = 0
+        // The names that the rest of the body cannot have.
+        let taken_attributes = [std.meta.str_lit(mut b, x) for x in attributes]
+        let taken_types = [std.meta.str_lit(mut b, x) for x in types]
         let plans: Vec<std.meta.Expr> = []
         // The reads of the fields in the order of their diagnostics: the bodies,
         // then the attributes, then the blocks. The ranges come first, because an
@@ -264,6 +290,8 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     let plan = std.meta.declared_use(s, "hcl.plan_attribute")?
                     let get = std.meta.declared_use(s, "hcl.attribute_field")?
                     plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $key, $has_default) })
+                    let write = std.meta.declared_use(s, if inner.is_none() { "hcl.encode_attribute" } else { "hcl.encode_optional_attribute" })?
+                    writes.push(if inner.is_none() { quote { $(write)<$(ty)>(mut $second, $key, $first.$(f.name))? } } else { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name), $has_default)? } })
                     quote { $(get)<$(ty)>(mut $first, $at, $has_default) }
                 }
             } else if kind == "label" {
@@ -272,6 +300,8 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                 label = label + 1
                 let plan = std.meta.declared_use(s, "hcl.plan_label")?
                 plans.push(quote { $(plan)(mut $first, $second, $key) })
+                let write = std.meta.declared_use(s, "hcl.encode_label")?
+                writes.push(quote { $(write)(mut $second, $first.$(f.name)) })
                 let get = std.meta.declared_use(s, "hcl.label_field")?
                 quote { $(get)($first, $at) }
             } else if shape is .Some(blocks) {
@@ -282,6 +312,14 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                 let only_first = std.meta.bool_lit(mut b, blocks.only_first)
                 let plan = std.meta.declared_use(s, "hcl.plan_blocks")?
                 plans.push(quote { $(plan)<$(item)>(mut $first, $second, $key, $only_first) })
+                let write = std.meta.declared_use(s, blocks.write)?
+                if blocks.own {
+                    let field = std.meta.u64_lit(mut b, own_count)
+                    own_count = own_count + 1
+                    let lend = std.meta.declared_use(s, if blocks.only_first { "hcl.lend_boxed_block" } else { "hcl.lend_block" })?
+                    own_block = quote { if $second == $field { $(lend)<$(item)>($first.$(f.name), $third) } else { $own_block } }
+                }
+                writes.push(if blocks.own { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name)) } } else { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name))? } })
                 let get = std.meta.declared_use(s, blocks.read)?
                 if blocks.own { quote { $(get)<$(item)>(mut $first, mut $second, $at, $has_default) } } else { quote { $(get)<$(item)>(mut $first, $at, $has_default) } }
             } else if kind == "remain" || kind == "body" {
@@ -296,6 +334,10 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                 } else if std.meta.has_impl(s, ty) {
                     let plan = std.meta.declared_use(s, "hcl.plan_body")?
                     plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $whole) })
+                    if kind == "remain" {
+                        let write = std.meta.declared_use(s, "hcl.encode_rest")?
+                        writes.push(quote { $(write)<$(ty)>(mut $second, $first.$(f.name), [..$taken_attributes], [..$taken_types])? })
+                    }
                     let get = std.meta.declared_use(s, "hcl.body_field")?
                     quote { $(get)<$(ty)>(mut $first, $whole) }
                 } else {
@@ -310,6 +352,10 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     } else {
                         let plan = std.meta.declared_use(s, "hcl.plan_body_values")?
                         plans.push(quote { $(plan)<$(item)>(mut $first, $second, $whole) })
+                        if kind == "remain" {
+                            let write = std.meta.declared_use(s, "hcl.encode_rest_values")?
+                            writes.push(quote { $(write)<$(item)>(mut $second, $first.$(f.name), [..$taken_attributes], [..$taken_types])? })
+                        }
                         let get = std.meta.declared_use(s, "hcl.body_values_field")?
                         quote { $(get)<$(item)>(mut $first, $whole) }
                     }
@@ -346,7 +392,6 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
             }
         }
         let record = std.meta.quote_record(mut b, s.target, inits)
-        let own_ty = std.meta.push_ty(mut b, std.meta.TyNode.SelfType)
         let steps = move ranges
         steps.append_move(move whole_body)
         steps.append_move(move bodies)
@@ -360,6 +405,8 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
             std.meta.ImplFn { name: "type_name", overflow: .Default, body: quote { $path.clone() } },
             std.meta.ImplFn { name: "add_fields", overflow: .Default, body: std.meta.block_stmts(mut b, plans) },
             std.meta.ImplFn { name: "from_body", overflow: .Default, body: std.meta.seq(mut b, steps, made) },
+            std.meta.ImplFn { name: "own_block", overflow: .Default, body: own_block },
+            std.meta.ImplFn { name: "encode_fields", overflow: .Default, body: std.meta.block_stmts(mut b, writes) },
         ])
     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
 }

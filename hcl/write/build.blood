@@ -1,0 +1,138 @@
+/// Expressions from the tokens of their parts.
+///
+/// Nothing checks the tokens of a part, so the caller must make sure that they
+/// are a valid expression. The results have the canonical layout.
+namespace hcl.write
+
+/// The token of a name, such as that of a variable or the key of an object.
+pub fn Tokens.identifier(name: str) -> Tokens from {} fails { EditError } {
+    check_name(name)?
+    Tokens { items: [Token { kind: .Ident, bytes: bytes_of(name) }] }
+}
+
+/// A variable and its steps, such as `a.b[0]`.
+pub fn Tokens.from_traversal(from: hcl.Traversal) -> Tokens from {} fails { EditError } {
+    let all = Tokens.identifier(from.root)?
+    push_steps(mut all.items, from.steps)?
+    all.format()
+    all
+}
+
+/// Only the steps, such as `.b[0]`. They can come after the tokens of another
+/// expression, to read a part of its value.
+pub fn Tokens.from_steps(steps: [hcl.TraversalStep]) -> Tokens from {} fails { EditError } {
+    let all = Tokens { items: [] }
+    push_steps(mut all.items, steps)?
+    all.format()
+    all
+}
+
+/// A tuple with these elements, such as `[a, b]`.
+pub fn Tokens.tuple(move elements: Vec<Tokens>) -> Tokens {
+    let all = Tokens { items: [] }
+    push_token(mut all.items, .OBrack, "[")
+    push_list(mut all.items, move elements)
+    push_token(mut all.items, .CBrack, "]")
+    all.format()
+    all
+}
+
+/// An item of an object. A key that is only a name, such as `a`, stands for the
+/// name itself. To use the value of the variable, put it in parentheses.
+pub struct ItemTokens { pub key: Tokens, pub value: Tokens }
+
+/// An object with these items, each one on its own line.
+pub fn Tokens.object(move items: Vec<ItemTokens>) -> Tokens {
+    let all = Tokens { items: [] }
+    push_token(mut all.items, .OBrace, "{")
+    if items.len() > 0 { push_token(mut all.items, .Newline, "\n") }
+    for item in move items {
+        let ItemTokens { key, value } = move item
+        push_part(mut all.items, move key)
+        push_token(mut all.items, .Equal, "=")
+        push_part(mut all.items, move value)
+        push_token(mut all.items, .Newline, "\n")
+    }
+    push_token(mut all.items, .CBrace, "}")
+    all.format()
+    all
+}
+
+/// A call of a function, such as `f(a, b)`. The name can have namespaces, as in
+/// `a::f`.
+pub fn Tokens.call(name: str, move arguments: Vec<Tokens>) -> Tokens from {} fails { EditError } {
+    let all = open_call(name)?
+    push_list(mut all.items, move arguments)
+    push_token(mut all.items, .CParen, ")")
+    all.format()
+    all
+}
+
+/// The same as [[Tokens.call]], but the call has `...` after the last argument.
+/// So each element of that argument is an argument.
+pub fn Tokens.call_expanding(name: str, move arguments: Vec<Tokens>) -> Tokens from {} fails { EditError } {
+    if arguments.len() == 0 { fail EditError.NoArgument }
+    let all = open_call(name)?
+    push_list(mut all.items, move arguments)
+    push_token(mut all.items, .Ellipsis, "...")
+    push_token(mut all.items, .CParen, ")")
+    all.format()
+    all
+}
+
+priv fn open_call(name: str) -> Tokens from {} fails { EditError } {
+    let all = Tokens { items: [] }
+    for part in name.split("::") {
+        check_name(part)?
+        if all.items.len() > 0 { push_token(mut all.items, .DoubleColon, "::") }
+        push_token(mut all.items, .Ident, part)
+    }
+    push_token(mut all.items, .OParen, "(")
+    all
+}
+
+/// Adds the tokens of a part. [[Tokens.lex]] gives an `EOF` token at the end, which
+/// has no place in the middle.
+priv fn push_part(mut out: Vec<Token>, move part: Tokens) { for t in move part.items { if t.kind != .EOF { out.push(move t) } } }
+
+/// Adds the parts with commas between them.
+priv fn push_list(mut out: Vec<Token>, move parts: Vec<Tokens>) {
+    let is_first = true
+    for part in move parts {
+        if !is_first { push_token(mut out, .Comma, ",") }
+        is_first = false
+        push_part(mut out, move part)
+        // The marker of a heredoc must be the last token of its line.
+        if out.len() > 0 && out[out.len() - 1].kind == .CHeredoc { push_token(mut out, .Newline, "\n") }
+    }
+}
+
+priv fn push_steps(mut out: Vec<Token>, steps: [hcl.TraversalStep]) fails { EditError } {
+    for s in steps {
+        match s {
+            .Attribute { name, .. } => {
+                check_name(name)?
+                push_token(mut out, .Dot, ".")
+                push_token(mut out, .Ident, name)
+            },
+            .Index { key, .. } => {
+                push_token(mut out, .OBrack, "[")
+                push_key(mut out, key)?
+                push_token(mut out, .CBrack, "]")
+            },
+            .Splat { .. } => fail EditError.NoSyntax,
+        }
+    }
+}
+
+/// Adds the tokens of a key in brackets.
+priv fn push_key(mut out: Vec<Token>, key: cty.Value) fails { EditError } {
+    if (try key.as_str()) is .Ok(text) { push_quoted(mut out, text); return }
+    if (try key.as_number()) is .Err(_) { fail EditError.NoSyntax }
+    let text = key.clone().convert(.String) ?? { fail EditError.NoSyntax }
+    let digits = text.as_str() ?? { fail EditError.NoSyntax }
+    // An infinity has no digits, and the parser reads only literals without a sign
+    // as a key.
+    if !(digits[0..1] >= "0" && digits[0..1] <= "9") { fail EditError.NoSyntax }
+    push_token(mut out, .NumberLit, digits)
+}

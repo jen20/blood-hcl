@@ -1,0 +1,243 @@
+/// How a struct of the caller becomes attributes and blocks, and the functions
+/// that the derive of [[Decode]] calls for each field.
+///
+/// This gives the contents of the bodies as values. `hcl.write` makes the source
+/// from them.
+///
+/// It calls itself for a block of another type, so its depth is at most the
+/// number of types. For a block of the same type it does not: the structs that
+/// it did not look at yet are in a list.
+namespace hcl
+
+/// The contents of a struct with `@derive(hcl.Decode)`.
+pub struct EncodedStruct {
+    /// The first body is that of the struct. A body comes before the bodies in it.
+    pub bodies: Vec<EncodedBody>,
+}
+
+pub struct EncodedBody {
+    /// The labels of the block with this body.
+    pub labels: Vec<str>,
+    /// The attributes and blocks in the order of the fields.
+    pub items: Vec<EncodedItem>,
+}
+
+pub enum EncodedItem {
+    Attribute { name: str, value: cty.Value },
+    /// The blocks of one field, perhaps none. Their bodies are `count` ones that
+    /// come after each other in [[EncodedStruct.bodies]], from `first` on.
+    Blocks { type_name: str, first: u64, count: u64 },
+}
+
+/// A struct that cannot become a configuration.
+@derive(Eq)
+pub struct EncodeError {
+    /// The way to the body with the problem, from the outside to the inside.
+    pub blocks: Vec<BlockStep>,
+    /// The name of the attribute, or the type of the block.
+    pub name: str,
+    pub reason: EncodeReason,
+}
+
+/// A block of a field: its type, and its place among the blocks of the field.
+@derive(Eq)
+pub struct BlockStep { pub type_name: str, pub index: u64 }
+
+@derive(Eq)
+pub enum EncodeReason {
+    /// The name is not an identifier.
+    InvalidName,
+    /// A field for the rest of the body has the name of another field, so a decode
+    /// would give the value to that field.
+    NameTaken,
+    /// The attribute has no value, or the source cannot express it. The path
+    /// starts at the attribute.
+    Value { error: cty.PathError },
+}
+
+impl std.Show for EncodeError {
+    fn show(e: EncodeError, mut out: str) {
+        for b in e.blocks { out.push("${b.type_name}[${b.index}].") }
+        out.push("${e.name}: ")
+        match e.reason {
+            .InvalidName => out.push("the name is not an identifier"),
+            .NameTaken => out.push("another field of the struct has this name"),
+            .Value { error } => out.push("$error"),
+        }
+    }
+}
+
+/// An encode in progress. The functions of [[Decode]] that the derive writes use
+/// it, and nothing else must.
+pub struct StructEncoder {
+    priv bodies: Vec<EncodedBody>,
+    /// The body of the current struct.
+    priv at: u64,
+    /// Whether the current struct is the rest of the body of another one.
+    priv is_rest: bool,
+    /// For each field of the current struct with blocks of its own type, the first
+    /// body and the number of the blocks.
+    priv own: Vec<(u64, u64)>,
+}
+
+/// A struct that waits, and the place of its body.
+@derive(Copy)
+priv struct WaitingStruct<T> { value: view T, at: u64, is_rest: bool }
+
+/// Makes the attributes and blocks of a struct. A decode of them gives an equal
+/// struct again, apart from the fields that [[Decode]] names.
+pub fn encode<T: Decode + std.Storable>(x: T) -> EncodedStruct from {} fails { EncodeError } {
+    let e = StructEncoder { bodies: [], at: 0, is_rest: false, own: [] }
+    let at = add_bodies(mut e, 1)
+    encode_struct<T>(mut e, x, at, false)?
+    let StructEncoder { bodies, .. } = move e
+    EncodedStruct { bodies }
+}
+
+/// The error about an attribute or a block with this name in one of the bodies.
+pub fn EncodedStruct.error(all: EncodedStruct, body: u64, name: str, move reason: EncodeReason) -> EncodeError from {} { encode_error(all.bodies, body, name, move reason) }
+
+priv fn encode_error(bodies: [EncodedBody], body: u64, name: str, move reason: EncodeReason) -> EncodeError from {} {
+    let blocks: Vec<BlockStep> = []
+    let (at, i) = (body, body)
+    // The body around a body comes before it.
+    while i > 0 {
+        i = i - 1
+        for item in bodies[i].items {
+            if item is .Blocks { type_name, first, count } {
+                if at >= first && at - first < count {
+                    blocks.push(BlockStep { type_name: type_name.clone(), index: at - first })
+                    at = i
+                    break
+                }
+            }
+        }
+    }
+    blocks.reverse()
+    EncodeError { blocks, name: name.clone(), reason }
+}
+
+/// Encodes a struct, and all those of the same type in it.
+priv fn encode_struct<T: Decode + std.Storable>(mut e: StructEncoder, x: T, at: u64, is_rest: bool) fails { EncodeError } {
+    let outer = (e.at, e.is_rest)
+    let outer_own = std.mem.take(mut e.own)
+    let waiting: Vec<WaitingStruct<T>> = [WaitingStruct { value: x, at, is_rest }]
+    while (try waiting.pop()) is .Ok(next) {
+        e.at = next.at
+        e.is_rest = next.is_rest
+        Decode.encode_fields<T>(next.value, mut e)?
+        let own = std.mem.take(mut e.own)
+        for field in 0..own.len() {
+            let (first, count) = own[field]
+            for i in 0..count { if Decode.own_block<T>(next.value, field, i) is .Some(inner) { waiting.push(WaitingStruct { value: inner, at: first + i, is_rest: false }) } }
+        }
+    }
+    e.at = outer.0
+    e.is_rest = outer.1
+    e.own = move outer_own
+}
+
+/// Adds empty bodies, and gives the place of the first one.
+priv fn add_bodies(mut e: StructEncoder, count: u64) -> u64 {
+    let first = e.bodies.len()
+    for _ in 0..count { e.bodies.push(EncodedBody { labels: [], items: [] }) }
+    first
+}
+
+priv fn add_item(mut e: StructEncoder, move item: EncodedItem) {
+    let at = e.at
+    push_exact(mut e.bodies[at].items, move item)
+}
+
+priv fn add_blocks(mut e: StructEncoder, type_name: str, count: u64) -> u64 {
+    let first = add_bodies(mut e, count)
+    add_item(mut e, .Blocks { type_name: type_name.clone(), first, count })
+    first
+}
+
+pub fn encode_attribute<T: cty.Convertible>(mut e: StructEncoder, name: str, x: T) fails { EncodeError } {
+    let value = T.to_value(x) catch { error => fail encode_error(e.bodies, e.at, name, .Value { error }) }
+    add_item(mut e, .Attribute { name: name.clone(), value })
+}
+
+/// A field that is none has no attribute. If it has a default, it has a null
+/// value, because without an attribute it would become the default.
+pub fn encode_optional_attribute<T: cty.Convertible>(mut e: StructEncoder, name: str, x: Option<T>, has_default: bool) fails { EncodeError } {
+    if x is .Some(some) { encode_attribute<T>(mut e, name, some)? } else if has_default { add_item(mut e, .Attribute { name: name.clone(), value: cty.Value.null(T.implied_type()) }) }
+}
+
+/// Adds a label of the block. The rest of a body has no labels.
+pub fn encode_label(mut e: StructEncoder, text: str) {
+    let at = e.at
+    if !e.is_rest { push_exact(mut e.bodies[at].labels, text.clone()) }
+}
+
+pub fn encode_blocks<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, all: Vec<T>) fails { EncodeError } {
+    let first = add_blocks(mut e, type_name, all.len())
+    for i in 0..all.len() { encode_struct<T>(mut e, all[i], first + i, false)? }
+}
+
+pub fn encode_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: T) fails { EncodeError } {
+    let at = add_blocks(mut e, type_name, 1)
+    encode_struct<T>(mut e, x, at, false)?
+}
+
+pub fn encode_optional_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: Option<T>) fails { EncodeError } {
+    if x is .Some(some) { encode_block<T>(mut e, type_name, some)? } else { let _ = add_blocks(mut e, type_name, 0) }
+}
+
+pub fn encode_boxed_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: Box<T>) fails { EncodeError } { encode_block<T>(mut e, type_name, x.view())? }
+
+pub fn encode_optional_boxed_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: Option<Box<T>>) fails { EncodeError } {
+    if x is .Some(some) { encode_block<T>(mut e, type_name, some.view())? } else { let _ = add_blocks(mut e, type_name, 0) }
+}
+
+/// Adds the blocks of the same type as the struct itself. Their contents come
+/// after the struct is complete, through [[Decode.own_block]].
+pub fn encode_own_blocks<T>(mut e: StructEncoder, type_name: str, all: Vec<T>) {
+    let first = add_blocks(mut e, type_name, all.len())
+    e.own.push((first, all.len()))
+}
+
+pub fn encode_own_block<T>(mut e: StructEncoder, type_name: str, x: Option<Box<T>>) {
+    let count: u64 = if x.is_some() { 1 } else { 0 }
+    let first = add_blocks(mut e, type_name, count)
+    e.own.push((first, count))
+}
+
+pub fn lend_block<T>(all: Vec<T>, i: u64) -> Option<view T> from { all } { if i < all.len() { .Some(all[i]) } else { .None } }
+
+pub fn lend_boxed_block<T>(x: Option<Box<T>>, _i: u64) -> Option<view T> from { x } { match x { .Some(some) => lend_boxed<T>(some), .None => .None } }
+
+/// A view of the struct in a box. In the arm of the `match`, Blood 0.0.22 takes
+/// the box as a local value and does not lend its contents.
+priv fn lend_boxed<T>(x: view Box<T>) -> Option<view T> from { x } { .Some(x.view()) }
+
+pub fn no_block<T>() -> Option<view T> from {} { .None }
+
+/// Fails if an item from `from` on has the name of another field.
+priv fn check_rest(e: StructEncoder, from: u64, attributes: [str], types: [str]) fails { EncodeError } {
+    let items = e.bodies[e.at].items
+    for i in from..items.len() {
+        let taken: Option<str> = match items[i] {
+            .Attribute { name, .. } => if place_of(attributes, name).is_some() { .Some(name.clone()) } else { .None },
+            .Blocks { type_name, .. } => if place_of(types, type_name).is_some() { .Some(type_name.clone()) } else { .None },
+        }
+        if taken is .Some(name) { fail encode_error(e.bodies, e.at, name, .NameTaken) }
+    }
+}
+
+/// Adds the contents of another struct to the same body. `attributes` and
+/// `types` are the names of all the other fields.
+pub fn encode_rest<T: Decode + std.Storable>(mut e: StructEncoder, x: T, attributes: [str], types: [str]) fails { EncodeError } {
+    let (at, from) = (e.at, e.bodies[e.at].items.len())
+    encode_struct<T>(mut e, x, at, true)?
+    check_rest(e, from, attributes, types)?
+}
+
+/// Adds the attributes of a map to the same body.
+pub fn encode_rest_values<T: cty.Convertible>(mut e: StructEncoder, all: Map<str, T>, attributes: [str], types: [str]) fails { EncodeError } {
+    let from = e.bodies[e.at].items.len()
+    for name in all.keys_view() { if all.get_view(name) is .Some(x) { encode_attribute<T>(mut e, name, x)? } }
+    check_rest(e, from, attributes, types)?
+}

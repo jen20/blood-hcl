@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It reads the JSON syntax with `parse_json`, and the same schemas, specifications and structs work for both syntaxes. It writes diagnostics as text with the source lines and the variables. The package `hcl.file` decodes a file in one call. The `hcl.write` package edits and formats files in the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It reads the JSON syntax with `parse_json`, and the same schemas, specifications and structs work for both syntaxes. It writes diagnostics as text with the source lines and the variables. The package `hcl.file` decodes a file in one call. The `hcl.write` package edits and formats files in the native syntax, and writes values and structs as source, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it, and the struct can become a file again. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -57,6 +57,30 @@ fn update(src: [u8]) -> Vec<u8> fails { hcl.Diagnostics, hcl.write.EditError } {
 ```
 
 The file owns all its parts, and the functions give an ID of each part. After you remove a part, its ID gives the error `EditError.Removed`. `File.to_bytes` changes no spaces around your changes. `File.to_formatted_bytes` gives the whole file in the canonical layout.
+
+A new line ends with a line feed (LF), as in Go. This is so also in a file whose other lines end with a carriage return and a line feed (CRLF), and those lines do not change.
+
+## Write values and structs
+
+`NewExpression.from_value` gives the source of a `cty` value, and `File.from_struct` makes a file from a struct with `@derive(hcl.Decode)`:
+
+```blood
+@derive(hcl.Decode)
+struct Service { @hcl.Decode(label) name: str, port: u16, tags: Vec<str> = [] }
+
+@derive(hcl.Decode)
+struct Config { @hcl.Decode(block) service: Vec<Service> }
+
+fn write(config: Config, zone: cty.Value) -> Vec<u8> fails { hcl.EncodeError, hcl.write.EditError, cty.PathError } {
+    let file = hcl.write.File.from_struct<Config>(config)?
+    let _ = file.set_attribute(file.body(), "zone", hcl.write.NewExpression.from_value(zone)?)?
+    file.to_formatted_bytes()
+}
+```
+
+`File.append_struct` adds one struct as a block with its labels, and `File.set_contents` replaces the contents of a body. The functions `Tokens.tuple`, `Tokens.object`, `Tokens.call` and `Tokens.from_traversal` join the tokens of parts to a larger expression.
+
+A value with marks can be a secret, so it gives an error and its contents are never in the source. To write it, first take its marks off, for example with `cty.Value.unmark_deep`.
 
 ## Differences from the Go libraries
 
@@ -401,6 +425,27 @@ These differences are between `hcl.write.File` and the Go package `hclwrite`.
 - `File.kind` gives the value of a string, and not its tokens. An expression from `NewExpression.from_tokens` has the kind `Other` and no variables, as in Go.
 - A file keeps the memory of the parts that you removed until the file itself goes away.
 - `File.to_bytes` keeps a byte order mark at the start of the source. Go removes it, or writes three spaces if there is nothing after it.
+
+### Source of values
+
+These differences are between `Tokens.from_value` and `TokensForValue` in Go.
+
+- An unknown value, an infinity, a capsule and a value with marks give a `cty.PathError`, also inside another value. Go panics for an unknown value, a capsule and most values with marks. It writes a null value with marks as `null`.
+- A whole number that does not come back from its fewest digits has all its digits. For example, the float 1e23 becomes `99999999999999991611392`. Go writes a 1 with 23 zeros, which is another number.
+- A number with more digits than a number in a source can have (512 bits) gives an error. Go writes digits that give another number.
+- The key `for` has quotes if it is the first one of an object, and so does each key that starts with a byte order mark. The result of Go does not parse, or gives another key.
+- `Tokens.call` writes a name such as `a::f` as separate tokens, and refuses a name that is not an identifier. `Tokens.call_expanding` adds `...` after the last argument. In Go, the caller must add these tokens.
+- `Tokens.tuple` and the other functions that join parts drop the `EOF` token of a part, and put a newline after a heredoc.
+
+### Structs as source
+
+These differences are between `File.from_struct`, `File.set_contents` and `File.append_struct` and the functions of `gohcl` that encode.
+
+- A value that the source cannot express, or a name that is not an identifier, gives an `hcl.EncodeError` with the way to the block and the name of the attribute. Go panics, or writes the bad name. If there is an error, the file does not change.
+- A field with `remain` that is a struct or a `Map` of values writes its attributes and blocks in its place. Go leaves them out, so they are lost. A name in it that another field has gives an error, because a decode would give the value to that field.
+- A field with `remain` that is a `KeptBody` or that holds attributes or expressions writes nothing. So do a field with `body`, whose contents the other fields write, and an `hcl.Expression`, an `hcl.Attribute`, a range and a field with `skip`.
+- A field that is none writes nothing. But if it has a default, it writes `null`, because the decoder would use the default without it. A block has no such form: if a block field is empty and its default is not, a decode gives the default.
+- A struct can contain itself at any depth, as for a decode. Go calls itself for each level.
 
 ### `hclfmt`
 

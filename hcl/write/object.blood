@@ -86,10 +86,9 @@ priv fn append_item(mut t: Tree, object: u64, name: str, move value: NewExpressi
     }
     let item = add_node(mut t, .Item { name: .Some(name.clone()) }, 0, 0)
     link(mut t, object, t.nodes[object].last, item)
-    // After the opening brace, `for` starts a for expression.
     let previous = t.nodes[item].before
     while previous != NONE && t.nodes[previous].kind is .Plain { previous = t.nodes[previous].before }
-    let is_bare = hcl.is_identifier(name) && !name.starts_with("\u{FEFF}") && (name != "for" || previous != NONE)
+    let is_bare = is_bare_key(name, previous == NONE)
     let key = append(mut t, item, .Expression(if is_bare { .Other } else { .Text }), 0, 0)
     let gap = if many_lines { indent } else { Gap { spaces: 1 } }
     if is_bare { extend(mut t, key, .Ident, name, gap) } else {

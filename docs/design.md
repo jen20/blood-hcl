@@ -218,7 +218,9 @@ A struct that contains itself is a special case for `@derive(hcl.Decode)`. If it
 
 A cycle through several types has no such limit. The decoder would need one list with structs of different types, and Blood has no type for that. So the derive refuses each other way in which a struct contains itself, with a message that names the field. `cty.Convertible` refuses each struct that contains itself, because the type of its value is infinite.
 
-The automatic release and `.clone()` of a value do not use the stack for each level. The derived `==` does, so do not derive `Eq` for a struct that contains itself.
+The automatic release and `.clone()` of a value do not use the stack for each level. The derived `==` and `Show` do, so do not derive `Eq` or `Show` for a struct that contains itself.
+
+A struct cannot hold the marks of a body, and cannot be unknown. So a body with marks or an unknown body gives an error, as such a value of an attribute does. Only the outermost of such bodies has the error.
 
 The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. The parser of `regex` is recursive too, but it refuses groups that nest more than about 30 deep. `cty.stdlib` reads each pattern itself without recursion, and gives `regex` a pattern without the groups that change nothing.
 

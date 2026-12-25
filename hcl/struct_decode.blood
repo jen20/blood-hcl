@@ -106,12 +106,18 @@ pub fn decode_attributes<T: cty.Convertible, B: AnyBody>(move body: B, ctx: Eval
 
 /// The same as [[decode_attributes]], but the expressions can call functions.
 pub fn decode_attributes_with<T: cty.Convertible, B: AnyBody, F: Functions>(move body: B, ctx: EvalContext, functions: F) -> Outcome<Option<Map<str, T>>> from {} {
-    let Outcome { value: attributes, diagnostics } = AnyBody.just_attributes<B>(move body)
+    let marks = AnyBody.value_marks<B>(body)
+    let hidden = !marks.is_empty()
+    let refused = body_error(AnyBody.is_unknown<B>(body), marks, AnyBody.missing_item_range<B>(body))
+    let Outcome { value: attributes, diagnostics: found } = AnyBody.just_attributes<B>(move body)
+    let diagnostics = Diagnostics.new()
+    if refused is .Some(error) { diagnostics.items.push(error) }
+    diagnostics.items.append_move(move found.items)
     let marked: Map<str, bool> = .new()
     let ty = T.implied_type()
     let out: Map<str, T> = .new()
     for a in attributes {
-        let Outcome { value, diagnostics: more } = decoded_expression<T, F>(a.expression, ty, ctx, functions, mut marked)
+        let Outcome { value, diagnostics: more } = decoded_expression<T, F>(a.expression, ty, hidden, ctx, functions, mut marked)
         diagnostics.items.append_move(move more.items)
         if value is .Some(x) { out.insert(a.name.clone(), x) }
     }
@@ -126,12 +132,12 @@ pub fn Expression.decode<T: cty.Convertible>(e: Expression, ctx: EvalContext) ->
 /// The same as [[Expression.decode]], but the expression can call functions.
 pub fn Expression.decode_with<T: cty.Convertible, F: Functions>(e: Expression, ctx: EvalContext, functions: F) -> Outcome<Option<T>> from {} {
     let marked: Map<str, bool> = .new()
-    decoded_expression<T, F>(e, T.implied_type(), ctx, functions, mut marked)
+    decoded_expression<T, F>(e, T.implied_type(), false, ctx, functions, mut marked)
 }
 
-priv fn decoded_expression<T: cty.Convertible, F: Functions>(e: Expression, ty: cty.Type, ctx: EvalContext, f: F, mut marked: Map<str, bool>) -> Outcome<Option<T>> from {} {
+priv fn decoded_expression<T: cty.Convertible, F: Functions>(e: Expression, ty: cty.Type, hidden: bool, ctx: EvalContext, f: F, mut marked: Map<str, bool>) -> Outcome<Option<T>> from {} {
     let p = Problems { items: [], shared: 0 }
-    let given = evaluated_attribute<F>(e, ty, ctx, f, mut marked, mut p)
+    let given = evaluated_attribute<F>(e, ty, hidden, ctx, f, mut marked, mut p)
     let made = value_from<T>(mut given, e, mut p)
     let value: Option<T> = if given.failed { .None } else { made }
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut p, given.problems) } }
@@ -155,17 +161,64 @@ priv fn value_from<T: cty.Convertible>(mut given: AttributeValue, e: Expression,
 priv fn open_decoder<B: AnyBody + std.Clone, F: Functions>(move planner: DecodePlanner, move body: B, ctx: EvalContext, f: F) -> (StructDecoder, KeptBodies<B>) from { body } {
     let problems = Problems { items: [], shared: 0 }
     let AllBodies { bodies, kept } = read_all_bodies<B>(planner.plans, move body, mut problems)
-    let values = evaluate_bodies<F>(planner, bodies, ctx, f, mut problems)
+    let hidden = refuse_bodies(planner, mut bodies, mut problems)
+    let values = evaluate_bodies<F>(planner, bodies, hidden, ctx, f, mut problems)
     let all: Vec<Option<B>> = Vec.with_capacity(kept.len())
     for b in move kept { all.push(.Some(move b)) }
     (StructDecoder { planner, bodies, values, problems, at: 0, found: 0, failed: false }, KeptBodies { bodies: all })
 }
 
+/// Adds an error for each body that a struct cannot stand for: a struct has no
+/// marks, and all of it is known. This is the same rule as for the value of an
+/// attribute. A body in such a body does not get another error.
+///
+/// The result says for each body if it is in a body with marks. Then a diagnostic
+/// must not have parts of its values.
+priv fn refuse_bodies(planner: DecodePlanner, mut bodies: [ReadBody], mut p: Problems) -> Vec<bool> from {} {
+    let is_refused: Vec<bool> = Vec.filled(bodies.len(), false)
+    let hidden: Vec<bool> = Vec.filled(bodies.len(), false)
+    // A body comes before the bodies in it.
+    for i in 0..bodies.len() {
+        if !bodies[i].marks.is_empty() { hidden[i] = true }
+        if !is_refused[i] {
+            let place = if bodies[i].in_block { Option.Some(definition_of(bodies[i])) } else { bodies[i].missing_item.clone() }
+            let .Some(error) = body_error(bodies[i].unknown, bodies[i].marks, move place) else { continue }
+            let first = new_problem(mut p, move error)
+            bodies[i].problems = join_problems(mut p, first, bodies[i].problems)
+            bodies[i].failed = true
+        }
+        let hides = hidden[i]
+        for child in bodies_in(planner, bodies[i]) {
+            is_refused[child] = true
+            if hides { hidden[child] = true }
+        }
+    }
+    hidden
+}
+
+/// The bodies that come from a body: those of its blocks, and other reads of it.
+priv fn bodies_in(planner: DecodePlanner, read: ReadBody) -> Vec<u64> from {} {
+    let out: Vec<u64> = []
+    for blocks in read.blocks { out.append_copy(blocks) }
+    let plan = planner.plans[read.plan]
+    // The place of a kept body is not in the same list.
+    if plan.rest is .Read(_) { if read.rest is .Some(at) { out.push(at) } }
+    if plan.whole is .Read(_) { if read.whole is .Some(at) { out.push(at) } }
+    out
+}
+
+priv fn body_error(is_unknown: bool, marks: cty.Marks, move place: Option<Range>) -> Option<Diagnostic> from {} {
+    // The marks and the contents can be secret, so the text has none of them.
+    let detail = if !marks.is_empty() { "The body must not have marks." } else if is_unknown { "The body must be known." } else { return .None }
+    .Some(Diagnostic { severity: .Error, summary: "Unsuitable body", detail, subject: place, context: .None })
+}
+
 /// Evaluates the attributes whose values the structs need.
-priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody], ctx: EvalContext, f: F, mut p: Problems) -> Vec<Vec<AttributeValue>> from {} {
+priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody], hidden: [bool], ctx: EvalContext, f: F, mut p: Problems) -> Vec<Vec<AttributeValue>> from {} {
     let marked: Map<str, bool> = .new()
     let out: Vec<Vec<AttributeValue>> = Vec.with_capacity(bodies.len())
-    for read in bodies {
+    for at in 0..bodies.len() {
+        let read = bodies[at]
         let types = planner.details[read.plan].values
         let any_names = planner.plans[read.plan].only_attributes
         let n = if any_names { read.attributes.len() } else { types.len() }
@@ -173,7 +226,7 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
         for slot in 0..n {
             let place = if any_names { Option.Some(slot) } else { read.found[slot] }
             let made = AttributeValue { value: .None, problems: 0, failed: false, shows: Reveal { is_secret: false } }
-            if place is .Some(i) { if types[if any_names { 0 } else { slot }] is .Some(ty) { made = evaluated_attribute<F>(read.attributes[i].expression, ty, ctx, f, mut marked, mut p) } }
+            if place is .Some(i) { if types[if any_names { 0 } else { slot }] is .Some(ty) { made = evaluated_attribute<F>(read.attributes[i].expression, ty, hidden[at], ctx, f, mut marked, mut p) } }
             values.push(move made)
         }
         out.push(move values)
@@ -181,11 +234,12 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
     out
 }
 
-/// Evaluates an expression and converts its value to a type.
-priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, ctx: EvalContext, f: F, mut marked: Map<str, bool>, mut p: Problems) -> AttributeValue from {} {
+/// Evaluates an expression and converts its value to a type. `hidden` says if the
+/// expression is in a body with marks.
+priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, hidden: bool, ctx: EvalContext, f: F, mut marked: Map<str, bool>, mut p: Problems) -> AttributeValue from {} {
     let lost_marks = false
     let Outcome { value, diagnostics } = evaluate_noting<F>(e.as_view(), ctx, f, mut lost_marks)
-    let shows = Reveal { is_secret: lost_marks || value.contains_marks() || attribute_uses_marks(ctx, e, mut marked) }
+    let shows = Reveal { is_secret: hidden || lost_marks || value.contains_marks() || attribute_uses_marks(ctx, e, mut marked) }
     let failed = diagnostics.has_errors()
     let out = AttributeValue { value: .None, problems: add_problems(mut p, 0, move diagnostics), failed, shows }
     out.value = .Some(value.convert(ty) catch {

@@ -41,6 +41,13 @@ namespace hcl
 /// decoder does not call itself for them, so they can nest to any depth. The
 /// derive refuses a struct that contains itself in any other way, also through
 /// another type.
+///
+/// Do not derive `Eq` or `Show` for a struct that contains itself: these call
+/// themselves for each level, so a deep value can overflow the stack. A copy and the
+/// release of the value are safe.
+///
+/// A body with marks or an unknown body gives an error, because a struct cannot
+/// hold either.
 @deriver(hcl.derive_decode, attrs: hcl.DecodeAttributes, uses: [
     std.Option, hcl.plan_attribute, hcl.plan_expression, hcl.plan_label, hcl.plan_blocks, hcl.plan_body, hcl.plan_body_values, hcl.plan_body_attributes, hcl.plan_kept_body, hcl.finish_struct,
     hcl.field_value, hcl.set_field, hcl.attribute_field, hcl.expression_field, hcl.optional_expression_field, hcl.whole_attribute_field, hcl.optional_whole_attribute_field, hcl.label_field,

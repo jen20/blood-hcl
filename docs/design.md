@@ -114,11 +114,15 @@ In Go, the element of a splat is in the syntax tree, and the evaluation changes 
 
 ### Bodies
 
-Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, and later JSON and dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.
+Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, dynamic blocks, and later JSON. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.
 
 A read takes ownership of the body and gives its parts back: the content, and a body with the rest. Go borrows the body and keeps a list of hidden names. Blood 0.0.22 cannot keep a value that has both borrowed and owned data in a `Vec`, so a borrowed body with such a list could not wait in a list of pending work. A caller that needs the body again clones it.
 
 The body of a block has the same type as the body around it. A decoder thus keeps all the bodies that it did not read yet in one `Vec`, and needs no recursion. A body that is made from bodies of different syntaxes needs an enum that implements the trait.
+
+A dynamic block needs the value of its collection before the body can give its blocks. In Go, the body keeps the context. Here, it cannot, for the same reason as above. A trait method of Blood 0.0.22 also cannot be generic, so a read cannot take the functions of the caller. Thus a body asks: `AnyBody.prepare` gives expressions, and `Reading` calls it again with their values until there are no more questions. Then `Reading` calls the read. A body without questions needs no code for this, and a body that contains another one passes the call on.
+
+The iterators of dynamic blocks are in one table, `Iterators`, which the `Reading` owns. Each one knows the one around it. When a body gives an attribute, the table finds the iterators that the expression uses, and puts only their places into the expression. So a body with 1,000,000 levels has no copies of the scopes, and the evaluator finds an iterator without a search. The table remembers the place of the last search. The decoder reads a body and all the bodies in it before the next one, so the way from one place to the next is short.
 
 ### Elements of one type
 

@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A program can build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A program can build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks, expands dynamic blocks, and transforms bodies. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -229,6 +229,23 @@ The command does not change a file that has a syntax error. It prints the error,
 - There is no `ContextFunc`. The caller gives the variables for the bodies to `with`, when it evaluates an expression. A body can always call the functions that are declared with it, and those in the set that `with` adds them to. In Go, a body can call only the functions in the context from the `ContextFunc`. For another choice, implement `hcl.Functions` and use the number of the body that has the call.
 - If a body calls a function twice, and the body of that function calls another one twice, and so on, as in `f1() = f0() + f0()`, the time doubles with each function. In Go, it grows by a factor of four, because Go evaluates each body twice.
 
+### Dynamic blocks
+
+- `hcl.ext.expand` is `dynblock.Expand`, but it takes no context. The values of `for_each` and `labels` come from the context and the functions that the caller gives to the decoder, so they are the same for the whole decode. A decoder that is not a specification reads the bodies with `hcl.Reading`, and evaluates the attributes with `Reading.context`. In another context, an attribute that uses an iterator gives the error "Missing iterators".
+- The rest of a partial read does not repeat the errors for blocks of the types that the read took, and it does not have the attributes that the read took. Go gives both again. This is a fix of `swift-hcl`.
+- A dynamic block of a type that the schema does not name gives an error that suggests a similar type, as a static block does. Go gives no suggestion. This is a fix of `swift-hcl`.
+- `hcl.ext.expand_with` takes one check of the collections, a type with the trait `ForEachCheck`. The check does not get the context.
+- No diagnostic has the contents of a marked collection. The iterator values have no marks, as in Go, but diagnostics hide them, and also the labels that come from them. Go shows them.
+- To read several files, expand each body and merge the results. If you expand a merged body and read it in parts, blocks that the first read left can come in another order than the files.
+- `dynamic_variables` is `VariablesHCLDec`, and `ExpandVariablesHCLDec` with `ExpansionOnly`. `variables_in_blocks` is for `WalkVariables` and `WalkExpandVariables`. It asks the caller for the schema of each body.
+- Each element gets a copy of the content, and each iterator has a copy of its element. In Go, the elements share them.
+
+### Transforms of bodies
+
+- `transform_bodies` is `transform.Deep`. For `transform.Shallow`, call the transformer. A `TransformerPair` is a `transform.Chain` of two.
+- A transformer gives a body of the type that it takes. For the bodies with diagnostics of Go, use the type `Reported`: `Reported.invalid` is `NewErrorBody`, and `Reported.report` is `BodyWithDiagnostics`.
+- A transformed body tells that it is unknown, and gives its marks. In Go, a transform hides this, so an unknown dynamic block gives one block with unknown attributes.
+
 ### Templates
 
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
@@ -243,7 +260,7 @@ The command does not change a file that has a syntax error. It prints the error,
 - Two parts can need the same required attribute. In Go, the attribute then gives the error "Missing required argument" also if it is there.
 - A map of blocks with several labels has its implied type also if there are no blocks. In Go, the empty map then has only one level.
 - The source range of a label in a map or an object of blocks is that of the label. Go gives the range of another label.
-- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks. Go shows all of these.
+- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks, or if a label can come from a marked collection. Go shows all of these.
 - A constant has no source range. Go gives a range in a file with the name `<unknown>`.
 - The type of a value never has optional attributes. In Go, the type of an empty list, map or set of blocks keeps them.
 - A value that does not agree with the limits of `Spec.refine` gives an error. Go panics.

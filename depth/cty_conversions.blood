@@ -1,0 +1,225 @@
+/// Conversions of cty: find, convert, unify, and the texts for types that do not
+/// fit.
+namespace depth.cty_conversions
+
+priv const CHECKS: [str; 12] = [
+    "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_structures", "mismatch", "conformance", "wide",
+]
+
+/// The layers of a deep type or value. A chain has one kind only, and a mix has
+/// a different kind at each level.
+@derive(Copy, Eq)
+priv enum Layers { List, Map, Set, Tuple, Object, Mix }
+
+priv const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
+
+priv fn layer_at(layers: Layers, i: u64) -> Layers {
+    if layers != .Mix { return layers }
+    match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
+}
+
+priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..depth {
+        t = match layer_at(layers, i) {
+            .List => cty.Type.List(move t),
+            .Map => cty.Type.Map(move t),
+            .Tuple => cty.Type.Tuple([.Bool, move t]),
+            .Object => cty.Type.object([("a", .Bool), ("b", move t)]),
+            _ => cty.Type.Set(move t),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..depth {
+        v = match layer_at(layers, i) {
+            .List => cty.Value.list([move v])?,
+            .Map => cty.Value.map([("k", move v)])?,
+            .Tuple => cty.Value.tuple([cty.Value.bool(true), move v]),
+            .Object => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+    }
+    v
+}
+
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "wide" { return wide() ?? false }
+    for layers in ALL {
+        // A mix has all levels, and each chain a fifth. That is still far too
+        // deep for recursion with a small stack.
+        if !(check_layers(name, layers, if layers == .Mix { levels } else { levels / 5 }) ?? false) { return false }
+    }
+    true
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.RefineError } {
+    let numbers = deep_type(layers, n, .Number)
+    let texts = deep_type(layers, n, .String)
+    if name == "find" { return find(numbers, texts) }
+    if name == "mismatch" { return mismatch(layers, n, numbers) }
+    if name == "conformance" { return conformance(layers, n, numbers) }
+    if name == "unify" { return unify(layers, n, numbers, texts)? }
+    if name == "unify_structures" { return unify_structures(numbers, texts, deep_value(layers, n, number(1))?)? }
+    if name == "convert_optional" { return optional(layers, n)? }
+    let v = deep_value(layers, n, number(1))?
+    let want = deep_value(layers, n, cty.Value.string("1"))?
+    if name == "convert" {
+        // The marks in a set go to the set, at each level of a chain of sets.
+        let marked = deep_value(layers, n, number(1).with_mark("a"))?
+        let result = marked.convert(texts)?
+        if !result.has_mark_deep("a") || result.unmark_deep().0 != want { return false }
+        return v.clone().convert(texts)? == want && want.convert(numbers)? == v && v.clone().convert(numbers)? == v
+    }
+    if name == "convert_error" { return error(layers, n, numbers)? }
+    if name == "convert_unknown" { return unknown(numbers, texts, v)? }
+    if name == "convert_sets" { return sets(numbers, texts, v, want)? }
+    if name == "convert_structures" { return structures(texts, v, want)? }
+    false
+}
+
+priv fn find(numbers: cty.Type, texts: cty.Type) -> bool {
+    let safe = cty.Conversion.find(numbers, texts, .Safe) ?? { return false }
+    if safe.source() != numbers || safe.target() != texts || safe != safe.clone() { return false }
+    let unsafe_one = cty.Conversion.find(texts, numbers, .Unsafe) ?? { return false }
+    if unsafe_one == safe || cty.Conversion.find(texts, numbers, .Safe).is_some() { return false }
+    cty.Conversion.find(numbers, .Bool, .Unsafe).is_none() && cty.Conversion.find(numbers, .Dynamic, .Safe).is_some()
+}
+
+/// The leaf at the end does not convert.
+priv fn error(layers: Layers, n: u64, numbers: cty.Type) -> bool fails { cty.ElementsError } {
+    let bad = deep_value(layers, n, cty.Value.string("x"))?
+    let .Err(e) = try bad.clone().convert(numbers) else { return false }
+    if e.path.steps().len() != n || e.message != "a number is required" || e != e.clone() || "$e" != e.message { return false }
+    let .Err(other) = try bad.convert(.Bool) else { return false }
+    other.path.steps().len() == 0 && other.message.starts_with("bool required, but have ")
+}
+
+/// Null and unknown values with a deep type, and unknown ones at the end.
+priv fn unknown(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool fails { cty.ElementsError, cty.PathError, cty.RefineError } {
+    if cty.Value.null(numbers.clone()).convert(texts)? != cty.Value.null(texts.clone()) { return false }
+    let some = cty.Value.unknown(numbers.clone())
+    if some.clone().convert(texts)?.type_of() != texts || some.clone().refine_not_null()?.convert(texts)?.is_null() { return false }
+    let late = cty.Conversion.find(.Dynamic, texts, .Unsafe) ?? { return false }
+    if late.convert(some.clone())?.type_of() != texts || late.convert(v.clone())?.type_of() != texts { return false }
+    // The real type replaces the dynamic one.
+    let list = cty.Value.list([some.clone(), cty.Value.null(numbers.clone())])?
+    if some.convert(.Dynamic)?.type_of() != numbers || list.clone().convert(.Set(.Dynamic))?.type_of() != cty.Type.Set(numbers.clone()) { return false }
+    let tuple = cty.Value.unknown(.Tuple([numbers.clone(), texts.clone()]))
+    tuple.convert(.List(.Dynamic))?.type_of() == cty.Type.List(texts.clone())
+}
+
+/// Lists and sets around a deep value, whose order and equality need all of it.
+priv fn sets(numbers: cty.Type, texts: cty.Type, v: cty.Value, want: cty.Value) -> bool fails { cty.ElementsError, cty.PathError } {
+    let list = cty.Value.list([v.clone(), cty.Value.null(numbers.clone()), v.clone()])?
+    let set = cty.Value.set([want.clone(), cty.Value.null(texts.clone())])?
+    if list.clone().convert(.Set(texts.clone()))? != set { return false }
+    if set.convert(.List(texts.clone()))? != cty.Value.list([want.clone(), cty.Value.null(texts.clone())])? { return false }
+    // The length is not known here, so the result is an unknown list.
+    let open = cty.Value.set([v.clone(), cty.Value.unknown(numbers.clone())])?
+    !open.convert(.List(texts.clone()))?.is_known()
+}
+
+/// Between tuples and lists, and between objects and maps.
+priv fn structures(texts: cty.Type, v: cty.Value, want: cty.Value) -> bool fails { cty.ElementsError, cty.PathError } {
+    let tuple = cty.Value.tuple([v.clone(), want.clone()])
+    let list = cty.Value.list([want.clone(), want.clone()])?
+    if tuple.clone().convert(.List(.Dynamic))? != list || tuple.convert(.List(texts.clone()))? != list { return false }
+    let object = cty.Value.object([("x", v.clone()), ("y", want.clone())])
+    let map = cty.Value.map([("x", want.clone()), ("y", want.clone())])?
+    if object.clone().convert(.Map(.Dynamic))? != map { return false }
+    let wanted = cty.Type.object([("x", texts.clone())])
+    if map.convert(wanted)? != cty.Value.object([("x", want.clone())]) { return false }
+    object.convert(wanted)? == cty.Value.object([("x", want.clone())])
+}
+
+/// Each object of the target has an optional attribute, which is absent.
+priv fn optional(layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
+    if layers != .Object { return true }
+    let ty: cty.Type = .Number
+    let plain: cty.Type = .Number
+    let v = number(1)
+    let want = number(1)
+    for i in 0..n {
+        ty = cty.Type.object_with_optional([("b", move ty), ("c", .String)], ["c"]) ?? { return false }
+        plain = cty.Type.object([("b", move plain), ("c", .String)])
+        v = if i % 2 == 0 { cty.Value.object([("b", move v)]) } else { cty.Value.map([("b", move v)])? }
+        want = cty.Value.object([("b", move want), ("c", cty.Value.null(.String))])
+    }
+    if v.clone().convert(ty)? != want || want.type_of() != plain { return false }
+    let list = cty.Value.list([v.clone(), cty.Value.null(v.type_of().to_owned())])?
+    list.convert(.List(ty.clone()))? == cty.Value.list([move want, cty.Value.null(move plain)])?
+}
+
+priv fn unify(layers: Layers, n: u64, numbers: cty.Type, texts: cty.Type) -> bool fails { cty.ElementsError, cty.PathError } {
+    let bools = deep_type(layers, n, .Bool)
+    let u = cty.Type.unify([numbers.clone(), texts.clone(), bools.clone()], .Safe) ?? { return false }
+    if u.ty != texts || u.conversions[1].is_some() || u != u.clone() { return false }
+    let .Some(c) = u.conversions[0] else { return false }
+    if c.convert(deep_value(layers, n, number(1))?)? != deep_value(layers, n, cty.Value.string("1"))? { return false }
+    if cty.Type.unify([numbers.clone(), bools.clone()], .Unsafe).is_some() || cty.Type.unify([numbers.clone(), .Bool], .Unsafe).is_some() { return false }
+    let same = cty.Type.unify([numbers.clone(), numbers.clone()], .Safe) ?? { return false }
+    let late = cty.Type.unify([numbers.clone(), .Dynamic], .Unsafe) ?? { return false }
+    same.ty == numbers && (late.ty == cty.Type.Dynamic || late.ty == numbers)
+}
+
+/// Tuples that become a list, and objects that become a map.
+priv fn unify_structures(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool fails { cty.PathError, cty.ElementsError } {
+    let list = cty.Type.List(texts.clone())
+    let u = cty.Type.unify([.Tuple([numbers.clone()]), list.clone(), .Tuple([numbers.clone(), texts.clone()])], .Safe) ?? { return false }
+    let .Some(c) = u.conversions[0] else { return false }
+    if u.ty != list || c.convert(cty.Value.tuple([v.clone()]))? != cty.Value.list([v.clone().convert(texts)?])? { return false }
+    let map = cty.Type.Map(texts.clone())
+    let m = cty.Type.unify([cty.Type.object([("x", numbers.clone())]), map.clone(), cty.Type.object([("y", numbers.clone())])], .Safe) ?? { return false }
+    let .Some(d) = m.conversions[0] else { return false }
+    m.ty == map && d.convert(cty.Value.object([("x", v.clone())]))? == cty.Value.map([("x", v.clone().convert(texts)?)])?
+}
+
+priv fn mismatch(layers: Layers, n: u64, numbers: cty.Type) -> bool {
+    let bools = deep_type(layers, n, .Bool)
+    if !numbers.mismatch(.Bool).starts_with("bool required, but have ") { return false }
+    if !cty.Type.Tuple([numbers.clone()]).mismatch(.List(bools.clone())).starts_with("element 0: ") { return false }
+    let text = numbers.mismatch(bools)
+    // The text does not say more about two tuples.
+    if layers == .Tuple || layers == .Mix { return text.ends_with("tuple required") }
+    text.ends_with("bool required, but have number") && text.len() > n
+}
+
+priv fn conformance(layers: Layers, n: u64, numbers: cty.Type) -> bool {
+    let errors = numbers.conformance_errors(deep_type(layers, n, .Bool))
+    if errors.len() != 1 || errors[0].path.steps().len() != n || errors[0].message != "bool required, but received number" { return false }
+    numbers.conformance_errors(numbers).len() == 0 && numbers.conformance_errors(deep_type(layers, n, .Dynamic)).len() == 0 && numbers.conformance_errors(.Bool).len() == 1
+}
+
+/// Values with many parts take no time for the square of their number.
+priv fn wide() -> bool fails { cty.ElementsError, cty.PathError } {
+    let n: i64 = 100000
+    let elements: Vec<cty.Value> = []
+    let texts: Vec<cty.Value> = []
+    let attributes: Vec<(str, cty.Value)> = []
+    let types: Vec<cty.Type> = []
+    for i in 0..n {
+        elements.push(if i % 2 == 0 { number(i) } else { cty.Value.string("$i") })
+        texts.push(cty.Value.string("$i"))
+        attributes.push(("name $i", number(i)))
+        types.push(if i % 2 == 0 { cty.Type.Number } else { cty.Type.Bool })
+    }
+    let list = cty.Value.list(move texts)?
+    let tuple = cty.Value.tuple(move elements)
+    if tuple.clone().convert(.List(.Dynamic))? != list || tuple.convert(.Set(.String))? != list.clone().convert(.Set(.String))? { return false }
+    if list.convert(.List(.Number))?.type_of() != cty.Type.List(.Number) { return false }
+    let object = cty.Value.object(move attributes)
+    let map = object.clone().convert(.Map(.String))?
+    let back = map.convert(object.type_of())?
+    types.push(cty.Type.String)
+    let u = cty.Type.unify(types, .Safe) ?? { return false }
+    back == object && u.ty == cty.Type.String && object.type_of().conformance_errors(back.type_of()).len() == 0
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

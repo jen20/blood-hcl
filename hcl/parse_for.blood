@@ -1,0 +1,126 @@
+/// The parser of `for` expressions.
+namespace hcl
+
+/// The parts of a `for` expression that the parser read already.
+priv struct ForParts {
+    open: Span,
+    /// The bracket that closes the expression. A brace makes an object.
+    close: TokenKind,
+    key_name: Option<str>,
+    value_name: str,
+    collection: u64 = 0,
+    key: Option<u64> = .None,
+    value: u64 = 0,
+    /// The `...` for groups.
+    ellipsis: Option<Span> = .None,
+    /// The number of diagnostics before the part that the parser reads now. A
+    /// key and its value count as one part.
+    before: u64 = 0,
+}
+
+/// The expression in a `for` expression that the parser reads now.
+@derive(Copy)
+priv enum ForPart {
+    Collection,
+    /// The first expression after the colon: a key, if `=>` comes after it.
+    KeyOrValue,
+    Value,
+    Condition,
+}
+
+/// Reads `for`, the names, and `in`. The opening bracket was read already, and
+/// newlines are only space.
+priv fn start_for(mut p: Parser, mut waiting: Vec<Pending>, open: Span, close: TokenKind) -> ParseState {
+    let _ = read(mut p)
+    if peek(p).kind != .Ident { return give_up_for(mut p, open, close, .Some("The name of a variable must come after \"for\".")) }
+    let first = read(mut p)
+    let value_name = text_of(p, first)
+    let key_name: Option<str> = .None
+    if peek(p).kind == .Comma {
+        let _ = read(mut p)
+        if peek(p).kind != .Ident { return give_up_for(mut p, open, close, .Some("The name of the variable for the value must come after the comma.")) }
+        let second = read(mut p)
+        key_name = .Some(std.mem.replace(mut value_name, text_of(p, second)))
+    }
+    if !is_word(p, peek(p), b"in") { return give_up_for(mut p, open, close, .Some("The keyword \"in\" must come after the names of the variables.")) }
+    let _ = read(mut p)
+    p.fors.push(ForParts { open, close, key_name: move key_name, value_name: move value_name })
+    start_for_part(mut p, mut waiting, .Collection)
+}
+
+priv fn start_for_part(mut p: Parser, mut waiting: Vec<Pending>, part: ForPart) -> ParseState {
+    if !(part is .Value) { p.fors[p.fors.len() - 1].before = p.diagnostics.items.len() }
+    waiting.push(Pending.For { part })
+    start_expression(p, mut waiting)
+}
+
+/// Goes on after an expression in the last `for` expression that is open.
+priv fn finish_for_part(mut p: Parser, mut waiting: Vec<Pending>, part: ForPart, node: u64) -> ParseState {
+    let last = p.fors.len() - 1
+    // An arrow comes before the check for errors, as in Go: the parser then
+    // also reads the value after a key with an error.
+    if part is .KeyOrValue && peek(p).kind == .FatArrow {
+        let _ = read(mut p)
+        p.fors[last].key = .Some(node)
+        return start_for_part(mut p, mut waiting, .Value)
+    }
+    if is_lost(p, p.fors[last].before) { return give_up_open_for(mut p, .None) }
+    match part {
+        .Collection => {
+            if peek(p).kind != .Colon { return give_up_open_for(mut p, .Some("A colon must come after the collection.")) }
+            let _ = read(mut p)
+            p.fors[last].collection = node
+            return start_for_part(mut p, mut waiting, .KeyOrValue)
+        },
+        .KeyOrValue | .Value => {
+            p.fors[last].value = node
+            if peek(p).kind == .Ellipsis { p.fors[last].ellipsis = .Some(read(mut p).span) }
+            if is_word(p, peek(p), b"if") {
+                let _ = read(mut p)
+                return start_for_part(mut p, mut waiting, .Condition)
+            }
+            finish_for(mut p, .None)
+        },
+        .Condition => finish_for(mut p, .Some(node)),
+    }
+}
+
+/// Reads the closing bracket, and checks that the parts fit together.
+priv fn finish_for(mut p: Parser, condition: Option<u64>) -> ParseState {
+    let .Some(parts) = p.fors.try_pop() else { return .Start }
+    let ForParts { open, close, key_name, value_name, collection, key, value, ellipsis, .. } = move parts
+    let next = peek(p)
+    if next.kind == close { let _ = read(mut p) } else {
+        if !p.recovery { report_for(mut p, "There is more after the end of the \"for\" expression.", next.span, open.to(next.span)) }
+        recover(mut p, close)
+    }
+    let span = open.to(previous_span(p))
+    let _ = p.newlines.pop() ?? true
+    if close == .CBrace {
+        if key.is_none() { report_for(mut p, "An object needs a key and \"=>\" before the value.", p.nodes[value].span, span) }
+    } else {
+        if key is .Some(k) { report_for(mut p, "A tuple cannot have keys.", p.nodes[k].span, span) }
+        if ellipsis is .Some(dots) { report_for(mut p, "A tuple cannot have groups, so \"...\" cannot be here.", dots, span) }
+    }
+    .Term { node: add_node(mut p, span, .For { key_name: move key_name, value_name: move value_name, collection, key, value, condition, group: ellipsis.is_some() }) }
+}
+
+priv fn report_for(mut p: Parser, detail: str, subject: Span, context: Span) { report_in(mut p, "Invalid 'for' expression", detail, subject, .Some(context)) }
+
+/// Skips the rest of the expression after an error, and gives an unknown value
+/// in its place.
+priv fn give_up_for(mut p: Parser, open: Span, close: TokenKind, detail: Option<str>) -> ParseState {
+    if detail is .Some(text) {
+        let at = peek(p).span
+        if !p.recovery { report_for(mut p, text, at, open.to(at)) }
+    }
+    recover(mut p, close)
+    let span = open.to(previous_span(p))
+    let _ = p.newlines.pop() ?? true
+    add_literal(mut p, span, cty.Value.unknown(.Dynamic))
+}
+
+priv fn give_up_open_for(mut p: Parser, detail: Option<str>) -> ParseState {
+    let .Some(parts) = p.fors.try_pop() else { return .Start }
+    give_up_for(mut p, parts.open, parts.close, detail)
+}

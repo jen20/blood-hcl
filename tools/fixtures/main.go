@@ -60,6 +60,7 @@ func main() {
 		"integers.tsv":       integers,
 		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
+		"msgpack.tsv":        messagePack,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,
 		"primitives.tsv":     primitives,
@@ -67,7 +68,8 @@ func main() {
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
 
-		"../stdlib/testdata/scalar.tsv": stdlibScalar,
+		"../stdlib/testdata/scalar.tsv":      stdlibScalar,
+		"../stdlib/testdata/collections.tsv": collections,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

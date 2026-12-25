@@ -1,0 +1,152 @@
+/// Functions for lists and tuples that make new sequences.
+namespace cty.stdlib
+
+/// One sequence with the elements of all the lists and tuples. It is a list if all of
+/// them are lists whose elements convert to one type, and otherwise a tuple.
+@derive(Copy)
+pub struct Concat { unused: u8 = 0 }
+
+impl cty.Function for Concat {
+    fn signature(_f: Concat) -> cty.Signature {
+        cty.Signature {
+            description: "Concatenates together all of the given lists or tuples into a single sequence, preserving the input order.",
+            variadic: .Some(cty.Parameter { name: "seqs", ty: .Dynamic, allow_marked: true }),
+        }
+    }
+    fn return_type(_f: Concat, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() == 0 { fail cty.CallError.failed("at least one argument is required") }
+        if common_list_type(args) is .Some(ty) { return ty }
+        let types: Vec<cty.Type> = []
+        let budget = new_budget()
+        for at in 0..args.len() {
+            match args[at].type_of() {
+                .Tuple(own) => types.append_cloned(own),
+                .List(element) => {
+                    // The result needs the number of the elements.
+                    if !args[at].is_known() { return .Dynamic }
+                    let marks = cty.Marks.new()
+                    let list = args[at].as_view().unmark(mut marks)
+                    for i in 0..list.count()? {
+                        spend(mut budget, list.value_at(i)?)?
+                        types.push(element.clone())
+                    }
+                },
+                other => fail cty.CallError.argument(at, "all arguments must be lists or tuples; got ${other.name()}"),
+            }
+        }
+        .Tuple(move types)
+    }
+    fn run(_f: Concat, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        if ty is .List(_) {
+            let lists = same_collections(move args, ty)?
+            return lists.join_lists(mut marks)?.with_marks(move marks)
+        }
+        let all: Vec<cty.Value> = []
+        for v in args {
+            let list = v.as_view().unmark(mut marks)
+            for i in 0..list.count()? { all.push(list.value_at(i)?.to_value()) }
+        }
+        cty.Value.tuple(move all).with_marks(move marks)
+    }
+    fn refine(_f: Concat, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Concat]].
+pub fn concat(move lists: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(Concat {}, move lists)? }
+
+/// The type that all the arguments convert to, if all of them are lists and there is
+/// one.
+priv fn common_list_type(args: [cty.Value]) -> Option<cty.Type> {
+    let types = Vec.with_capacity<cty.Type>(args.len())
+    for v in args {
+        if !(v.type_of() is .List(_)) { return .None }
+        types.push(v.type_of().to_owned())
+    }
+    match cty.Type.unify(types, .Unsafe) { .Some(u) => .Some(u.ty.clone()), .None => .None }
+}
+
+/// A list of all the arguments after their conversion to `ty`, which is a type of
+/// lists or of sets. It has the type only once, also for many arguments.
+priv fn same_collections(move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.ElementsError } {
+    if !has_dynamic(ty) { return cty.Value.tuple(move args).convert(.List(ty.clone())) catch { e => fail argument_error(e) } }
+    // The conversion to a type with a dynamic part does not have to change a value.
+    // As in Go, there can be a result only if the values then have the same type.
+    let all = Vec.with_capacity<cty.Value>(args.len())
+    let common: cty.Type = .Dynamic
+    for v in move args {
+        let i = all.len()
+        let converted = v.convert(ty) catch { e => fail cty.CallError.Argument { index: i, error: move e } }
+        if converted.type_of().element_type() is .Some(element) {
+            if common is .Dynamic && (all.len() == 0 || !(ty is .Set(_))) { common = element.to_owned() }
+            // In a list, an element of the dynamic type takes the type of the others.
+            // In a set, it does not.
+            if element != common && (!(element is .Dynamic) || ty is .Set(_)) { fail cty.ElementsError.Mixed { first: move common, second: element.to_owned() } }
+        }
+        all.push(move converted)
+    }
+    // This gives the type to unknown and null elements that had none.
+    let same: cty.Type = if ty is .Set(_) { .Set(move common) } else { .List(move common) }
+    cty.Value.tuple(move all).convert(.List(move same)) catch { e => fail argument_error(e) }
+}
+
+/// The place of the argument for an error from the conversion of a tuple of all the
+/// arguments.
+priv fn argument_place(e: cty.PathError) -> u64 {
+    let steps = e.path.steps()
+    if steps.len() == 0 { return 0 }
+    match steps[0] { .Index(key) => (whole_number(key) ?? 0).to_u64(), _ => 0 }
+}
+
+/// The error about an argument for an error from the conversion of a tuple of all
+/// the arguments.
+priv fn argument_error(e: cty.PathError) -> cty.CallError {
+    let path = cty.Path.new()
+    let steps = e.path.steps()
+    for i in 1..std.num.max(steps.len(), 1) {
+        path = match steps[i] { .Index(key) => path.index(key.clone()), .Attribute(name) => path.attribute(name) }
+    }
+    .Argument { index: argument_place(e), error: cty.PathError { path: move path, message: e.message.clone() } }
+}
+
+/// The numbers from a start to an end, which the list does not include. The arguments
+/// are the end, or the start and the end, or the start, the end and the step.
+/// Without a step, it is 1 or -1. A list has at most 1024 numbers.
+@derive(Copy)
+pub struct Range { unused: u8 = 0 }
+
+impl cty.Function for Range {
+    fn signature(_f: Range) -> cty.Signature {
+        cty.Signature {
+            description: "Returns a list of numbers spread evenly over a particular range.",
+            variadic: .Some(cty.Parameter { name: "params", ty: .Number }),
+        }
+    }
+    fn return_type(_f: Range, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(.Number) }
+    fn run(_f: Range, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() == 0 || args.len() > 3 { fail cty.CallError.failed("must have one, two, or three arguments") }
+        let start = if args.len() == 1 { cty.Number.zero() } else { args[0].as_number()?.to_owned() }
+        let end = args[if args.len() == 1 { 0 } else { 1 }].as_number()?.to_owned()
+        let step = if args.len() == 3 { args[2].as_number()?.to_owned() } else { cty.Number.from_i64(if end < start { -1 } else { 1 }) }
+        let down = step.is_negative() && !step.is_zero()
+        if down && end > start { fail cty.CallError.argument(1, "end must be less than start when step is negative") }
+        if !down && end < start { fail cty.CallError.argument(1, "end must be greater than start when step is positive") }
+        let numbers: Vec<cty.Value> = []
+        let at = move start
+        while if down { at > end } else { at < end } {
+            if numbers.len() >= MAX_RANGE {
+                fail cty.CallError.failed("more than 1024 values were generated; either decrease the difference between start and end or use a smaller step")
+            }
+            numbers.push(cty.Value.number(at.clone()))
+            at = at.add(step) catch { _ => fail cty.Error.Undefined }
+        }
+        cty.Value.list_of(.Number, move numbers)?
+    }
+    fn refine(_f: Range, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Range]].
+pub fn range(move numbers: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(Range {}, move numbers)? }
+
+/// The largest number of values that [[Range]] gives.
+priv const MAX_RANGE: u64 = 1024

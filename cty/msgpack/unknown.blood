@@ -1,0 +1,144 @@
+/// Unknown values, and what is known about them.
+namespace cty.msgpack
+
+/// The bytes of an unknown value about which nothing else is known.
+priv const UNKNOWN: [u8; 3] = [212, 0, 0]
+
+/// The type of the extension that holds a map of refinements.
+priv const REFINED: i8 = 12
+
+/// The keys in the map of refinements.
+priv const NOT_NULL: i64 = 1
+priv const PREFIX: i64 = 2
+priv const NUMBER_MIN: i64 = 3
+priv const NUMBER_MAX: i64 = 4
+priv const LENGTH_MIN: i64 = 5
+priv const LENGTH_MAX: i64 = 6
+
+/// The longest map of refinements that a reader accepts.
+priv const MAX_REFINEMENTS: u64 = 1024
+
+/// A longer prefix loses its end, to stay below [[MAX_REFINEMENTS]].
+priv const MAX_PREFIX: u64 = 256
+
+/// The largest length of a collection in Go, where it means that there is no limit.
+priv const MAX_LENGTH: u64 = 9223372036854775807
+
+priv fn write_unknown(mut w: msgpack.Writer, v: cty.ValueView) fails { Problem } {
+    let range = v.range() ?? { fail problem("value has marks, so it cannot be serialized") }
+    let body = msgpack.Writer.new()
+    let entries: u32 = 0
+    if range.known_type() is .Some(ty) {
+        if !range.can_be_null() {
+            body.write_int64(NOT_NULL)
+            body.write_bool(false)
+            entries = entries + 1
+        }
+        if ty is .Number {
+            entries = entries + write_bound(mut body, NUMBER_MIN, range.lower_bound() ?? .Unbounded)?
+            entries = entries + write_bound(mut body, NUMBER_MAX, range.upper_bound() ?? .Unbounded)?
+        }
+        if ty is .String { entries = entries + write_prefix(mut body, range)? }
+        if ty.element_type().is_some() {
+            let min = range.min_length() ?? 0
+            let max = (range.max_length() ?? .None) ?? MAX_LENGTH
+            if min != 0 {
+                body.write_int64(LENGTH_MIN)
+                body.write_uint64(std.num.min(min, MAX_LENGTH))
+                entries = entries + 1
+            }
+            if max < MAX_LENGTH {
+                body.write_int64(LENGTH_MAX)
+                body.write_uint64(max)
+                entries = entries + 1
+            }
+        }
+    }
+    if entries == 0 {
+        w.write_raw_bytes(UNKNOWN)
+        return
+    }
+    let map = msgpack.Writer.new()
+    map.write_map_len(entries)
+    map.write_raw_bytes(body.view_of())
+    w.write_ext(REFINED, map.view_of()) ?? { fail problem(TOO_LONG) }
+}
+
+/// Writes a bound as an array of the number and whether it is in the range. The
+/// result is the number of entries.
+priv fn write_bound(mut body: msgpack.Writer, key: i64, bound: cty.Bound) -> u32 fails { Problem } {
+    if bound is .Unbounded { return 0 }
+    body.write_int64(key)
+    body.write_array_len(2)
+    match bound { .Inclusive(n) | .Exclusive(n) => write_number(mut body, n)?, .Unbounded => () }
+    body.write_bool(bound is .Inclusive(_))
+    1
+}
+
+/// Writes the known start of a string. The result is the number of entries.
+priv fn write_prefix(mut body: msgpack.Writer, move range: cty.ValueRange) -> u32 fails { Problem } {
+    let found = range.prefix() ?? { return 0 }
+    let .Some(prefix) = found else { return 0 }
+    body.write_int64(PREFIX)
+    // The compiler does not accept the borrowed text here.
+    let text = prefix.to_owned()
+    write_text(mut body, short_prefix(move text))?
+    1
+}
+
+priv fn short_prefix(move prefix: str) -> str {
+    if prefix.len() <= MAX_PREFIX { return prefix }
+    let bytes: [u8] = prefix
+    cty.safe_prefix_bytes(bytes[..MAX_PREFIX - 1])
+}
+
+/// Reads the map of refinements for the next value of `b`.
+priv fn read_refinements(body: [u8], mut b: cty.ValueBuilder) fails { Problem } {
+    let r = msgpack.Reader.with_options(body, reader_options()) ?? { fail in_body("it is too long") }
+    let entries: u64 = match next_item(mut r) { .Map(n) => n, .Nil => 0, _ => fail in_body("not a map") }
+    let refined = b.refine() ?? { fail in_body("no value can be here") }
+    for _ in 0..entries {
+        let key = match next_item(mut r) { .Int(n) => n, .Nil => 0, _ => fail in_body("non-integer key in map") }
+        if key < NOT_NULL || key > LENGTH_MAX {
+            // A later version can add a refinement. This one has no use for it.
+            r.skip_value() ?? { fail in_body("a value in the map is not complete") }
+            continue
+        }
+        refined = read_refinement(mut r, key, move refined)?
+    }
+    b.put_refined(move refined) ?? { fail in_body("no value can be here") }
+}
+
+/// Reads the value for a key, and adds it to the other refinements.
+priv fn read_refinement(mut r: msgpack.Reader, key: i64, move refined: cty.Refinements) -> cty.Refinements from {} fails { Problem } {
+    let item = next_item(mut r)
+    if key == NOT_NULL {
+        if item is .Bool(true) { return refined.null() catch { e => fail refused(e) } }
+        if !(item is .Bool(_) | .Nil) { fail in_body("null refinement is not boolean") }
+        return refined.not_null() catch { e => fail refused(e) }
+    }
+    if key == PREFIX {
+        let text = match item { .Text(bytes) => std.text.from_utf8(bytes) ?? { fail in_body("string prefix refinement is not valid UTF-8") }, .Nil => "", _ => fail in_body("string prefix refinement is not string") }
+        return refined.full_prefix(text) catch { e => fail refused(e) }
+    }
+    if key == NUMBER_MIN || key == NUMBER_MAX {
+        let bound = read_bound(mut r, move item)?
+        let (from, to) = if key == NUMBER_MIN { (move bound, cty.Bound.Unbounded) } else { (cty.Bound.Unbounded, move bound) }
+        return refined.number_range(move from, move to) catch { e => fail refused(e) }
+    }
+    let n = match item { .Int(n) => n, .Nil => 0, _ => fail in_body("length bound refinement must be an integer") }
+    // As in Go, a negative least length says nothing.
+    if key == LENGTH_MIN { return refined.length_range(if n < 0 { 0 } else { n.to_u64() }, .None) catch { e => fail refused(e) } }
+    if n < 0 { fail in_body("the largest length is negative") }
+    refined.length_range(0, .Some(n.to_u64())) catch { e => fail refused(e) }
+}
+
+priv fn refused(e: cty.RefineError) -> Problem {
+    in_body(match e {
+        .WrongType => "the type of the value cannot have this refinement",
+        .Null => "a null value cannot have this refinement",
+        .Contradiction => "the refinements do not agree",
+    })
+}
+
+priv fn in_body(reason: str) -> Problem { problem("failed to decode msgpack extension body: $reason") }

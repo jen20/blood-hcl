@@ -1,0 +1,200 @@
+/// cty values as MessagePack, and the builder of values that the decoder uses.
+namespace depth.cty_msgpack
+
+priv const CHECKS: [str; 9] = ["round_trip", "dynamic", "dynamic_chain", "implied_type", "unknown", "convert", "errors", "builder", "wide"]
+
+/// The layers of a deep value. A chain has one kind only, and a mix has a different
+/// kind at each level.
+@derive(Copy, Eq)
+priv enum Layers { List, Map, Set, Tuple, Object, Mix }
+
+priv const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
+
+priv fn layer_at(layers: Layers, i: u64) -> Layers {
+    if layers != .Mix { return layers }
+    match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
+}
+
+priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..depth {
+        t = match layer_at(layers, i) {
+            .List => cty.Type.List(move t),
+            .Map => cty.Type.Map(move t),
+            .Tuple => cty.Type.Tuple([.Bool, move t]),
+            .Object => cty.Type.object([("a", .Bool), ("b", move t)]),
+            _ => cty.Type.Set(move t),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..depth {
+        v = match layer_at(layers, i) {
+            .List => cty.Value.list([move v])?,
+            .Map => cty.Value.map([("k", move v)])?,
+            .Tuple => cty.Value.tuple([cty.Value.bool(true), move v]),
+            .Object => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+    }
+    v
+}
+
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "wide" { return wide() ?? false }
+    if name == "dynamic_chain" { return dynamic_chain(levels) ?? false }
+    for layers in ALL {
+        // A mix has all levels, and each chain a fifth. That is still far too
+        // deep for recursion with a small stack.
+        if !(check_layers(name, layers, if layers == .Mix { levels } else { levels / 5 }) ?? false) { return false }
+    }
+    true
+}
+
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.PathError, cty.ElementsError, cty.BuildError, cty.RefineError, cty.msgpack.FormatError } {
+    if name == "unknown" { return unknown(layers, n)? }
+    if name == "convert" { return convert(n)? }
+    if name == "errors" { return errors(layers, n)? }
+    if name == "builder" { return builder(layers, n)? }
+    let v = deep_value(layers, n, cty.Value.string("a"))?
+    if name == "round_trip" { return round_trip(v)? }
+    if name == "dynamic" { return dynamic(layers, v, n)? }
+    if name == "implied_type" { return implied_type(layers, v, n)? }
+    false
+}
+
+priv fn round_trip(v: cty.Value) -> bool fails { cty.PathError } { cty.msgpack.decode(cty.msgpack.encode(v, v.type_of())?, v.type_of())? == v }
+
+/// The type of the value is outside, and then at the leaf only.
+priv fn dynamic(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.PathError } {
+    if cty.msgpack.decode(cty.msgpack.encode(v, .Dynamic)?, .Dynamic)? != v { return false }
+    let ty = deep_type(layers, n, .Dynamic)
+    cty.msgpack.decode(cty.msgpack.encode(v, ty)?, ty)? == v
+}
+
+/// Each element has its own type, which contains the dynamic type.
+priv fn dynamic_chain(n: u64) -> bool fails { cty.PathError, cty.ElementsError } {
+    let bytes: Vec<u8> = []
+    let part: [u8] = "[\"list\",\"dynamic\"]"
+    for _ in 0..n {
+        bytes.push(146)
+        bytes.push(196)
+        bytes.push(part.len().to_u8())
+        bytes.append_cloned(part.to_vec())
+        bytes.push(145)
+    }
+    bytes.push(192)
+    let v = cty.msgpack.decode(bytes, .Dynamic)?
+    v == deep_value(.List, n, cty.Value.null(.Dynamic))?
+}
+
+priv fn implied_type(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.PathError, cty.msgpack.FormatError } {
+    let ty = cty.msgpack.implied_type(cty.msgpack.encode(v, v.type_of())?)?
+    if layers == .Tuple || layers == .Object { return ty == deep_type(layers, n, .String) }
+    true
+}
+
+/// Unknown and null values of a deep type.
+priv fn unknown(layers: Layers, n: u64) -> bool fails { cty.PathError, cty.RefineError } {
+    let ty = deep_type(layers, n, .String)
+    if !round_trip(cty.Value.null(ty.clone()))? || !round_trip(cty.Value.unknown(ty.clone()))? { return false }
+    let v = cty.Value.unknown(ty.clone()).refine_not_null()?
+    if !round_trip(v)? { return false }
+    if ty.element_type().is_none() { return true }
+    round_trip(v.refine().length_range(2, .Some(5000))?.finish())?
+}
+
+/// A tuple of tuples becomes a list of lists.
+priv fn convert(n: u64) -> bool fails { cty.PathError, cty.ElementsError } {
+    let v = cty.Value.string("a")
+    for _ in 0..n { v = cty.Value.tuple([move v]) }
+    let ty = deep_type(.List, n, .String)
+    cty.msgpack.decode(cty.msgpack.encode(v, ty)?, ty)? == deep_value(.List, n, cty.Value.string("a"))?
+}
+
+priv fn errors(layers: Layers, n: u64) -> bool fails { cty.PathError, cty.ElementsError } {
+    let v = deep_value(layers, n, cty.Value.string("a"))?
+    let bytes = cty.msgpack.encode(v, v.type_of())?
+    // The leaf has the wrong type, and then it is missing.
+    let wrong = deep_type(layers, n, .Bool)
+    let .Err(e) = try cty.msgpack.decode(bytes, wrong) else { return false }
+    let _ = bytes.pop() ?? { return false }
+    let .Err(short) = try cty.msgpack.decode(bytes, v.type_of()) else { return false }
+    if e.path.steps().len() != n || short.path.steps().len() != n || e == short { return false }
+    if (try cty.msgpack.implied_type(bytes)) is .Ok(_) { return false }
+    // A number with too many digits is in the way of the encoder.
+    let long = deep_value(layers, n, cty.Value.number(cty.Number.parse("1e2000000") ?? { return false }))?
+    let .Err(own) = try cty.msgpack.encode(long, long.type_of()) else { return false }
+    // Elements with different deep types.
+    let a = cty.msgpack.encode(v, .Dynamic)?
+    let b = cty.msgpack.encode(cty.Value.tuple([v.clone()]), .Dynamic)?
+    let list: Vec<u8> = [146]
+    list.append_cloned(a)
+    list.append_cloned(b)
+    let .Err(mixed) = try cty.msgpack.decode(list, .List(.Dynamic)) else { return false }
+    own.path.steps().len() == n && mixed.path.steps().len() == 0
+}
+
+/// Uses each call of the builder on a deep value.
+priv fn builder(layers: Layers, n: u64) -> bool fails { cty.BuildError, cty.ElementsError, cty.RefineError } {
+    let ty = deep_type(layers, n, .Dynamic)
+    let b = cty.ValueBuilder.new(.Dynamic)
+    b.set_type(ty)?
+    for level in 0..n {
+        let i = n - 1 - level
+        b.open()?
+        match layer_at(layers, i) {
+            .Map => b.key("k")?,
+            .Tuple => b.put(cty.Value.bool(true))?,
+            .Object => { b.key("a")?; b.put(cty.Value.bool(true))?; b.key("b")? },
+            _ => (),
+        }
+    }
+    if b.wanted() != Option.Some(cty.Wanted.Dynamic) { return false }
+    b.set_type(ty)?
+    b.put_refined(b.refine()?.not_null()?)?
+    for _ in 0..n { b.close()? }
+    if b.wanted().is_some() || (try b.close()) is .Ok(_) { return false }
+    let want = deep_value(layers, n, cty.Value.unknown(move ty).refine_not_null()?)?
+    if b.finish()? != want { return false }
+    // The two types in this error are deep.
+    let both = cty.ValueBuilder.new(.List(.Dynamic))
+    both.open()?
+    both.set_type(want.type_of())?
+    both.put_null()?
+    both.set_type(.List(want.type_of().to_owned()))?
+    both.put_unknown()?
+    let .Err(e) = try both.close() else { return false }
+    e == cty.BuildError.Mixed { first: want.type_of().to_owned(), second: .List(want.type_of().to_owned()) }
+}
+
+/// Many elements with a large type cost no copy of the type each. Two sets with large
+/// types come in turn.
+priv fn wide() -> bool fails { cty.PathError } {
+    let names: Vec<(str, cty.Type)> = []
+    let others: Vec<(str, cty.Type)> = []
+    for i in 0..10000 {
+        names.push(("name$i", .String))
+        others.push(("other$i", .String))
+    }
+    let first = cty.Type.object(move names)
+    let second = cty.Type.object(move others)
+    let ty = cty.Type.List(.Tuple([first.clone(), .Set(move first), .Set(move second), .Dynamic]))
+    let n: u64 = 200000
+    let bytes: Vec<u8> = [221, 0, 3, 13, 64]
+    // A null object, a set of a null object, a set of an unknown one, and null.
+    for _ in 0..n { bytes.append_cloned([148, 192, 145, 192, 145, 212, 0, 0, 192]) }
+    let v = cty.msgpack.decode(bytes, ty)?
+    if cty.msgpack.encode(v, ty)? != bytes { return false }
+    // Unknown lists with 1000 elements each. All of them as known lists would need
+    // 200,000,000 elements.
+    let lists: Vec<u8> = [221, 0, 3, 13, 64]
+    for _ in 0..n { lists.append_cloned([199, 11, 12, 131, 1, 194, 5, 205, 3, 232, 6, 205, 3, 232]) }
+    (cty.msgpack.decode(lists, .List(.List(.String)))?.count() ?? 0) == n
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

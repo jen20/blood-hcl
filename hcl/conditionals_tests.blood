@@ -1,0 +1,22 @@
+namespace hcl
+
+test "conditionals agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/conditionals.tsv")?
+        let ctx = EvalContext.of(fixture_variables(text)?)
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { continue }
+            rows = rows + 1
+            let source: [u8] = f[1]
+            let got = show_outcome(parse_expression(source, "f", .initial()).get()?.value(ctx))?
+            if got == "${f[2]}\t${f[3]}" { continue }
+            wrong = wrong + 1
+            if wrong <= 12 { let _ = dbg("${f[1]}\n  want ${f[2]}\t${f[3]}\n  got  $got") }
+        }
+        assert wrong == 0
+        assert rows > 6000
+    }
+}

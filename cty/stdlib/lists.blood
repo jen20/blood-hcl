@@ -1,0 +1,235 @@
+/// Functions for lists.
+namespace cty.stdlib
+
+/// The first of several lists and tuples that is not null and not empty.
+@derive(Copy)
+pub struct CoalesceList { unused: u8 = 0 }
+
+impl cty.Function for CoalesceList {
+    fn signature(_f: CoalesceList) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the first of the given sequences that has a length greater than zero.",
+            variadic: .Some(cty.Parameter { name: "vals", description: "List or tuple values to test in the given order.", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true }),
+        }
+    }
+    fn return_type(_f: CoalesceList, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() == 0 { fail cty.CallError.failed("at least one argument is required") }
+        let same = true
+        for v in args {
+            // With an unknown argument, the result can be any of them.
+            if !v.is_known() { return .Dynamic }
+            if !(v.type_of() is .List(_) | .Tuple(_)) { fail cty.CallError.failed("coalescelist arguments must be lists or tuples") }
+            same = same && v.type_of() == args[0].type_of()
+        }
+        if same { args[0].type_of().to_owned() } else { .Dynamic }
+    }
+    fn run(_f: CoalesceList, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        for v in move args {
+            if !v.is_known() { return cty.Value.unknown(ty.clone()) }
+            if !v.is_null() && v.count()? > 0 { return v }
+        }
+        fail cty.CallError.failed("no non-null arguments")
+    }
+    fn refine(_f: CoalesceList, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[CoalesceList]].
+pub fn coalesce_list(move lists: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(CoalesceList {}, move lists)? }
+
+/// A list of strings without the elements that are empty or null.
+@derive(Copy)
+pub struct Compact { unused: u8 = 0 }
+
+impl cty.Function for Compact {
+    fn signature(_f: Compact) -> cty.Signature {
+        cty.Signature {
+            description: "Removes all empty string elements from the given list of strings.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .List(.String) },
+            ],
+        }
+    }
+    fn return_type(_f: Compact, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(.String) }
+    fn run(_f: Compact, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !args[0].is_wholly_known() { return cty.Value.unknown(ty.clone()) }
+        let places: Vec<u64> = []
+        for i in 0..args[0].count()? {
+            let v = args[0].value_at(i)?
+            if !v.is_null() && v.as_str()? != "" { places.push(i) }
+        }
+        args[0].pick(places)?
+    }
+    fn refine(_f: Compact, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Compact]].
+pub fn compact(move list: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Compact {}, [move list])? }
+
+/// A list without the elements that are equal to an earlier one.
+@derive(Copy)
+pub struct Distinct { unused: u8 = 0 }
+
+impl cty.Function for Distinct {
+    fn signature(_f: Distinct) -> cty.Signature {
+        cty.Signature {
+            description: "Removes any duplicate values from the given list, preserving the order of remaining elements.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .List(.Dynamic) },
+            ],
+        }
+    }
+    fn return_type(_f: Distinct, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].type_of().to_owned() }
+    fn run(_f: Distinct, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !args[0].is_wholly_known() { return cty.Value.unknown(ty.clone()) }
+        let list = args.pop() ?? { fail cty.Error.NoSuchElement }
+        list.distinct()?
+    }
+    fn refine(_f: Distinct, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Distinct]].
+pub fn distinct(move list: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Distinct {}, [move list])? }
+
+/// A list of lists that have `size` elements each. The last one can have fewer. If
+/// the size is zero, the only list is the whole one.
+@derive(Copy)
+pub struct ChunkList { unused: u8 = 0 }
+
+impl cty.Function for ChunkList {
+    fn signature(_f: ChunkList) -> cty.Signature {
+        cty.Signature {
+            description: "Splits a single list into multiple lists where each has at most the given number of elements.",
+            parameters: [
+                cty.Parameter { name: "list", description: "The list to split into chunks.", ty: .List(.Dynamic), allow_marked: true },
+                cty.Parameter { name: "size", description: "The maximum length of each chunk. All but the last element of the result is guaranteed to be of exactly this size.", ty: .Number, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: ChunkList, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(args[0].type_of().to_owned()) }
+    fn run(_f: ChunkList, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = args[0].marks()
+        marks.add(args[1].marks())
+        let marked_size = args.pop() ?? { fail cty.Error.NoSuchElement }
+        let marked_list = args.pop() ?? { fail cty.Error.NoSuchElement }
+        let (size_value, _) = marked_size.unmark()
+        let (list, _) = marked_list.unmark()
+        let size = whole_number(size_value) ?? { fail cty.CallError.failed("invalid size: $NOT_WHOLE") }
+        if size < 0 { fail cty.CallError.failed("the size argument must be positive") }
+        let n = list.count()?
+        list.split_list(if size == 0 { std.num.max(n, 1) } else { size.to_u64() })?.with_marks(move marks)
+    }
+    fn refine(_f: ChunkList, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[ChunkList]].
+pub fn chunk_list(move list: cty.Value, move size: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(ChunkList {}, [move list, move size])? }
+
+/// A list, a set or a tuple in reverse order. The result for a set is a list.
+@derive(Copy)
+pub struct ReverseList { unused: u8 = 0 }
+
+impl cty.Function for ReverseList {
+    fn signature(_f: ReverseList) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given list with its elements in reverse order.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .Dynamic, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: ReverseList, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match args[0].type_of() {
+            .Tuple(types) => {
+                let reversed = types.clone()
+                reversed.reverse()
+                .Tuple(move reversed)
+            },
+            .List(element) => .List(element.clone()),
+            .Set(element) => .List(element.clone()),
+            other => fail cty.CallError.argument(0, "can only reverse list or tuple values, not ${other.name()}"),
+        }
+    }
+    fn run(_f: ReverseList, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let list = args[0].as_view().unmark(mut marks)
+        let n = list.count()?
+        let places = Vec.with_capacity<u64>(n)
+        for i in 0..n { places.push(n - 1 - i) }
+        list.pick(places)?.with_marks(move marks)
+    }
+    fn refine(_f: ReverseList, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[ReverseList]].
+pub fn reverse_list(move list: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(ReverseList {}, [move list])? }
+
+/// The elements of a list or tuple from the first index up to the last one, which it
+/// does not include.
+@derive(Copy)
+pub struct Slice { unused: u8 = 0 }
+
+impl cty.Function for Slice {
+    fn signature(_f: Slice) -> cty.Signature {
+        cty.Signature {
+            description: "Extracts a subslice of the given list or tuple value.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .Dynamic, allow_marked: true },
+                cty.Parameter { name: "start_index", ty: .Number },
+                cty.Parameter { name: "end_index", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Slice, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let ty = args[0].type_of()
+        if ty is .Set(_) {
+            fail cty.CallError.argument(0, "cannot slice a set, because its elements do not have indices; explicitly convert to a list if the ordering of the result is not important")
+        }
+        if !(ty is .List(_) | .Tuple(_)) { fail cty.CallError.argument(0, "must be a list or tuple value") }
+        let indexes = slice_indexes(args)?
+        let .Tuple(types) = ty else { return ty.to_owned() }
+        // Without the indexes, the type of a part of a tuple is not known.
+        let .Some((from, to)) = indexes else { return .Dynamic }
+        .Tuple(types[from..to].to_vec())
+    }
+    fn run(_f: Slice, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let list = args[0].as_view().unmark(mut marks)
+        let .Some((from, to)) = slice_indexes(args)? else { return cty.Value.unknown(ty.clone()).with_marks(move marks) }
+        let places = Vec.with_capacity<u64>(to - from)
+        for i in from..to { places.push(i) }
+        list.pick(places)?.with_marks(move marks)
+    }
+    fn refine(_f: Slice, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Slice]].
+pub fn slice(move list: cty.Value, move start: cty.Value, move end: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Slice {}, [move list, move start, move end])? }
+
+/// The two indexes for [[Slice]], or none if one of them is not known. What is known
+/// is correct.
+priv fn slice_indexes(args: [cty.Value]) -> Option<(u64, u64)> fails { cty.CallError, cty.Error } {
+    let marks = cty.Marks.new()
+    let list = args[0].as_view().unmark(mut marks)
+    let length: Option<u64> = if list.is_known() || args[0].type_of() is .Tuple(_) { .Some(list.count()?) } else { known_length(list) }
+    let start = slice_index(args[1], 1, "start", length)?
+    let end = slice_index(args[2], 2, "end", length)?
+    let .Some(from) = start else { return .None }
+    let .Some(to) = end else { return .None }
+    if from > to { fail cty.CallError.argument(1, "start index must not be greater than end index") }
+    .Some((from, to))
+}
+
+/// The length of an unknown list, if it is known.
+priv fn known_length(move list: cty.ValueView) -> Option<u64> {
+    let length = list.length() ?? { return .None }
+    let n = whole_number(length) ?? { return .None }
+    .Some(n.to_u64())
+}
+
+priv fn slice_index(v: cty.Value, at: u64, name: str, length: Option<u64>) -> Option<u64> fails { cty.CallError } {
+    if !v.is_known() { return .None }
+    let i = whole_number(v) ?? { fail cty.CallError.argument(at, "invalid $name index: $NOT_WHOLE") }
+    if i < 0 { fail cty.CallError.argument(at, "$name index must not be less than zero") }
+    if length is .Some(n) { if i.to_u64() > n { fail cty.CallError.argument(at, "$name index must not be greater than the length of the list") } }
+    .Some(i.to_u64())
+}

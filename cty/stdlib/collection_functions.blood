@@ -1,0 +1,36 @@
+/// The set of the functions for lists, maps, sequences and sets.
+namespace cty.stdlib
+
+/// The functions for lists, maps, sequences and sets.
+@derive(Copy)
+pub struct CollectionFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for CollectionFunctions {
+    fn list(_s: CollectionFunctions, mut l: cty.Lookup) {
+        l.add("hasindex", HasIndex {})
+        l.add("index", Index {})
+        l.add("length", Length {})
+        l.add("element", Element {})
+        l.add("contains", Contains {})
+        l.add("coalescelist", CoalesceList {})
+        l.add("compact", Compact {})
+        l.add("distinct", Distinct {})
+        l.add("chunklist", ChunkList {})
+        l.add("flatten", Flatten {})
+        l.add("reverse", ReverseList {})
+        l.add("slice", Slice {})
+        l.add("keys", Keys {})
+        l.add("lookup", Lookup {})
+        l.add("merge", Merge {})
+        l.add("values", Values {})
+        l.add("zipmap", ZipMap {})
+        l.add("concat", Concat {})
+        l.add("range", Range {})
+        l.add("sethaselement", SetHasElement {})
+        l.add("setunion", SetUnion {})
+        l.add("setintersection", SetIntersection {})
+        l.add("setsubtract", SetSubtract {})
+        l.add("setsymmetricdifference", SetSymmetricDifference {})
+        l.add("setproduct", SetProduct {})
+    }
+}

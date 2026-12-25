@@ -453,16 +453,67 @@ test "calls in conditions of loops do not take exponential time" {
     assert quick_value(parsed("[for x in [1]: 1 if !can([for x in [1]: 1 if nope])]")?, functions) == one
 }
 
-test "a function does not show the elements of a marked collection" {
+/// The text of a diagnostic and all its causes, and the summaries of all their
+/// variables.
+priv fn all_text_of(found: Diagnostics) -> str fails { cty.TooManyDigits, cty.Error } {
+    let out = DiagnosticWriter.new(.None, false).text(found)
+    let open: Vec<Diagnostic> = found.items.clone()
+    while open.try_pop() is .Some(d) {
+        if d.evaluated is .Some(e) { for v in e.variables { out.push("${v.traversal.root}=${show_summary(v.value)?};") } }
+        if d.causes() is .Some(all) { for c in all { open.push(c.clone()) } }
+    }
+    out
+}
+
+test "no diagnostic shows an element of a marked collection" {
+    let secret = cty.Value.string("password")
+    let person = cty.Value.object([("name", secret.clone()), ("more", cty.Value.list([secret.clone()])?)])
+    let map = cty.Value.map([("k", secret.clone())])?
     let all: Map<str, cty.Value> = Map.new()
-    let _ = all.insert("secrets", cty.Value.list([cty.Value.string("password")])?.with_mark("sensitive"))
+    let _ = all.insert("list", cty.Value.list([secret.clone()])?.with_mark("m"))
+    let _ = all.insert("tuple", cty.Value.tuple([secret.clone()]).with_mark("m"))
+    let _ = all.insert("map", map.with_mark("m"))
+    let _ = all.insert("keys", cty.Value.map([("password", cty.Value.bool(true))])?.with_mark("m"))
+    let _ = all.insert("object", cty.Value.object([("a", secret.clone())]).with_mark("m"))
+    let _ = all.insert("set", cty.Value.set([secret.clone()])?.with_mark("m"))
+    let _ = all.insert("marked_in_set", cty.Value.set([secret.clone().with_mark("m")])?)
+    let _ = all.insert("lists", cty.Value.list([cty.Value.list([secret.clone()])?])?.with_mark("m"))
+    let _ = all.insert("people", cty.Value.list([person])?.with_mark("m"))
+    let _ = all.insert("one", secret.with_mark("m"))
+    let _ = all.insert("empty", cty.Value.object([]))
     let ctx = EvalContext.of(move all)
-    let functions = with_bodies([("next", ["x"], "x + 1")])?
-    for text in ["[for s in secrets : next(s)]", "\"%{ for s in secrets }$${with(s, it + 1)}%{ endfor }\"", "\"%{ for s in secrets }$${next(s)}%{ endfor }\""] {
-        let found = parsed(text)?.value_with(ctx, functions).diagnostics
-        assert found.items.len() == 1
-        let .Some(evaluated) = found.items[0].first_cause().evaluated else { fail cty.Error.Null }
-        assert evaluated.variables.len() == 1
-        assert show_summary(evaluated.variables[0].value)? == "marked"
+    let functions = with_bodies([("next", ["x"], "x + true"), ("each", ["x"], "[for y in x : y + true]"), ("deep", ["x"], "next(x)"), ("in_text", ["x"], "\"%{ for y in x }$${y + true}%{ endfor }\"")])?
+    let sources: Vec<str> = []
+    for name in ["list", "tuple", "map", "object", "set", "marked_in_set"] {
+        for each in ["x + true", "[x][0] + true", "next(x)", "deep(x)", "with(x, it + true)", "[for y in [x] : y + true]", "[for y in try(x) == x ? [x] : [] : y + true]", "x.no", "empty[x]", "{ (x) = 1 }.no", "add(x, 1)", "nope(x)", "-x", "x ? 1 : 2", "[1][x]", "[1, x]..."] {
+            sources.push("[for x in $name : $each]")
+            sources.push("\"%{ for x in $name }$${$each}%{ endfor }\"")
+        }
+        for one in ["[for x in $name : x if x]", "{ for x in $name : x => x + true }", "$name[*].no", "$name[*][1 + true]", "[for x in $name[*] : x + true]", "each($name)", "in_text($name)", "next($name...)", "{ for x in [1, 2] : [for y in $name : y][0] => x }", "$name + true"] { sources.push(one.clone()) }
+    }
+    for one in ["[for k, v in keys : k + true]", "\"%{ for k, v in keys }$${k + true}%{ endfor }\"", "[for x in people : x.name + true]", "[for x in people : [for y in x.more : y + true]]", "[for x in people : next(x.name)]", "[for x in people : each(x.more)]", "people[*].name + true", "people[*].name.no", "[for x in people[*].name : x + true]",
+        "[for x in lists : [for y in x : y + true]]", "\"%{ for x in lists }%{ for y in x }$${y + true}%{ endfor }%{ endfor }\"", "next(one)", "deep(one)", "each([one])", "empty[one]", "add(one, 1)"] { sources.push(one.clone()) }
+    let errors: u64 = 0
+    let wrong: u64 = 0
+    for text in sources {
+        let result = parse_expression(text, "f", .initial())
+        let found = result.value.value_with(ctx, functions).diagnostics
+        if found.items.len() > 0 { errors = errors + 1 }
+        if all_text_of(found)?.contains("password") { wrong = wrong + 1; let _ = dbg("$text\n${all_text_of(found)?}") }
+    }
+    assert wrong == 0
+    let _ = dbg("$errors ${sources.len()}")
+    assert errors > 200
+}
+
+test "a diagnostic shows the variables if nothing is marked" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("list", cty.Value.list([cty.Value.string("word")])?)
+    let _ = all.insert("other", cty.Value.list([cty.Value.string("secret")])?.with_mark("m"))
+    let ctx = EvalContext.of(move all)
+    let functions = with_bodies([("next", ["x"], "x + true"), ("second", ["a", "b"], "b + true")])?
+    // The marks count only for what is in the loop or the call with them.
+    for text in ["[for x in list : x + true]", "\"%{ for x in list }$${x + true}%{ endfor }\"", "[for x in list : next(x)]", "[[for x in other : x], [for x in list : x + true]]", "second(other, \"word\")"] {
+        assert all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics)?.contains("word")
     }
 }

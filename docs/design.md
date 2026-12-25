@@ -102,6 +102,8 @@ A part of an expression is an `ExpressionView`, a borrowed expression and the in
 
 A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one `Scope` with the variables of all open loops and function bodies. It looks for a name there first, and then in the context of the caller. In the body of a function, the variables of its callers do not count. A `for` directive in a template uses the same scope.
 
+A mark can mean that a value is a secret. A loop and a function take the marks off the collection or the arguments, so the variables that they add no longer have them. The `Scope` therefore knows which variables are hidden, and a diagnostic says only that they are marked. All variables that are added in a hidden loop or body are hidden too, because an expression such as `[x]` gives the element again. A search for the variables that a collection uses would miss such cases or need much time.
+
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
 ### Bodies

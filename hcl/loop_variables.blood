@@ -17,7 +17,7 @@ priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: s
         variables.insert(move key_name, move key_value)
     }
     variables.insert(name.clone(), move value)
-    add_variables(mut scope, move variables, hidden)
+    add_variables(mut scope, move variables, hidden, .new())
     scope.elements.push(element)
 }
 
@@ -27,10 +27,9 @@ priv fn leave_loop(mut scope: Scope) {
     let _ = scope.elements.try_pop()
 }
 
-/// Whether a diagnostic must not show the elements of the collection at a node.
-/// `marks` are those of the collection.
-priv fn hides_elements(e: Expression, scope: Scope, move node: u64, marks: cty.Marks) -> bool {
-    if !marks.is_empty() { return true }
-    while chain_source(e.nodes[node].kind) is .Some(source) { node = source }
-    if e.nodes[node].kind is .Variable { name, .. } { is_hidden(scope, name) } else { false }
-}
+/// Whether a diagnostic must not show the elements of a collection, or the
+/// arguments of a function. `marks` are those that the evaluator took off.
+///
+/// In a loop over hidden elements, all other added variables are hidden too. An
+/// expression such as `[x]` or `f(x)` gives the element again without marks.
+priv fn hides_values(scope: Scope, marks: cty.Marks) -> bool { scope.hidden > 0 || !marks.is_empty() }

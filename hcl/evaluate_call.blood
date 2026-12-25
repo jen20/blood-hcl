@@ -284,7 +284,7 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
         let around: Option<u64> = .None
         if variables.len() > 0 {
             around = .Some(number_variables(mut ev.reuse, node, index, variables))
-            add_variables(mut scope, move variables, scope.hidden > 0)
+            add_variables(mut scope, move variables, scope.hidden > 0, .new())
         }
         ev.calls.push(WaitingCall.Outcome { state, around })
         steps.push(EvalStep.Resume(node))
@@ -317,6 +317,7 @@ priv fn enter_body<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Sc
     let .Some(call) = call_at(e, node) else { return false }
     let .Some(rules) = F.signature(f, call.name, within) else { return false }
     if F.body(f, id).is_none() { fail cty.CallError.failed("the function has no body with the number $id") }
+    let shown = unmarked_names(scope, rules, args)
     let cty.Prepared { marks, readiness } = cty.prepare_arguments(rules, mut args)?
     if readiness == .Dynamic {
         ev.results.push(Found { value: cty.Value.unknown(.Dynamic).with_marks(move marks), problems: 0 })
@@ -331,9 +332,23 @@ priv fn enter_body<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Sc
         i = i + 1
     }
     if rules.variadic is .Some(p) { let _ = variables.insert(p.name.clone(), cty.Value.tuple(move rest)) }
-    add_variables(mut scope, move variables, scope.hidden > 0)
+    let hidden = hides_values(scope, marks)
+    add_variables(mut scope, move variables, hidden, move shown)
     ev.calls.push(WaitingCall.Body { marks, is_known: readiness == .Known })
     true
+}
+
+/// The names of the parameters that a diagnostic in the body can show: those
+/// whose arguments have no marks in them, if nothing around the call is hidden.
+priv fn unmarked_names(scope: Scope, rules: cty.Signature, args: [cty.Value]) -> Set<str> from {} {
+    let out: Set<str> = Set.new()
+    if scope.hidden > 0 { return out }
+    let fixed = rules.parameters.len()
+    for i in 0..std.num.min(fixed, args.len()) { if !args[i].contains_marks() { out.insert(rules.parameters[i].name.clone()) } }
+    let .Some(rest) = rules.variadic else { return out }
+    for i in fixed..args.len() { if args[i].contains_marks() { return out } }
+    out.insert(rest.name.clone())
+    out
 }
 
 /// Makes the result of a call from the value of the body. The scope is that of

@@ -179,7 +179,7 @@ priv fn start_directive(mut ev: Evaluator, e: Expression, scope: Scope, node: u6
     if !collection.is_known() { push_text_from_here(mut ev, false, cty.Marks.new(), problems); return }
     let count = collection.count() ?? 0
     let first = element_numbers(mut ev.reuse, scope, at, count, ev.quiet > 0)
-    let hidden = hides_elements(e, scope, at, marks)
+    let hidden = hides_values(scope, marks)
     push_text_from_here(mut ev, true, move marks, problems)
     ev.writer.loops.push(OpenLoop { collection, count, next: 0, first, marks: cty.Marks.new(), hidden })
     steps.push(EvalStep.Text(.NextElement(node)))

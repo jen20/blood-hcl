@@ -43,7 +43,7 @@ priv fn same_but_hidden(got: str, want: str) -> bool {
         if !rest.starts_with("=") { return false }
         let end: u64 = 1
         let bytes: [u8] = rest
-        while end < bytes.len() && !(bytes[end] is '@' | ';' | '\t') { end = end + 1 }
+        while end < bytes.len() && !(bytes[end] is '@' | ';' | '}' | '\t') { end = end + 1 }
         rest = rest[end..]
         if !rest.starts_with(parts[i]) { return false }
         rest = rest[parts[i].len()..]

@@ -58,7 +58,8 @@ priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, 
         if start_loop(mut ev, e, scope, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
         let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut scope, e, node, nodes, mut steps) }
         let any = cty.Value.unknown(.Dynamic)
-        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT(), false)
+        let hidden = ev.fors[ev.fors.len() - 1].hidden
+        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT(), hidden)
         steps.push(EvalStep.For { node, stage: .TrialCondition })
         steps.push(EvalStep.Prepare(condition))
         return
@@ -112,7 +113,7 @@ priv fn open_collection(mut ev: Evaluator, e: Expression, scope: Scope, node: u6
 priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> Option<Found> from {} {
     let OpenCollection { collection: opened, marks, problems } = open_collection(mut ev, e, scope, node, nodes.collection, move found)
     let .Some(collection) = move opened else { return .Some(Found { value: cty.Value.unknown(.Dynamic), problems }) }
-    let hidden = hides_elements(e, scope, nodes.collection, marks)
+    let hidden = hides_values(scope, marks)
     let count = if collection.is_known() { collection.count() ?? 0 } else { 0 }
     let first = element_numbers(mut ev.reuse, scope, nodes.collection, count, ev.quiet > 0)
     ev.fors.push(ForLoop { collection, count, first, hidden, marks, problems, places: Map.new() })

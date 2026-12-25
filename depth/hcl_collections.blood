@@ -1,0 +1,304 @@
+/// Tuples, objects, `for` expressions, splats and static analysis: parse, ask
+/// and evaluate.
+namespace depth.hcl_collections
+
+priv const CHECKS: [str; 58] = [
+    "source_tuples", "source_objects", "source_keys", "source_mixed", "source_index",
+    "for_collection", "for_value", "for_object", "for_key", "for_condition", "for_group", "for_names", "for_same_name", "for_lookup", "for_errors", "for_unknown",
+    "splat_full", "splat_empty", "splat_error", "splat_unknown", "splat_attribute", "splat_steps", "splat_key", "splat_list",
+    "bad_tuples", "bad_objects", "bad_for", "bad_for_value", "bad_splats", "bad_separators", "bad_keys",
+    "static_elements", "static_pairs", "static_pattern", "static_copy", "static_traversal", "static_errors",
+    "value_object", "value_map", "value_list", "value_tuple", "value_set", "value_marked", "value_unknown", "value_unknown_tuple", "value_null", "value_key", "value_condition", "value_mismatch", "value_in_scope", "value_error",
+    "wide_tuple", "wide_object", "wide_for", "wide_groups", "wide_splat", "wide_errors", "wide_parts",
+]
+
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn list_of_one(move v: cty.Value) -> cty.Value from {} { cty.Value.list([move v]) ?? cty.Value.null(.Dynamic) }
+
+/// Puts `v` in `depth` values of a kind.
+priv fn deep_value(kind: str, depth: u64, move v: cty.Value) -> cty.Value from {} {
+    for _ in 0..depth {
+        v = if kind == "object" { cty.Value.object([("a", move v)]) } else if kind == "marked" { cty.Value.tuple([move v]).with_mark("m") } else if kind == "map" { cty.Value.map([("a", move v)]) ?? cty.Value.null(.Dynamic) } else if kind == "list" { list_of_one(move v) } else if kind == "set" { cty.Value.set([move v]) ?? cty.Value.null(.Dynamic) } else { cty.Value.tuple([move v]) }
+    }
+    v
+}
+
+priv fn variables() -> Map<str, cty.Value> {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", number(1))
+    let _ = all.insert("l", list_of_one(number(0)))
+    let _ = all.insert("ll", list_of_one(list_of_one(number(0))))
+    let _ = all.insert("te", cty.Value.tuple([]))
+    let _ = all.insert("un", cty.Value.unknown(.Number))
+    let _ = all.insert("ul", cty.Value.unknown(.List(.Number)))
+    let _ = all.insert("s", cty.Value.string("text"))
+    all
+}
+
+priv fn parse(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_expression(src, "f", .initial()) }
+
+/// The value of a source without syntax errors, and the number of errors in
+/// its evaluation.
+priv fn value_of(src: [u8], move all: Map<str, cty.Value>) -> (cty.Value, u64) from {} {
+    let result = parse(src)
+    let e = result.value
+    let found = e.value(hcl.EvalContext.of(move all))
+    if result.diagnostics.has_errors() || e.range().end.byte != src.len() { return (cty.Value.null(.Dynamic), 9999999999) }
+    let _ = e.variables()
+    let _ = e.start_range()
+    let errors = found.diagnostics.items.len()
+    let hcl.Outcome { value, .. } = move found
+    (move value, errors)
+}
+
+priv fn gives(src: [u8], want: cty.Value) -> bool {
+    let (v, errors) = value_of(src, variables())
+    errors == 0 && v == want
+}
+
+priv fn fails(src: [u8], n: u64) -> bool {
+    let (_, errors) = value_of(src, variables())
+    errors == n
+}
+
+/// Whether the parser finds an error, and all operations on the rest end.
+priv fn is_bad(src: [u8]) -> bool {
+    let result = parse(src)
+    let e = result.value.clone()
+    let _ = e.value(hcl.EvalContext.of(variables()))
+    let _ = e.variables()
+    let _ = e.start_range()
+    let _ = e.as_view().to_expression()
+    result.diagnostics.has_errors() && "${result.diagnostics}".len() > 0
+}
+
+priv fn check_source(name: str, n: u64) -> bool {
+    if name == "source_tuples" { return gives(nested("[", "one", "]", n), deep_value("tuple", n, number(1))) }
+    if name == "source_objects" { return gives(nested("{a=", "one", "}", n), deep_value("object", n, number(1))) && gives(nested("{\na=", "one", "\n}", n), deep_value("object", n, number(1))) }
+    if name == "source_keys" { return gives(nested("{(", "s", ")=s}.text", n), cty.Value.string("text")) }
+    if name == "source_mixed" { return gives(nested("[{a=(-[", "one", "][0])}][0].a", n), number(if n % 2 == 0 { 1 } else { -1 })) }
+    gives(nested("l[[", "0", "][0]]", n), number(0))
+}
+
+priv fn check_for(name: str, n: u64) -> bool {
+    let zero = cty.Value.tuple([number(0)])
+    if name == "for_collection" { return gives(nested("[for x in ", "l", ": x]", n), zero) }
+    if name == "for_value" { return gives(nested("[for x in l: ", "x", "]", n), deep_value("tuple", n, number(0))) }
+    if name == "for_object" { return gives(nested("{for k, x in l: s => ", "x", "}.text", n), number(0)) }
+    if name == "for_key" { return gives(nested("{for x in l: ", "s", " => s}.text", n), cty.Value.string("text")) }
+    if name == "for_condition" { return gives(nested("[for x in te: x if ", "true", " == 1]", n), cty.Value.tuple([])) }
+    if name == "for_group" { return gives(nested("{for x in l: s => ", "x", "...}.text[0]", n), number(0)) }
+    if name == "for_same_name" { return gives(nested("[for x in l: [for x in [x]: ", "x", "]]", n), deep_value("tuple", 2 * n, number(0))) }
+    if name == "for_names" || name == "for_lookup" {
+        // Each loop has its own name, and the inner one reads the outer one.
+        let src: Vec<u8> = []
+        for i in 0..n { src.push_str("[for k$i, v$i in ${if i == 0 || name == "for_lookup" { "l" } else { "[v${i - 1}]" }}: ") }
+        src.push_str("v0")
+        for _ in 0..n { src.push_str("]") }
+        return gives(src, deep_value("tuple", n, number(0)))
+    }
+    if name == "for_errors" {
+        // Each error looks for a similar name in all the loops around it.
+        let src: Vec<u8> = []
+        for i in 0..n { src.push_str("[for name$i in l: zzzzzz + (") }
+        src.push_str("1")
+        for _ in 0..n { src.push_str(")]") }
+        // A tuple is not an operand, so all operators but the inner one have
+        // two errors.
+        return fails(src, 2 * n - 1)
+    }
+    let (v, errors) = value_of(nested("[for x in ul: ", "x", "]", n), variables())
+    let (w, more) = value_of(nested("[for x in ", "ul", ": x if x == 1]", n), variables())
+    errors + more == 0 && !v.is_known() && !w.is_known()
+}
+
+priv fn chain(start: str, step: str, end: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(start)
+    for _ in 0..n { out.push_str(step) }
+    out.push_str(end)
+    out
+}
+
+priv fn check_splat(name: str, n: u64) -> bool {
+    if name == "splat_full" { return gives(chain("one", "[*]", "", n), deep_value("tuple", n, number(1))) }
+    if name == "splat_empty" { return gives(chain("te", "[*]", "", n), cty.Value.tuple([])) && gives(chain("null", "[*]", "", n), cty.Value.tuple([])) }
+    if name == "splat_error" { return fails(chain("one", "[*]", ".a", n), 1) && fails(chain("l", "[*]", "[nope]", n), 1) && fails(chain("nope", "[*]", "", n), 1) }
+    if name == "splat_unknown" { return gives(chain("un", "[*]", "", n), cty.Value.unknown(.Dynamic)) && fails(chain("ul", "[*]", "", n), 0) && fails(chain("un", "[*]", ".a", n), 1) }
+    if name == "splat_attribute" { return gives(nested("(", "one", ".*)[0]", n), number(1)) }
+    if name == "splat_steps" { return gives(chain("ll", "[*]", "", 1), cty.Value.list([list_of_one(number(0))]) ?? number(0)) && fails(chain("[one][*]", "[0]", "", n), 1) && fails(chain("one.*", ".a", "", n), 1) }
+    if name == "splat_key" { return gives(nested("(ll[*][", "0", "])[0]", n), number(0)) }
+    fails(chain("l", "[*]", "", n), 0)
+}
+
+priv fn check_bad(name: str, n: u64) -> bool {
+    if name == "bad_tuples" { return is_bad(nested("[", "", "", n)) && is_bad(nested("[1, ", "", "", n)) && is_bad(nested("[", "1", "}", n)) }
+    if name == "bad_objects" { return is_bad(nested("{", "", "", n)) && is_bad(nested("{a=", "", "", n)) && is_bad(nested("{a={", "1", "", n)) }
+    if name == "bad_for" { return is_bad(nested("[for x in ", "", "", n)) && is_bad(nested("[for ", "", "", n)) && is_bad(nested("[for x in ", "l", "]", n)) }
+    if name == "bad_for_value" { return is_bad(nested("[for x in l: ", "", "", n)) && is_bad(nested("{for x in l: ", "x", "}", n)) && is_bad(nested("[for x in l: x if ", "", "", n)) }
+    if name == "bad_splats" { return is_bad(nested("l[*", "", "", n)) && is_bad(chain("l", "[* 1]", "", n)) && is_bad(chain("l", "[*].", "", n)) && is_bad(chain("l", ".*.*", "", n)) && is_bad(chain("l", ".*.1.2", "", n)) }
+    if name == "bad_separators" { return is_bad(nested("[1 1 ", "", "]", n)) && is_bad(nested("[", "1 2", " 3]", n)) && is_bad(nested("{a=1 ", "", "}", n)) && is_bad(nested("{a=", "1", " b}", n)) }
+    is_bad(nested("{({", "", "})}", n)) && is_bad(nested("{(", "a", ")}", n)) && fails(nested("[{a.b=", "1", "}]", n), n)
+}
+
+priv fn check_static(name: str, n: u64) -> bool {
+    if name == "static_elements" || name == "static_pairs" {
+        let src = if name == "static_elements" { nested("[", "one", "]", n) } else { nested("{a=", "one", "}", n) }
+        let e = parse(src).value
+        return depth_of(e) == n
+    }
+    if name == "static_pattern" {
+        let t = parse(chain("one", "[*].a[0]", "", n)).value.as_traversal_pattern() ?? { return false }
+        return t.is_pattern() && t.steps.len() == 3 * n && (try parse(chain("one", "[*]", "[one]", n)).value.as_traversal_pattern()) is .Err(_)
+    }
+    if name == "static_copy" {
+        let e = parse(nested("[one, {a=", "one", "}]", n)).value
+        let copy = last_part(e).to_expression()
+        return copy.variables().len() == n && copy.start_range().start.byte == 6 && copy.value(hcl.EvalContext.of(variables())).diagnostics.items.len() == 0
+    }
+    if name == "static_traversal" {
+        let e = parse(chain("{one", ".a", " = 1}", n)).value
+        let pairs = e.pairs() ?? { return false }
+        return (pairs[0].key.as_traversal() ?? { return false }).steps.len() == n && (pairs[0].key.as_relative_traversal() ?? { return false }).len() == n + 1 && pairs[0].key.keyword().is_none()
+    }
+    let e = parse(chain("one", ". ", "", n)).value
+    let copy = e.as_view().to_expression()
+    copy.value(hcl.EvalContext.new()).diagnostics.items.len() > 0
+}
+
+/// How many tuples or objects are in each other.
+priv fn depth_of(e: hcl.Expression) -> u64 {
+    let n: u64 = 0
+    let work: Vec<hcl.ExpressionView> = [e.as_view()]
+    while (try work.pop()) is .Ok(v) {
+        if add_inside(v, mut work) { n = n + 1 }
+    }
+    n
+}
+
+priv fn add_inside(move v: hcl.ExpressionView, mut work: Vec<hcl.ExpressionView>) -> bool from { work, v } {
+    let all = v.elements() ?? { [] }
+    if all.len() > 0 {
+        for x in move all { work.push(x) }
+        return true
+    }
+    let pairs = v.pairs() ?? { [] }
+    let any = pairs.len() > 0
+    for x in move pairs {
+        let hcl.ExpressionPair { value, .. } = x
+        work.push(value)
+    }
+    any
+}
+
+/// The second element of a tuple.
+priv fn last_part(e: hcl.Expression) -> hcl.ExpressionView from { e } {
+    let all = e.elements() ?? { return e.as_view() }
+    all[all.len() - 1]
+}
+
+/// Evaluates a source with the variable `v`.
+priv fn with(src: str, move v: cty.Value) -> (cty.Value, u64) from {} {
+    let all = variables()
+    let _ = all.insert("v", move v)
+    let bytes: [u8] = src
+    value_of(bytes, move all)
+}
+
+priv fn makes(src: str, v: cty.Value, want: cty.Value) -> bool {
+    let (found, errors) = with(src, v.clone())
+    errors == 0 && found == want
+}
+
+priv fn check_values(name: str, n: u64) -> bool {
+    let kind = name["value_".len()..].clone()
+    if name == "value_key" {
+        // The message must not show all of the type.
+        let v = deep_value("tuple", n, number(1))
+        for src in ["{(v) = 1}", "{for x in l: v => 1}", "[for x in l: x if v]", "[for x in ul: x if v]"] { let (_, errors) = with(src, v.clone()); if errors != 1 { return false } }
+        return true
+    }
+    if name == "value_unknown" || name == "value_unknown_tuple" || name == "value_null" {
+        let ty = deep_value(if name == "value_unknown_tuple" { "tuple" } else { "list" }, n, number(1)).type_of().to_owned()
+        let v = if name == "value_null" { cty.Value.null(move ty) } else { cty.Value.unknown(move ty) }
+        let bad: u64 = if name == "value_null" { 1 } else { 0 }
+        for src in ["v[*]", "[for x in v: x]"] { let (_, errors) = with(src, v.clone()); if errors != bad { return false } }
+        return makes("[v]", v, cty.Value.tuple([v.clone()]))
+    }
+    if name == "value_mismatch" {
+        // The results for the elements have different deep types.
+        let v = cty.Value.list([cty.Value.null(deep_value("tuple", n, number(1)).type_of().to_owned()), deep_value("tuple", n, number(1))]) ?? { return false }
+        let (_, errors) = with("[for x in v: x][*]", v.clone())
+        let (_, more) = with("v[*][*]", v)
+        return errors == 0 && more <= 1
+    }
+    if name == "value_condition" {
+        let v = deep_value("object", n, number(1))
+        return makes("[for k, x in v: k if v == v]", v, cty.Value.tuple([cty.Value.string("a")]))
+    }
+    if name == "value_in_scope" { return makes("[for x in l: [for y in [v]: y.a]][0][0]", deep_value("object", n, number(1)), deep_value("object", n - 1, number(1))) }
+    if name == "value_error" {
+        let (_, errors) = with("[for x in [v]: x + x]", deep_value("object", n, number(1)))
+        let (_, more) = with("[v][*].z", deep_value("object", n, number(1)))
+        return errors == 2 && more == 1
+    }
+    let v = deep_value(kind, n, number(1))
+    let (inside, marks) = v.clone().unmark()
+    let element = (inside.value_at(0) ?? { return false }).to_value()
+    let is_sequence = !(kind is "object" | "map")
+    let whole = if is_sequence { cty.Value.tuple([element.clone()]) } else { cty.Value.tuple([v.clone()]) }
+    let list = if kind == "list" || kind == "set" { list_of_one(element.clone()) } else { move whole }
+    makes("v[*]", v, list.with_marks(marks.clone())) && makes("[for x in v: x]", v, cty.Value.tuple([element.clone()]).with_marks(marks.clone())) && makes("{for x in v: s => x}", v, cty.Value.object([("text", element.clone())]).with_marks(marks.clone())) && makes("{for x in v: s => x...}", v, cty.Value.object([("text", cty.Value.tuple([element.clone()]))]).with_marks(marks)) && makes("[v]", v, cty.Value.tuple([v.clone()])) && makes("{a = v}", v, cty.Value.object([("a", v.clone())]))
+}
+
+/// Collections with many elements and not many levels.
+priv fn check_wide(name: str, levels: u64) -> bool {
+    let n = levels / 10
+    if name == "wide_tuple" {
+        let (v, errors) = value_of(chain("[", "one, {}, ", "]", n), variables())
+        return errors == 0 && (v.count() ?? 0) == 2 * n
+    }
+    if name == "wide_object" || name == "wide_parts" {
+        let src: Vec<u8> = []
+        src.push_str("{")
+        for i in 0..n { src.push_str("k${i * 7919 % n} = one, ") }
+        src.push_str("}")
+        if name == "wide_parts" {
+            let e = parse(src).value
+            let uses: u64 = 0
+            for p in e.pairs() ?? { return false } { uses = uses + p.value.to_expression().variables().len() + p.key.to_expression().variables().len() }
+            return uses == n
+        }
+        let (v, errors) = value_of(src, variables())
+        return errors == 0 && (v.count() ?? 0) <= n
+    }
+    let elements = Vec.with_capacity<cty.Value>(n)
+    for i in 0..n { elements.push(cty.Value.object([("name", cty.Value.string("n$i")), ("rest", number(i.to_i64() % 10))])) }
+    let all = cty.Value.list(move elements) ?? { return false }
+    let src = if name == "wide_for" { "[for i, x in v: x.name if x.rest != 3]" } else if name == "wide_groups" { "{for x in {for i, x in v: x.name => x}: x.rest => x.name...}" } else if name == "wide_splat" { "v[*].name" } else { "[for x in v: x.nome]" }
+    let (v, errors) = with(src, all)
+    if name == "wide_errors" { return errors == n }
+    let want = if name == "wide_for" { n - n / 10 } else if name == "wide_groups" { 10 } else { n }
+    errors == 0 && (v.count() ?? 0) == want
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name.starts_with("wide_") { return check_wide(name, n) }
+    if name.starts_with("source_") { return check_source(name, n) }
+    if name.starts_with("for_") { return check_for(name, n) }
+    if name.starts_with("splat_") { return check_splat(name, n) }
+    if name.starts_with("bad_") { return check_bad(name, n) }
+    if name.starts_with("static_") { return check_static(name, n) }
+    check_values(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

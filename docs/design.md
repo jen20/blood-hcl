@@ -75,6 +75,14 @@ One function parses all binary operators. It keeps the operators that wait for a
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
 
+A part of an expression is an `ExpressionView`, a borrowed expression and the index of a node. The functions that read the structure of a literal give such parts. A copy of a part at each level would need time for the square of the number of levels.
+
+### Loops
+
+A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A loop in a template can use the same list.
+
+In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
+
 ### Bodies
 
 Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, and later JSON and dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.

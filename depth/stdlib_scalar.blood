@@ -1,0 +1,113 @@
+/// The functions of cty.stdlib on strings, numbers and bools, and the conversions.
+namespace depth.stdlib_scalar
+
+priv const CHECKS: [str; 11] = [
+    "strings", "numbers", "logic", "conversions", "equality", "coalesce", "convert", "convert_error", "assert_not_null", "long_text", "long_digits",
+]
+
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "strings" { return any_argument(cty.stdlib.StringFunctions {}, levels) }
+    if name == "numbers" { return any_argument(cty.stdlib.NumberFunctions {}, levels) }
+    if name == "logic" { return any_argument(cty.stdlib.LogicFunctions {}, levels) }
+    if name == "conversions" { return any_argument(cty.stdlib.ConversionFunctions {}, levels) }
+    if name == "long_text" { return long_text(levels) ?? false }
+    if name == "long_digits" { return long_digits(levels) ?? false }
+    for layers in depth.cty_conversions.ALL {
+        // A mix has all levels, and each chain a fifth.
+        let n = if layers == .Mix { levels } else { levels / 5 }
+        if !(deep_calls(name, layers, n) ?? false) { return false }
+    }
+    true
+}
+
+/// Calls each function of a set with a deep value for each parameter. Most of
+/// them refuse it, with an error about a deep type.
+priv fn any_argument<S: cty.FunctionSet>(set: S, n: u64) -> bool {
+    let v = depth.cty_conversions.deep_value(.Mix, n, cty.Value.string("a").with_mark("m")) ?? { return false }
+    for name in cty.function_names(set) {
+        let signature = cty.find_signature(set, name) ?? { return false }
+        let args: Vec<cty.Value> = []
+        for _ in signature.parameters { args.push(v.clone()) }
+        if signature.variadic.is_some() { args.push(v.clone()) }
+        match try cty.call_named(set, name, move args) {
+            .Ok(result) => if result.is_none() { return false },
+            .Err(e) => if "$e" == "" { return false },
+        }
+        let types: Vec<cty.Value> = []
+        for _ in signature.parameters { types.push(cty.Value.unknown(v.type_of().to_owned())) }
+        match try cty.call_type_named(set, name, move types) {
+            .Ok(result) => if result.is_none() { return false },
+            .Err(e) => if e.clone() != e { return false },
+        }
+    }
+    true
+}
+
+priv fn deep_calls(name: str, layers: depth.cty_conversions.Layers, n: u64) -> bool fails { cty.ElementsError, cty.CallError, cty.Error } {
+    let v = depth.cty_conversions.deep_value(layers, n, cty.Value.string("1"))?
+    let other = depth.cty_conversions.deep_value(layers, n, cty.Value.string("2"))?
+    let numbers = depth.cty_conversions.deep_type(layers, n, .Number)
+    let unknown = cty.Value.unknown(v.type_of().to_owned())
+    if name == "equality" {
+        let same = cty.stdlib.equal(v.clone(), v.clone())?.as_bool()? && !cty.stdlib.not_equal(v.clone(), v.clone())?.as_bool()?
+        let differs = !cty.stdlib.equal(v.clone(), other.clone())?.as_bool()? && cty.stdlib.not_equal(v.clone(), move other)?.as_bool()?
+        return same && differs && !cty.stdlib.equal(v.clone(), move unknown)?.is_known()
+    }
+    if name == "coalesce" {
+        // The unified type of numbers and strings has strings.
+        let first = cty.stdlib.coalesce([cty.Value.null(numbers.clone()), v.clone(), move other])?
+        return first == v && !cty.stdlib.coalesce([cty.Value.null(.Dynamic), move unknown, v.clone()])?.is_known()
+    }
+    if name == "convert" {
+        let want = depth.cty_conversions.deep_value(layers, n, cty.Value.number(cty.Number.from_i64(1)))?
+        let same = cty.stdlib.convert_to(v.clone(), v.type_of())?
+        let ty = cty.call_type(cty.stdlib.ConvertTo { ty: numbers.clone() }, [move unknown])?
+        let description = cty.stdlib.ConvertTo { ty: numbers.clone() }.signature().description
+        return cty.stdlib.convert_to(v.clone(), numbers)? == want && same == v && ty == numbers && description.len() > 0
+    }
+    if name == "convert_error" {
+        let bools = depth.cty_conversions.deep_type(layers, n, .Bool)
+        let .Err(value_error) = try cty.stdlib.convert_to(move other, bools) else { return false }
+        let .Err(type_error) = try cty.stdlib.convert_to(v.clone(), depth.cty_conversions.deep_type(layers, n, .Capsule("door"))) else { return false }
+        return "$value_error" != "" && "$type_error" != ""
+    }
+    let there = cty.stdlib.assert_not_null(move unknown)?
+    cty.stdlib.assert_not_null(v.clone())? == v && there.is_definitely_not_null() && (try cty.stdlib.assert_not_null(cty.Value.null(move numbers))) is .Err(_)
+}
+
+/// Each function on strings needs time in proportion to its text.
+priv fn long_text(n: u64) -> bool fails { cty.CallError, cty.Error } {
+    let text = cty.Value.string(std.text.repeat("é a\n", n))
+    let count = cty.Value.number(cty.Number.from_u64(4 * n))
+    let middle = cty.Value.number(cty.Number.from_i64(0 - n.to_i64()))
+    if cty.stdlib.strlen(text.clone())? != count { return false }
+    if cty.stdlib.reverse(cty.stdlib.reverse(text.clone())?)? != text { return false }
+    if cty.stdlib.lower(cty.stdlib.upper(text.clone())?)? != text || cty.stdlib.title(text.clone())? == text { return false }
+    if cty.stdlib.strlen(cty.stdlib.substr(text.clone(), move middle, count.clone())?)? != cty.Value.number(cty.Number.from_u64(n)) { return false }
+    // The set of characters is long too.
+    if cty.stdlib.trim(text.clone(), text.clone())? != cty.Value.string("") || cty.stdlib.trim_space(text.clone())? == text { return false }
+    let blank = cty.Value.string(std.text.repeat("\u{3000}\r\n", n))
+    if cty.stdlib.trim_space(blank.clone())? != cty.Value.string("") || cty.stdlib.chomp(blank.clone())? == blank { return false }
+    let indented = cty.stdlib.indent(cty.Value.number(cty.Number.from_i64(3)), text.clone())?
+    if indented.as_str()?.len() != text.as_str()?.len() + 3 * n { return false }
+    let newline = cty.Value.string("\n")
+    let lines = cty.stdlib.split(newline.clone(), text.clone())?
+    if lines.count()? != n + 1 || cty.stdlib.join(move newline, [lines.clone()])? != text { return false }
+    let characters = cty.stdlib.split(cty.Value.string(""), text.clone())?
+    if characters.count()? != 4 * n || cty.stdlib.sort(characters.clone())?.count()? != 4 * n { return false }
+    cty.stdlib.trim_prefix(text.clone(), text.clone())? == cty.Value.string("") && cty.stdlib.trim_suffix(text.clone(), text.clone())? == cty.Value.string("")
+}
+
+priv fn long_digits(n: u64) -> bool fails { cty.CallError, cty.Error } {
+    let digits = cty.Value.string(std.text.repeat("7", n))
+    for base in [2i64, 10, 16, 62] {
+        let result = try cty.stdlib.parse_int(digits.clone(), cty.Value.number(cty.Number.from_i64(base)))
+        if result.is_ok() != (base > 7) { return false }
+    }
+    let numbers: Vec<cty.Value> = []
+    for i in 0..n { numbers.push(cty.Value.number(cty.Number.from_u64(i))) }
+    let least = cty.stdlib.min(numbers.clone())?
+    cty.stdlib.max(move numbers)? == cty.Value.number(cty.Number.from_u64(n - 1)) && least.as_number()?.is_zero()
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

@@ -30,6 +30,8 @@ func hclFixtures(dir string) error {
 		"graphemes.tsv":                   func(w *bufio.Writer) error { return graphemes(w, ucd) },
 		"tokens.tsv":                      hclTokens,
 		"attributes.tsv":                  hclAttributes,
+		"blocks.tsv":                      hclBlocks,
+		"schemas.tsv":                     hclSchemas,
 		"ranges.tsv":                      hclRanges,
 	} {
 		out, err := os.Create(filepath.Join(dir, path))

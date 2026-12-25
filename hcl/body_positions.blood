@@ -1,0 +1,32 @@
+/// The parts of a body at a byte of the source, for an editor.
+namespace hcl
+
+/// Lends the block of this body that contains the byte. A block goes from its
+/// type to its closing brace. To find the blocks in it, call this again with
+/// its body.
+pub fn Body.block_at(b: Body, byte: u64) -> Option<view Block<Body>> from { b } {
+    let i = b.block_index_at(byte) ?? { return .None }
+    .Some(b.blocks[i])
+}
+
+/// Lends the attribute that contains the byte, in the innermost block at the
+/// byte.
+pub fn Body.attribute_at(b: Body, byte: u64) -> Option<view Attribute> from { b } {
+    let body: view Body = b
+    while body.block_index_at(byte) is .Some(i) { body = body.blocks[i].body }
+    for i in 0..body.attributes.len() { if body.attributes[i].span.contains(byte) { return .Some(body.attributes[i]) } }
+    .None
+}
+
+/// Lends the expression of the attribute at the byte, if the expression
+/// contains the byte.
+pub fn Body.expression_at(b: Body, byte: u64) -> Option<view Expression> from { b } {
+    let a = b.attribute_at(byte) ?? { return .None }
+    if a.expression.nodes[a.expression.root].span.contains(byte) { .Some(a.expression) } else { .None }
+}
+
+/// The index of the block in this body that contains the byte.
+priv fn Body.block_index_at(b: Body, byte: u64) -> Option<u64> {
+    for i in 0..b.blocks.len() { if b.blocks[i].type_span.to(b.blocks[i].close_brace_span).contains(byte) { return .Some(i) } }
+    .None
+}

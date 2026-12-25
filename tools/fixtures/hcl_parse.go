@@ -30,11 +30,14 @@ func span(r hcl.Range) string {
 func diagnostics(diags hcl.Diagnostics) string {
 	list := []string{}
 	for _, d := range diags {
-		context := "none"
+		subject, context := "none", "none"
+		if d.Subject != nil {
+			subject = span(*d.Subject)
+		}
 		if d.Context != nil {
 			context = span(*d.Context)
 		}
-		list = append(list, fmt.Sprintf("%s@%s@%s", d.Summary, span(*d.Subject), context))
+		list = append(list, fmt.Sprintf("%s@%s@%s", d.Summary, subject, context))
 	}
 	return joined(list)
 }
@@ -132,7 +135,7 @@ func hclAttributes(w *bufio.Writer) error {
 }
 
 // supported reports whether the parser of blood-hcl can read all parts of the
-// source. It cannot read an operator, a variable, a call or a block yet.
+// source. It cannot read an operator, a variable or a call yet.
 func supported(source []byte) bool {
 	tokens, _ := hclsyntax.LexConfig(source, "", hcl.InitialPos)
 	tokens = slices.DeleteFunc(tokens, func(t hclsyntax.Token) bool {
@@ -154,7 +157,7 @@ func supported(source []byte) bool {
 			return false
 		case t.Type == hclsyntax.TokenIdent && !keyword(t) && (before.Type == hclsyntax.TokenEqual || before.Type == hclsyntax.TokenOParen):
 			return false
-		case before.Type == hclsyntax.TokenIdent && (t.Type == hclsyntax.TokenIdent || t.Type == hclsyntax.TokenOParen):
+		case before.Type == hclsyntax.TokenIdent && t.Type == hclsyntax.TokenOParen:
 			return false
 		}
 	}

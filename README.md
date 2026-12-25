@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples, marks, refinements and operations of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples, marks, refinements and operations of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -65,6 +65,14 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 - The errors and their source ranges match Go, but the text of the messages can differ.
 - An identifier always holds valid UTF-8. Go accepts some invalid bytes in one, and parses the bytes `61 C4 20 3D 20 31` as an attribute with the name `61 C4 20`. Here, the byte `C4` gives the error "Invalid character encoding".
 - Columns always count characters by the rules of Unicode 17.0.0. Go HCL does the same if the compiler is Go 1.27 or later. With an older compiler, it uses Unicode 15.0.0.
+- In a label of a block, each byte that is not part of valid UTF-8 becomes `U+FFFD`. Go keeps the raw bytes.
+
+### Bodies and schemas
+
+- A read with a schema, such as `partial_content`, takes the body apart and copies no attribute or block. To read a body again, clone it first. In Go, the body stays as it is.
+- The attributes of a body are in the order of the source, and so are the errors about them. Go keeps attributes in a map, so their order is random.
+- A merged body that is made from one body is the same as that body. In Go, the error for a missing required attribute then has no source range.
+- A merged body without bodies has no place for a missing item. Go gives a range in a file with the name `<empty>`.
 
 ## License
 

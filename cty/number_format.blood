@@ -1,0 +1,132 @@
+/// Numbers as text with a chosen precision, as Go writes them.
+namespace cty
+
+/// How [[Number.format]] writes a number.
+@derive(Copy, Eq)
+pub enum NumberStyle {
+    /// One digit before the point, and an exponent, such as `1.5e+03`. The
+    /// precision is the number of digits after the point.
+    Exponent,
+    /// No exponent, such as `1500.00`. The precision is the number of digits after
+    /// the point.
+    Fixed,
+    /// `Exponent` for a very large or very small number, and otherwise `Fixed`,
+    /// without zeros at the end. The precision is the number of digits.
+    General,
+}
+
+/// The number as decimal text, as `big.Float.Text` of Go writes it. Without a
+/// precision, the text has the fewest digits that give the same number again. An
+/// infinity is `+Inf` or `-Inf` in each style.
+///
+/// It is an error if this needs more than about 1,300,000 digits.
+pub fn Number.format(x: Number, style: NumberStyle, precision: Option<u64>) -> str fails { TooManyDigits } {
+    if x.kind == .Infinite { return if x.neg { "-Inf" } else { "+Inf" } }
+    let d = Decimal { digits: [], exp: 0 }
+    let after: u64 = 0
+    if precision is .Some(p) {
+        if p > MAX_PRECISION { fail TooManyDigits {} }
+        after = if style == .General && p == 0 { 1 } else { p }
+        if x.kind == .Finite { d = rounded_digits(x, style, after)? }
+    } else {
+        if x.kind == .Finite { d = shortest_digits(x)? }
+        let count = d.digits.len().to_i64()
+        after = match style { .Exponent => std.num.max(count - 1, 0), .Fixed => std.num.max(count - d.exp, 0), .General => count }.to_u64()
+    }
+    let out = std.bytes.Bytes.new()
+    if x.neg { out.push_str("-") }
+    match style {
+        .Exponent => push_exponent(mut out, d, after),
+        .Fixed => push_fixed(mut out, d, after)?,
+        .General => {
+            let count = d.digits.len()
+            // Go uses the exponent from the sixth digit on if there is no precision.
+            let limit = if precision.is_none() { 6 } else if after > count && count.to_i64() >= d.exp { count } else { after }
+            if d.exp - 1 < -4 || d.exp - 1 >= limit.to_i64() {
+                push_exponent(mut out, d, std.num.max(std.num.min(after, count), 1) - 1)
+            } else {
+                let shown = if after.to_i64() > d.exp { count } else { after }
+                push_fixed(mut out, d, std.num.max(shown.to_i64() - d.exp, 0).to_u64())?
+            }
+        },
+    }
+    out.to_str() ?? ""
+}
+
+/// The most digits after the point. The format verbs of Go have a similar limit.
+priv const MAX_PRECISION: u64 = 10000009
+
+/// The most digits that a calculation gives, about the same as
+/// [[MAX_TEXT_SHIFT]] bits.
+priv const MAX_DIGITS: i64 = 1300000
+
+priv fn shortest_digits(x: Number) -> Decimal fails { TooManyDigits } {
+    // The digits of a number with 512 bits come quickly for each exponent.
+    if x.prec > NUMBER_PRECISION && !has_exact_digits(x) { fail TooManyDigits {} }
+    decimal_shortest(x)
+}
+
+/// Whether [[decimal_exact]] is quick enough.
+priv fn has_exact_digits(x: Number) -> bool { x.exp <= MAX_TEXT_SHIFT && number_scale(x) >= -MAX_WIDE_SHIFT_DOWN }
+
+/// The digits of a finite number, rounded to the ones that the style shows.
+priv fn rounded_digits(x: Number, style: NumberStyle, precision: u64) -> Decimal fails { TooManyDigits } {
+    let mant = trim_mantissa(x)
+    let shift = number_scale(x) + trailing_zeros(x.mant).to_i64()
+    // The power of ten of the first digit, which can be too large by one.
+    let first = x.exp * 30103 / 100000 + 1
+    let want = precision.to_i64() + match style { .Exponent => 1, .Fixed => first, .General => 0 }
+    let size = std.num.max(shift, -shift)
+    let d = Decimal { digits: [], exp: 0 }
+    if mant.bit_len() > NUMBER_PRECISION + 2 || size <= EXACT_SHIFT || want > size / 8 {
+        if !has_exact_digits(x) { fail TooManyDigits {} }
+        d = decimal_exact(mant, shift)
+    } else {
+        // The exact value has more digits than `want`, so it cannot be halfway
+        // between two results.
+        if want > MAX_DIGITS { fail TooManyDigits {} }
+        d = decimal_leading(mant, shift, std.num.max(want + 1, 200).to_u64()) ?? {
+            if !has_exact_digits(x) { fail TooManyDigits {} }
+            decimal_exact(mant, shift)
+        }
+    }
+    let keep = precision.to_i64() + match style { .Exponent => 1, .Fixed => d.exp, .General => 0 }
+    if keep < 0 { return Decimal { digits: [], exp: 0 } }
+    let up = rounds_up(d, keep.to_u64())
+    decimal_cut(mut d, keep.to_u64(), up)
+    if d.digits.len() == 0 { d.exp = 0 }
+    d
+}
+
+/// Writes one digit, the point, `after` digits and the exponent.
+priv fn push_exponent(mut out: std.bytes.Bytes, d: Decimal, after: u64) {
+    out.push_byte(digit_at(d, 0))
+    if after > 0 { out.push_str(".") }
+    for i in 1..after + 1 { out.push_byte(digit_at(d, i)) }
+    let power = if d.digits.len() == 0 { 0 } else { d.exp - 1 }
+    out.push_str(if power < 0 { "e-" } else { "e+" })
+    let size = std.num.max(power, -power)
+    if size < 10 { out.push_str("0") }
+    out.push_i64(size)
+}
+
+/// Writes the digits before the point, the point and `after` digits.
+priv fn push_fixed(mut out: std.bytes.Bytes, d: Decimal, after: u64) fails { TooManyDigits } {
+    if d.exp > MAX_DIGITS || after > MAX_PRECISION { fail TooManyDigits {} }
+    if d.exp <= 0 { out.push_str("0") }
+    for i in 0..d.exp { out.push_byte(digit_at(d, i.to_u64())) }
+    if after > 0 { out.push_str(".") }
+    for i in d.exp..d.exp + after.to_i64() { out.push_byte(if i < 0 { DIGIT_0 } else { digit_at(d, i.to_u64()) }) }
+}
+
+/// The digits of a whole number in a base from 2 to 36, with a minus sign for a
+/// negative number. The digits above 9 are lower-case letters. The result is none
+/// if the number is not whole, or if the base is another one.
+///
+/// It is an error if the number has more than about 1,300,000 decimal digits.
+pub fn Number.to_base(x: Number, base: u32) -> Option<str> fails { TooManyDigits } {
+    if !x.is_integer() || base < 2 || base > 36 { return .None }
+    if x.exp > MAX_TEXT_SHIFT { fail TooManyDigits {} }
+    let digits = number_whole(x).to_str_radix(base)
+    .Some(if x.is_negative() { "-$digits" } else { move digits })
+}

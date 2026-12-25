@@ -1,0 +1,93 @@
+namespace cty.stdlib
+
+priv fn int_value(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn slice_error(table: BufferTable, v: cty.Value, offset: cty.Value, length: cty.Value) -> str {
+    match try bytes_slice(table, v.clone(), offset.clone(), length.clone()) { .Ok(_) => "a value", .Err(e) => "$e" }
+}
+
+test "a table gives the bytes of its values" {
+    let table = BufferTable.new()
+    let empty = table.add([])?
+    let data = table.add([10, 20, 30, 40])?
+    let other = table.add([10, 20, 30, 40])?
+    assert table.bytes_of(empty)?.len() == 0
+    assert table.bytes_of(data)? == [10u8, 20, 30, 40][..]
+    assert data != other && data.type_of() == bytes_type()
+    assert (try table.bytes_of(cty.Value.string("a"))) is .Err(.WrongType)
+    assert (try table.bytes_of(cty.Value.capsule("bytes", 1000))) is .Err(.NoSuchElement)
+}
+
+test "the functions for bytes work as those of go-cty" {
+    let table = BufferTable.new()
+    let first = table.add([1, 2, 3])?
+    let data = table.add([10, 20, 30, 40, 50])?
+    assert bytes_len(table, data.clone())? == int_value(5) && bytes_len(table, move first)? == int_value(3)
+    let part = bytes_slice(table, data.clone(), int_value(1), int_value(3))?
+    assert table.bytes_of(part)? == [20u8, 30, 40][..]
+    assert bytes_len(table, part.clone())? == int_value(3)
+    let inner = bytes_slice(table, part.clone(), int_value(2), int_value(1))?
+    assert table.bytes_of(inner)? == [40u8][..]
+    assert table.bytes_of(bytes_slice(table, part.clone(), int_value(3), int_value(0))?)?.len() == 0
+    // The same part of the same buffer is the same value.
+    assert inner == bytes_slice(table, data.clone(), int_value(3), int_value(1))?
+    assert data == bytes_slice(table, data.clone(), int_value(0), int_value(5))?
+}
+
+test "a wrong part of the bytes gives the error of go-cty" {
+    let table = BufferTable.new()
+    let data = table.add([10, 20, 30, 40, 50])?
+    let part = bytes_slice(table, move data, int_value(1), int_value(3))?
+    assert slice_error(table, part, int_value(-1), int_value(1)) == "offset and length must be non-negative"
+    assert slice_error(table, part, int_value(1), int_value(-1)) == "offset and length must be non-negative"
+    assert slice_error(table, part, int_value(4), int_value(0)) == "offset 4 is greater than total buffer length 3"
+    assert slice_error(table, part, int_value(2), int_value(2)) == "offset 2 + length 2 is greater than total buffer length 3"
+    assert slice_error(table, part, int_value(3), int_value(std.i64.MAX)) == "offset 3 + length 9223372036854775807 is greater than total buffer length 3"
+    let half = cty.Value.number(cty.Number.parse("0.5")?)
+    assert slice_error(table, part, half, int_value(1)) == "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+}
+
+test "unknown, null and marked bytes" {
+    let table = BufferTable.new()
+    let data = table.add([1, 2])?
+    let functions = ByteFunctions { table }
+    let unknown = cty.call_named(functions, "byteslen", [cty.Value.unknown(bytes_type())])? ?? { assert false; return }
+    assert unknown == cty.Value.unknown(.Number).refine_not_null()?
+    let some = cty.call_named(functions, "bytesslice", [data.clone(), cty.Value.unknown(.Dynamic), int_value(0)])? ?? { assert false; return }
+    assert some == cty.Value.unknown(bytes_type()).refine_not_null()?
+    assert slice_error(table, cty.Value.null(bytes_type()), int_value(0), int_value(0)) == "argument must not be null"
+    let marked = bytes_len(table, data.with_mark("m"))?
+    assert marked == int_value(2).with_mark("m")
+}
+
+test "a table without free numbers gives an error" {
+    let table = BufferTable { buffers: [], starts: [], next: std.u64.MAX - 10 }
+    assert (try table.add([1, 2, 3])) is .Err(_)
+    assert (try table.add([1])) is .Ok(_)
+}
+
+test "the largest and smallest offsets, lengths and capsules" {
+    let table = BufferTable.new()
+    let none = table.add([])?
+    let data = table.add([10, 20, 30])?
+    let part = bytes_slice(table, move data, int_value(1), int_value(2))?
+    let limits = [std.i64.MIN, std.i64.MIN + 1, -1, 0, 1, 2, 3, std.i64.MAX - 1, std.i64.MAX]
+    for offset in limits {
+        for length in limits {
+            let is_inside = offset >= 0 && length >= 0 && offset <= 2 && length <= 2 - offset
+            let result = try bytes_slice(table, part.clone(), int_value(offset), int_value(length))
+            assert result.is_ok() == is_inside
+            assert (try bytes_slice(table, none.clone(), int_value(offset), int_value(length))).is_ok() == (offset == 0 && length == 0)
+        }
+    }
+    for id in [std.u64.MAX, std.u64.MAX - 1, 17, std.i64.MAX.to_u64(), std.i64.MAX.to_u64() + 1] {
+        let foreign = cty.Value.capsule(BYTES.clone(), id)
+        assert (try table.bytes_of(foreign)) is .Err(_) && (try bytes_len(table, foreign.clone())) is .Err(_)
+        assert (try bytes_slice(table, move foreign, int_value(0), int_value(0))) is .Err(_)
+        assert (try bytes_len(BufferTable.new(), cty.Value.capsule(BYTES.clone(), id))) is .Err(_)
+    }
+    for text in ["1e600000000", "-1e600000000", "inf", "-inf", "9223372036854775808", "-9223372036854775809", "1e-600000000"] {
+        assert slice_error(table, part, number_of(text), int_value(0)) == "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+        assert slice_error(table, part, int_value(0), number_of(text)) == "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+    }
+}

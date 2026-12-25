@@ -1,0 +1,143 @@
+/// The syntax of the format strings of [[Format]].
+namespace cty.stdlib
+
+/// One verb of a format string, such as `%-5.2f`.
+@derive(Copy)
+priv struct FormatVerb {
+    /// The place of the verb in the format string.
+    from: u64,
+    to: u64,
+    /// The letter at the end.
+    letter: u8,
+    /// The number of the argument. The first one is 1.
+    argument: i64,
+    sharp: bool,
+    zero: bool,
+    minus: bool,
+    plus: bool,
+    space: bool,
+    width: Option<i64>,
+    precision: Option<i64>,
+    /// Whether the width or the precision is too large to format a number.
+    too_large: bool,
+}
+
+/// One part of a format string.
+@derive(Copy)
+priv enum FormatPart {
+    /// The text between these places.
+    Literal { from: u64, to: u64 },
+    Verb(FormatVerb),
+}
+
+/// The place of a reader in a format string:
+///
+/// ```text
+/// format = (literal | "%%" | verb)*
+/// verb   = "%" flag* number? ("." digit*)? ("[" number "]")? letter
+/// flag   = "0" | "#" | "-" | "+" | " "
+/// number = nonzero-digit digit*
+/// ```
+@derive(Copy)
+priv struct FormatScanner {
+    at: u64,
+    /// The argument for a verb that does not name one.
+    argument: i64,
+}
+
+/// Reads the next part, or gives none at the end.
+priv fn next_part(mut s: FormatScanner, format: str) -> Option<FormatPart> fails { cty.CallError } {
+    let src: [u8] = format
+    if s.at >= src.len() { return .None }
+    let from = s.at
+    if src[from] != '%' {
+        while s.at < src.len() && src[s.at] != '%' { s.at = s.at + 1 }
+        return .Some(.Literal { from, to: s.at })
+    }
+    s.at = from + 1
+    if format_byte(src, s.at)? == '%' {
+        s.at = s.at + 1
+        return .Some(.Literal { from, to: from + 1 })
+    }
+    let verb = FormatVerb {
+        from, to: from, letter: 0, argument: s.argument, sharp: false, zero: false, minus: false, plus: false, space: false, width: .None,
+        precision: .None, too_large: false,
+    }
+    while true {
+        match format_byte(src, s.at)? {
+            '0' => verb.zero = true,
+            '#' => verb.sharp = true,
+            '-' => verb.minus = true,
+            '+' => verb.plus = true,
+            ' ' => verb.space = true,
+            _ => break,
+        }
+        s.at = s.at + 1
+    }
+    // The flag 0 comes first, so a width never starts with it.
+    if is_digit(src[s.at]) {
+        let (width, large) = format_number(src, mut s.at)
+        verb.width = .Some(width)
+        verb.too_large = large
+    }
+    if format_byte(src, s.at)? == '.' {
+        s.at = s.at + 1
+        let (precision, large) = format_number(src, mut s.at)
+        verb.precision = .Some(precision)
+        verb.too_large = verb.too_large || large
+    }
+    if format_byte(src, s.at)? == '[' {
+        s.at = s.at + 1
+        let first = format_byte(src, s.at)?
+        if !is_digit(first) || first == '0' { fail unrecognized(format, s.at) }
+        let (argument, _) = format_number(src, mut s.at)
+        if format_byte(src, s.at)? != ']' { fail unrecognized(format, s.at) }
+        s.at = s.at + 1
+        verb.argument = argument
+    }
+    verb.letter = format_byte(src, s.at)?
+    if !is_letter(verb.letter) { fail unrecognized(format, s.at) }
+    s.at = s.at + 1
+    verb.to = s.at
+    s.argument = argument_after(verb.argument)
+    .Some(.Verb(verb))
+}
+
+/// The byte at this place. A format cannot end in a verb.
+priv fn format_byte(src: [u8], at: u64) -> u8 fails { cty.CallError } {
+    if at >= src.len() { fail cty.CallError.failed("invalid format string starting at offset $at") }
+    src[at]
+}
+
+priv fn unrecognized(format: str, at: u64) -> cty.CallError {
+    cty.CallError.failed("unrecognized format character ${quoted_char(std.text.scalar_at(format, at))} at offset $at")
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// Reads digits, of which there can be none. A number that is too large wraps
+/// around, as in Go. The bool says if the number is too large to format a number.
+@overflow(wrap)
+priv fn format_number(src: [u8], mut at: u64) -> (i64, bool) {
+    let n: i64 = 0
+    let large = false
+    while at < src.len() && is_digit(src[at]) {
+        if n > 1000000 { large = true }
+        n = n * 10 + (src[at] - '0').to_i64()
+        at = at + 1
+    }
+    (n, large)
+}
+
+@overflow(wrap)
+priv fn argument_after(n: i64) -> i64 { n + 1 }
+
+/// The character as Go writes it for `%q`.
+priv fn quoted_char(c: u32) -> str {
+    if c == 39 { return "'\\''" }
+    if c == 34 { return "'\"'" }
+    let text = cty.quoted(std.text.from_scalar(c))
+    "'${text[1..text.len() - 1]}'"
+}

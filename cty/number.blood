@@ -16,9 +16,10 @@ priv const MIN_EXPONENT: i64 = -2147483648
 priv const MAX_EXACT_DIGITS: u64 = 100000
 
 /// The largest shifts for which [[Number.to_text]] writes all the digits. The
-/// text is then at most about 1,300,000 characters.
-priv const MAX_TEXT_SHIFT_UP: i64 = 4194304
-priv const MAX_TEXT_SHIFT_DOWN: i64 = 1310720
+/// text is then at most about 1,300,000 characters. A number with more than 512
+/// bits needs its exact value, which takes much longer for a fraction.
+priv const MAX_TEXT_SHIFT: i64 = 4194304
+priv const MAX_WIDE_SHIFT_DOWN: i64 = 1310720
 
 @derive(Copy, Eq)
 priv enum NumberKind { Zero, Finite, Infinite }

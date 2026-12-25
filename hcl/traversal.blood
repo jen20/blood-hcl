@@ -98,9 +98,18 @@ priv fn follow(move v: cty.ValueView, steps: [TraversalStep], move unknown: cty.
 }
 
 priv fn follow_step(move v: cty.ValueView, step: TraversalStep, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    let bare = v.unmark(mut marks)
+    let next = step_to(bare, step)?
+    end_of_step(bare, move next, unknown, mut marks)?
+}
+
+/// The step of `cty` that does what a step of a traversal does, or none if the
+/// result is the unknown value of the dynamic type. The value has no marks of its
+/// own.
+priv fn step_to(move v: cty.ValueView, step: TraversalStep) -> Option<cty.PathStep> fails { Problem } {
     match step {
-        .Attribute { name, .. } => attribute_of(v, name, mut marks)?,
-        .Index { key, .. } => element_of(v, key, unknown, mut marks)?,
+        .Attribute { name, .. } => step_to_attribute(v, name)?,
+        .Index { key, .. } => step_to_element(v, key)?,
         .Splat { .. } => fail Problem { summary: "Cannot evaluate traversal pattern", detail: "A pattern stands for many values, so it has no value of its own." },
     }
 }

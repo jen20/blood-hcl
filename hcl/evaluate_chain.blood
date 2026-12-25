@@ -1,9 +1,11 @@
 /// The evaluation of variables, attributes and indexes.
 ///
 /// A chain is a node and all the nodes on the way to its first value, such as
-/// `((a).b)[c].d`. The evaluation reads a whole chain through borrowed values
-/// and copies only its end. So the cost does not grow with the size of the
-/// variable, or with the number of steps times the size of the value.
+/// `((a).b)[c].d`. The evaluation reads a whole chain through borrowed values.
+/// If the chain starts at a variable, it copies only the end. Other chains own the
+/// value at their start, so the evaluation takes the end out of it. So the cost
+/// does not grow with the size of the variable, or with the number of steps times
+/// the size of the value.
 namespace hcl
 
 /// The node that this one reads from, or none if a chain starts here.
@@ -40,7 +42,8 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
     let .Variable { name, name_span, steps } = e.nodes[start].kind else {
         let base = pop_result(mut ev)
         if links.len() == 0 { return base }
-        return follow_links(mut ev, e, scope, links, keys, base.value, base.problems)
+        let Found { value, problems } = move base
+        return take_links(mut ev, e, scope, links, keys, move value, problems)
     }
     let .Some(root) = variable_in(scope, name) else {
         let problems = problem_about(mut ev, e, scope, start, unknown_in(scope, name, mut ev.budget), name_span, .None)
@@ -50,18 +53,49 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
     follow_links(mut ev, e, scope, links, keys, root, 0)
 }
 
+/// The steps from a value to the end of a chain, for [[cty.Value.into_end]].
+priv struct Trail {
+    /// Whether the chain owns the value. A trail that nobody wants stays empty.
+    wanted: bool,
+    steps: Vec<cty.PathStep> = [],
+    /// Whether the chain left the value. Its end is then the unknown value of the
+    /// dynamic type, because each step from that value gives it again.
+    left: bool = false,
+}
+
+priv fn Trail.add(mut t: Trail, step: Option<cty.PathStep>) {
+    if !t.wanted { return }
+    match step { .Some(s) => t.steps.push(s.clone()), .None => { t.left = true } }
+}
+
+/// Follows the steps of the nodes from an owned value, and takes the value at the
+/// end out of it.
+priv fn take_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move base: cty.Value, before: u64) -> Found from {} {
+    let unknown = cty.Value.unknown(.Dynamic)
+    let marks = cty.Marks.new()
+    let problems = before
+    let trail = Trail { wanted: true }
+    let _ = end_of_links(mut ev, e, scope, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems, mut trail)
+    if trail.left { return Found { value: unknown.with_marks(move marks), problems } }
+    // The marks on the way are in `marks` already.
+    let ignored = cty.Marks.new()
+    let end = base.into_end(trail.steps, mut ignored) ?? unknown
+    Found { value: end.with_marks(move marks), problems }
+}
+
 /// Follows the steps of the nodes from a value, and copies the value at the end.
 priv fn follow_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], base: cty.Value, before: u64) -> Found from {} {
     let unknown = cty.Value.unknown(.Dynamic)
     let marks = cty.Marks.new()
     let problems = before
-    let end = end_of_links(mut ev, e, scope, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems)
+    let trail = Trail { wanted: false }
+    let end = end_of_links(mut ev, e, scope, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems, mut trail)
     Found { value: end.to_value().with_marks(move marks), problems }
 }
 
 /// Lends the value at the end of the steps. After an error, the value is
 /// `unknown`, and the steps after it go on from there.
-priv fn end_of_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move base: cty.ValueView, move unknown: cty.ValueView, mut marks: cty.Marks, mut problems: u64) -> cty.ValueView from { base, unknown } {
+priv fn end_of_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move base: cty.ValueView, move unknown: cty.ValueView, mut marks: cty.Marks, mut problems: u64, mut trail: Trail) -> cty.ValueView from { base, unknown } {
     let at = base
     let next_key = keys.len()
     for n in 0..links.len() {
@@ -70,21 +104,30 @@ priv fn end_of_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64
         if e.nodes[link].kind is .Index { brackets, .. } {
             next_key = next_key - 1
             problems = join_problems(mut ev.problems, problems, keys[next_key].problems)
-            at = element_of(at, keys[next_key].value, unknown, mut marks) catch {
+            let bare = at.unmark(mut marks)
+            let step = step_to_element(bare, keys[next_key].value) catch {
                 Problem { summary, detail } => {
                     failed = .Some((Problem { summary, detail }, brackets))
-                    unknown
+                    .None
                 }
             }
+            trail.add(step)
+            at = end_of_step(bare, move step, unknown, mut marks) ?? unknown
         } else {
             let .Some(steps) = steps_of(e.nodes[link].kind) else { continue }
-            at = follow(at, steps, unknown, mut marks) catch {
-                FailedStep { at: i, problem } => {
-                    // The steps after this one cannot fail, because they start
-                    // from an unknown value of any type.
-                    failed = .Some((move problem, steps[i].span()))
-                    unknown
+            for step in steps {
+                let bare = at.unmark(mut marks)
+                let next = step_to(bare, step) catch {
+                    Problem { summary, detail } => {
+                        // The steps after this one cannot fail, because they
+                        // start from an unknown value of any type.
+                        failed = .Some((Problem { summary, detail }, step.span()))
+                        .None
+                    }
                 }
+                trail.add(next)
+                at = end_of_step(bare, move next, unknown, mut marks) ?? unknown
+                if failed.is_some() { break }
             }
         }
         if move failed is .Some(f) {

@@ -41,7 +41,7 @@ A function can fail with the errors of the operations on values, such as `Error`
 
 ### Values
 
-A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
+A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. A chain with another start, such as `(a ? b : c).d`, owns the value there. `Value.into_end` then takes the final result out of that value, and does not copy it. Only the type of the result is copied, and only if the chain goes into a list or map, because Blood 0.0.22 cannot take a `Type` out of a `Type` without a copy. An evaluation context borrows its parent.
 
 A value is a type together with contents. The contents of an element hold no type, because the type of the collection gives it, as in Go. If each element held its type, a value with many levels would need space for the square of the number of levels. A borrowed element is a `ValueView`, a small pair of views: one of its type and one of its contents.
 

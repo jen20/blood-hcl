@@ -265,3 +265,36 @@ test "nested conditionals do not look at a wide type for each level" {
         assert found.value.type_of().is_object()
     }
 }
+
+/// The source of `depth` chains in each other, where each one starts at a
+/// conditional, and its value for the variable `v`.
+priv fn chains_in_chains(depth: u64, open: str, step: str, close: str, move v: cty.Value) -> Outcome<cty.Value> from {} fails { Diagnostics } {
+    let text = ""
+    for _ in 0..depth { text.push(open) }
+    text.push("v")
+    for _ in 0..depth { text.push(step); text.push(close) }
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("v", move v)
+    let _ = all.insert("k", cty.Value.string("a"))
+    let bytes: [u8] = text
+    let e = parse_expression(bytes, "f", .initial()).get()?
+    evaluate_in_linear_time(e, EvalContext.of(move all))
+}
+
+test "chains that start at conditionals do not copy the value for each level" {
+    let n: u64 = 700
+    let leaf = numbers([5])?
+    let object = leaf.clone()
+    let tuple = leaf.clone()
+    for _ in 0..n {
+        object = cty.Value.object([("a", move object), ("b", cty.Value.bool(true))])
+        tuple = cty.Value.tuple([move tuple, cty.Value.bool(true)])
+    }
+    for parts in [("(true ? ", " : null)"), ("(false ? null : ", ")")] {
+        let (open, close) = parts
+        assert chains_in_chains(n, open, ".a", close, object.clone())?.get()? == leaf
+        assert chains_in_chains(n, open, "[k]", close, object.clone())?.get()? == leaf
+        assert chains_in_chains(n, open, "[0]", close, tuple.clone())?.get()? == leaf
+        assert chains_in_chains(n, open, ".0", close, tuple.clone())?.get()? == leaf
+    }
+}

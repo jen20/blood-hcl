@@ -39,7 +39,7 @@ priv fn follow_path(move v: cty.ValueView, steps: [cty.PathStep], move unknown: 
 
 priv fn path_step(move v: cty.ValueView, step: cty.PathStep, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
     match step {
-        .Attribute(name) => attribute_of(v, name, mut marks)?,
+        .Attribute(name) => attribute_of(v, name, unknown, mut marks)?,
         .Index(key) => element_of(v, key, unknown, mut marks)?,
     }
 }
@@ -55,20 +55,27 @@ priv fn follow_one(v: cty.Value, step: TraversalStep, subject: Option<Range>) ->
 
 priv fn attribute_problem(detail: str) -> Problem { Problem { summary: "Unsupported attribute", detail: detail.clone() } }
 
-/// Lends an attribute, and adds the marks of `v` to `marks`.
-priv fn attribute_of(move v: cty.ValueView, name: str, mut marks: cty.Marks) -> cty.ValueView from { v } fails { Problem } {
-    if v.is_null() { fail Problem { summary: "Attempt to get attribute from null value", detail: "This value is null, so it has no attributes." } }
-    if v.known_type() is .Some(ty) {
-        if ty is .Map(_) { return map_element(v, name, mut marks)? }
-        if !ty.is_object() { fail attribute_problem(no_attributes(ty, name)) }
-    }
-    v.attribute(name, mut marks) ?? { fail attribute_problem("This object has no attribute with the name \"$name\".") }
+/// Lends an attribute, and adds the marks of `v` to `marks`. `unknown` is as for
+/// [[follow]].
+priv fn attribute_of(move v: cty.ValueView, name: str, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    let bare = v.unmark(mut marks)
+    let step = step_to_attribute(bare, name)?
+    end_of_step(bare, move step, unknown, mut marks)?
 }
 
-priv fn map_element(move v: cty.ValueView, name: str, mut marks: cty.Marks) -> cty.ValueView from { v } fails { Problem } {
-    let key = cty.Value.string(name)
-    if has_element(v, key) is .Some(false) { fail Problem { summary: "Missing map element", detail: "This map has no element with the key \"$name\"." } }
-    element_at(v, key, mut marks)?
+/// The step that reads the attribute of an object or the element of a map. The
+/// value has no marks of its own.
+priv fn step_to_attribute(move v: cty.ValueView, name: str) -> Option<cty.PathStep> fails { Problem } {
+    if v.is_null() { fail Problem { summary: "Attempt to get attribute from null value", detail: "This value is null, so it has no attributes." } }
+    let .Some(ty) = v.known_type() else { return .None }
+    if ty is .Map(_) {
+        let key = cty.Value.string(name)
+        if has_element(v, key) is .Some(false) { fail Problem { summary: "Missing map element", detail: "This map has no element with the key \"$name\"." } }
+        return .Some(.Index(move key))
+    }
+    if !ty.is_object() { fail attribute_problem(no_attributes(ty, name)) }
+    if ty.attribute_type(name).is_none() { fail attribute_problem("This object has no attribute with the name \"$name\".") }
+    .Some(.Attribute(name.clone()))
 }
 
 /// Whether there is an element with the key, or none if that is not known.
@@ -92,34 +99,55 @@ priv fn no_attributes(ty: cty.Type, name: str) -> str {
 
 priv fn invalid_index(detail: str) -> Problem { Problem { summary: "Invalid index", detail: detail.clone() } }
 
-/// Lends the element with a key, and adds the marks of `v` and of the key to
-/// `marks`. As in Go, the marks of the key do not count for an object, or if
-/// the element is not known. `unknown` is as for [[follow]].
+/// Lends the element with a key, and adds the marks of `v` and those of the key
+/// that count to `marks`. `unknown` is as for [[follow]].
 priv fn element_of(move v: cty.ValueView, key: cty.Value, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    let bare = v.unmark(mut marks)
+    let step = step_to_element(bare, key)?
+    end_of_step(bare, move step, unknown, mut marks)?
+}
+
+/// The step that reads the element with a key. The value has no marks of its own.
+///
+/// The key in the step has only the marks that count for the result. As in Go,
+/// the marks of the key do not count for an object, or if the element is not
+/// known.
+priv fn step_to_element(move v: cty.ValueView, key: cty.Value) -> Option<cty.PathStep> fails { Problem } {
     if v.is_null() { fail Problem { summary: "Attempt to index null value", detail: "This value is null, so it has no elements." } }
     if key.is_null() { fail invalid_index("The key is null.") }
-    let bare = v.unmark(mut marks)
-    let .Some(ty) = bare.known_type() else { return unknown }
-    if key.type_of() is .Dynamic { return unknown }
+    let .Some(ty) = v.known_type() else { return .None }
+    if key.type_of() is .Dynamic { return .None }
     if ty is .Set(_) { fail invalid_index("The elements of a set have no keys, so an expression can use only all of them together.") }
     if !(ty is .List(_) | .Tuple(_) | .Map(_) || ty.is_object()) { fail invalid_index("This value has no elements.") }
     let want: cty.Type = if ty is .List(_) | .Tuple(_) { .Number } else { .String }
     let k = key.clone().convert(want) catch { e => fail invalid_index("The key does not fit this value: $e.") }
     if ty.is_object() {
-        if !k.is_known() { return unknown }
-        let (name, _) = k.unmark()
-        let detail = "This object has no attribute with that name."
-        if key.type_of() is .Number { detail.push(" A number cannot select an attribute by its place.") }
-        return bare.attribute(name.as_str() ?? "", mut marks) ?? { fail invalid_index(detail) }
+        if !k.is_known() { return .None }
+        let (bare, _) = k.unmark()
+        let name = bare.as_str() ?? ""
+        if ty.attribute_type(name).is_none() {
+            let detail = "This object has no attribute with that name."
+            if key.type_of() is .Number { detail.push(" A number cannot select an attribute by its place.") }
+            fail invalid_index(detail)
+        }
+        return .Some(.Attribute(name.to_owned()))
     }
-    let found = has_element(bare, k)
-    if found is .Some(false) { fail invalid_index(no_element(ty, k, bare.count() ?? 1)) }
-    let own = cty.Marks.new()
-    if found.is_none() {
-        if ty is .Tuple(_) { return unknown }
-        return element_at(bare, k, mut own)?
+    let found = has_element(v, k)
+    if found is .Some(false) { fail invalid_index(no_element(ty, k, v.count() ?? 1)) }
+    if found.is_some() { return .Some(.Index(move k)) }
+    if ty is .Tuple(_) { return .None }
+    let (bare, _) = k.unmark()
+    .Some(.Index(move bare))
+}
+
+/// Lends the value at the end of a step that [[step_to_attribute]] or
+/// [[step_to_element]] gives, or `unknown` if there is no step.
+priv fn end_of_step(move v: cty.ValueView, move step: Option<cty.PathStep>, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    match move step {
+        .None => unknown,
+        .Some(.Attribute(name)) => v.attribute(name, mut marks) ?? { fail attribute_problem("This object has no attribute with that name.") },
+        .Some(.Index(key)) => element_at(v, move key, mut marks)?,
     }
-    element_at(bare, k, mut marks)?
 }
 
 /// Lends the element with a key of the right type. The caller made sure that it

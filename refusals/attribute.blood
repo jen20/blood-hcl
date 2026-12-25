@@ -1,0 +1,8 @@
+/// An attribute of a type that no value converts to.
+namespace refused
+
+pub struct Plain { a: i64 }
+
+// refused: no impl of `cty.Convertible` for `refused.Plain`
+@derive(hcl.Decode)
+pub struct Holder { a: Plain }

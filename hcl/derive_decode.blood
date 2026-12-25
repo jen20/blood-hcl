@@ -111,6 +111,23 @@ priv fn map_value(s: std.meta.Schema, t: std.meta.Ty) -> Option<std.meta.Ty> {
 
 priv fn is_target(s: std.meta.Schema, t: std.meta.Ty) -> bool { std.meta.is_target_ty(s, t) || std.meta.is_self(s, t) }
 
+priv fn has_type_parameter(s: std.meta.Schema, start: std.meta.Ty) -> bool {
+    let work: Vec<std.meta.Ty> = [start]
+    while (try work.pop()) is .Ok(t) {
+        match std.meta.ty_node(s, t) {
+            .Param { .. } => return true,
+            .Named { def, args } => {
+                for a in args { work.push(a) }
+                for a in std.meta.def_info(s, def).type_args { work.push(a) }
+            },
+            .Tuple { items } => for x in items { work.push(x) },
+            .Buf { elem } | .Slice { elem } | .Array { elem, .. } => work.push(elem),
+            _ => (),
+        }
+    }
+    false
+}
+
 /// How a struct has the blocks of a type: the function that reads them, the type
 /// of the struct for each block, and whether there can be only one block.
 priv struct BlockShape { read: str, item: std.meta.Ty, only_first: bool, own: bool }
@@ -179,7 +196,9 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
         std.meta.check_target_non_linear(s)?
         let target = std.meta.def_info(s, s.target)
         if !(target.shape is .Struct { .. }) { fail refuse("", "only a struct can derive `hcl.Decode`") }
-        if target.type_args.len() > 0 { fail refuse("", "a struct with type parameters cannot derive `hcl.Decode`") }
+        // Each type has one plan, which it finds by the name of the type. The
+        // instances of a generic struct have the same name.
+        for f in s.fields() { if has_type_parameter(s, f.ty) { fail refuse(f.name, "the type of a field cannot have a type parameter of the struct") } }
         check_names(s)?
         let labels = names_of(s, "label")?
         let attributes = names_of(s, "attribute")?

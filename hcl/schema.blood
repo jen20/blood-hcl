@@ -28,10 +28,11 @@ pub struct Partial<B> { pub content: Content<B>, pub rest: B }
 /// A body in any syntax, or one that is made from other bodies.
 ///
 /// Attributes and blocks have a meaning only together with a schema: in JSON,
-/// for example, both are properties. A read takes the body apart, so it copies
-/// nothing. To read a body again, clone it first. The body of a block is of the
-/// same kind as the body around it, so a caller can keep all the bodies that it
-/// did not read yet in one `Vec`.
+/// for example, both are properties. A read takes the body apart, and copies no
+/// attribute or block. To read a body again, clone it first.
+///
+/// The body of a block is of the same kind as the body around it, so a caller
+/// can keep all the bodies that it did not read yet in one `Vec`.
 ///
 /// If there is an error, a read still gives everything without errors.
 pub trait AnyBody {

@@ -59,7 +59,8 @@ priv fn nfc_record(c: u32) -> NfcProperties {
 /// combining characters gets a U+034F after each 30, as in Go.
 pub fn normalize(s: str) -> str {
     let from = nfc_prefix(s)
-    if from == s.len() { return s.clone() }
+    // Blood 0.0.22 takes `s.clone()` for a borrow of `s` if a caller passes a view.
+    if from == s.len() { return s[..].clone() }
     let out = s[..from].clone()
     // One character that starts a sequence, and those that combine with it.
     let part = Vec.new<NfcCharacter>()

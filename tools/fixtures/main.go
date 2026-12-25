@@ -50,8 +50,10 @@ func main() {
 	}
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
+		"capsules.tsv":       capsules,
 		"containers.tsv":     containers,
 		"conversions.tsv":    conversions,
+		"functions.tsv":      functions,
 		"marks.tsv":          valueMarks,
 		"msgpack.tsv":        messagePack,
 		"numbers.tsv":        numbers,

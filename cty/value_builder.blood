@@ -50,6 +50,7 @@ pub enum Wanted {
     String,
     Number,
     Bool,
+    Capsule,
     List,
     Map,
     Set,
@@ -94,6 +95,7 @@ pub fn ValueBuilder.wanted(b: ValueBuilder) -> Option<Wanted> {
         .String => .String,
         .Number => .Number,
         .Bool => .Bool,
+        .Capsule(_) => .Capsule,
         .List(_) => .List,
         .Map(_) => .Map,
         .Set(_) => .Set,
@@ -109,10 +111,10 @@ pub fn ValueBuilder.set_type(mut b: ValueBuilder, ty: Type) fails { BuildError }
     b.next = .Some(add_type(mut b.table, ty.without_optional_attributes()))
 }
 
-/// Takes a known string, number or bool as the next value.
+/// Takes a known string, number, bool or capsule as the next value.
 pub fn ValueBuilder.put(mut b: ValueBuilder, move v: Value) fails { BuildError } {
-    let fits = match b.wanted() { .Some(.String) => v.ty is .String, .Some(.Number) => v.ty is .Number, .Some(.Bool) => v.ty is .Bool, _ => false }
-    if !fits { fail BuildError.WrongType }
+    let kind = b.next_kind()?
+    if !(kind is .String | .Number | .Bool | .Capsule(_)) || v.ty != kind { fail BuildError.WrongType }
     if v.is_marked() { fail BuildError.Marked }
     if v.is_null() || !v.is_known() { fail BuildError.WrongType }
     let Value { data, .. } = move v
@@ -156,6 +158,8 @@ pub fn ValueBuilder.refine(b: ValueBuilder) -> Refinements fails { BuildError } 
 
 /// A small type of the same kind as the wanted one.
 priv fn ValueBuilder.next_kind(b: ValueBuilder) -> Type fails { BuildError } {
+    let .Some(id) = b.next else { fail BuildError.WrongType }
+    if node_at(b.table, id) is .Capsule(name) { return .Capsule(name.clone()) }
     match b.wanted() {
         .Some(.Dynamic) => .Dynamic,
         .Some(.String) => .String,
@@ -166,7 +170,7 @@ priv fn ValueBuilder.next_kind(b: ValueBuilder) -> Type fails { BuildError } {
         .Some(.Set) => .Set(Type.Dynamic),
         .Some(.Tuple(_)) => .Tuple([]),
         .Some(.Object(_)) => Type.object([]),
-        .None => fail BuildError.WrongType,
+        _ => fail BuildError.WrongType,
     }
 }
 

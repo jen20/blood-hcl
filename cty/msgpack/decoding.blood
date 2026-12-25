@@ -178,6 +178,7 @@ priv fn read_value(mut r: msgpack.Reader, mut b: cty.ValueBuilder) -> Option<Ope
 }
 
 priv fn primitive(want: cty.Wanted, move item: Item) -> cty.Value fails { Problem } {
+    if want == .Capsule { fail problem("a value of a capsule type cannot be read") }
     if want == .Number { return cty.Value.number(number_of(item) ?? { fail problem("number is required") }) }
     if want == .String {
         let .Text(bytes) = item else { fail problem("string is required") }

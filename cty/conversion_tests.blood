@@ -39,7 +39,7 @@ priv fn conformance_text(given: Type, want: Type) -> str fails { TooManyDigits, 
 priv fn unified_text(types: [Type], allow: Allow) -> str {
     let .Some(u) = Type.unify(types, allow) else { return "none" }
     let out = "${program_for_type(u.ty)} "
-    for c in u.conversions { out.push(if c.is_some() { "+" } else { "-" }) }
+    for i in 0..types.len() { out.push(if u.needs_conversion(i) { "+" } else { "-" }) }
     out
 }
 
@@ -49,13 +49,19 @@ priv fn applied_text(values: [Value], allow: Allow) -> str fails { TooManyDigits
     let .Some(u) = Type.unify(types, allow) else { return "none" }
     let all: Vec<str> = []
     for i in 0..values.len() {
-        all.push(match u.conversions[i] { .Some(c) => conversion_result(try c.convert(values[i].clone()))?, .None => "same" })
+        let text = match u.conversion(i) { .Some(c) => conversion_result(try c.convert(values[i].clone()))?, .None => "same" }
+        // Both ways to convert a value have the same result.
+        let direct = try u.convert(i, values[i].clone())
+        if u.needs_conversion(i) {
+            if conversion_result(direct)? != text { text = "two results" }
+        } else if !(direct is .Ok(v) && v == values[i]) { text = "changed" }
+        all.push(move text)
     }
     std.text.join(all, " ; ")
 }
 
-priv fn compare_conversions(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
-    let text = std.sys.Fs.read_text("cty/testdata/conversions.tsv")?
+priv fn compare_conversions(file: str, kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -98,12 +104,12 @@ priv fn compare_conversions(kind: str, least: u64) needs { std.sys.Fs, std.test.
     assert rows >= least
 }
 
-test "conversions match go-cty: values" { provide { std.sys.Host } { compare_conversions("convert", 8000)? } }
-test "conversions of values whose type was not known match go-cty" { provide { std.sys.Host } { compare_conversions("late", 500)? } }
-test "conversions match go-cty: which ones exist, and the text for the others" { provide { std.sys.Host } { compare_conversions("find", 3000)? } }
-test "types conform to a type as in go-cty" { provide { std.sys.Host } { compare_conversions("conform", 3000)? } }
-test "types unify as in go-cty" { provide { std.sys.Host } { compare_conversions("unify", 3000)? } }
-test "the conversions to a unified type match go-cty" { provide { std.sys.Host } { compare_conversions("apply", 800)? } }
+test "conversions match go-cty: values" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "convert", 8000)? } }
+test "conversions of values whose type was not known match go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "late", 500)? } }
+test "conversions match go-cty: which ones exist, and the text for the others" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "find", 3000)? } }
+test "types conform to a type as in go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "conform", 3000)? } }
+test "types unify as in go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "unify", 3000)? } }
+test "the conversions to a unified type match go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "apply", 800)? } }
 
 test "a conversion error has the path of the value" {
     let port = Value.object([("ports", Value.list([Value.string("80"), Value.string("http")])?)])
@@ -132,15 +138,32 @@ test "a tuple that unifies with a list converts through a list" {
     let tuple = Value.tuple([Value.string("x"), Value.number(Number.from_i64(1))])
     let types: [Type] = [.Tuple([.Dynamic, .Number]), .List(.String)]
     let u = Type.unify(types, .Unsafe) ?? { assert false; return }
-    assert u.ty == Type.List(.String) && u.conversions[1].is_none()
+    assert u.ty == Type.List(.String) && !u.needs_conversion(1)
     let c = Conversion.find(.Dynamic, u.ty, .Unsafe) ?? { assert false; return }
     assert c.convert(move tuple)? == Value.list([Value.string("x"), Value.string("1")])?
     let object = Value.object([("a", Value.unknown(.Dynamic)), ("b", Value.object([("k", Value.bool(true))]))])
     let map = Value.map([("a", Value.unknown(.Dynamic))])?
     let both = Type.unify([object.type_of().to_owned(), map.type_of().to_owned()], .Unsafe) ?? { assert false; return }
-    let .Some(through) = both.conversions[0] else { assert false; return }
+    let .Some(through) = both.conversion(0) else { assert false; return }
     assert through.convert(move object)?.type_of() == Type.Map(.Object { names: ["k"], types: [.Bool], optional: [] })
 }
+
+/// Many small types that unify with a large one. The limit is far below the work
+/// for one copy of the large type for each small one.
+@budget(max_heap_allocs: 30000)
+priv fn unify_with_large(small: u64, large: u64) -> bool fails { PathError } {
+    let parts: Vec<Type> = []
+    for i in 0..large { parts.push(Type.object([("name $i", .Number)])) }
+    let types: Vec<Type> = [.List(.Tuple(move parts))]
+    for _ in 0..small { types.push(.Tuple([])) }
+    let u = Type.unify(types, .Unsafe) ?? { return false }
+    let empties: Vec<Value> = [Value.unknown(types[0].clone())]
+    for _ in 0..small { empties.push(Value.tuple([])) }
+    let list = Value.tuple(move empties).convert(.List(.Dynamic))?
+    u.ty == types[0] && u.convert(1, Value.tuple([]))?.type_of() == u.ty && list.type_of() == Type.List(move u.ty)
+}
+
+test "the unified type is there only once" { assert unify_with_large(1, 1)? && unify_with_large(1000, 1000)? }
 
 test "the unknown key of a conformance error stands for each element" {
     let given = Type.object([("l", .List(.Bool)), ("m", .Map(.Bool)), ("s", .Set(.Bool))])

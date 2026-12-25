@@ -106,3 +106,14 @@ test "a builder takes refinements that come from it" {
     assert !v.value_at(1)?.is_known()
     assert v.value_at(1)?.length()? == number(1023)
 }
+
+test "a builder takes a capsule of the right type" {
+    let b = ValueBuilder.new(.List(.Capsule("a")))
+    b.open()?
+    assert b.wanted() == Option.Some(Wanted.Capsule)
+    assert (try b.put(Value.capsule("b", 1))) is .Err(.WrongType)
+    b.put(Value.capsule("a", 1))?
+    b.put_refined(b.refine()?.not_null()?)?
+    b.close()?
+    assert b.finish()? == Value.list([Value.capsule("a", 1), Value.unknown(.Capsule("a")).refine_not_null()?])?
+}

@@ -100,7 +100,7 @@ priv fn implied_type(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.P
 
 /// Unknown and null values of a deep type.
 priv fn unknown(layers: Layers, n: u64) -> bool fails { cty.PathError, cty.RefineError } {
-    let ty = deep_type(layers, n, .String)
+    let ty = deep_type(layers, n, .Capsule("c"))
     if !round_trip(cty.Value.null(ty.clone()))? || !round_trip(cty.Value.unknown(ty.clone()))? { return false }
     let v = cty.Value.unknown(ty.clone()).refine_not_null()?
     if !round_trip(v)? { return false }

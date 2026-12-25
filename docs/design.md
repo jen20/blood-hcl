@@ -33,6 +33,12 @@ Only `hcl.file` and `hclfmt` use the file system. The other packages declare `ca
 
 Blood cannot store a function in a value. The caller implements a `Functions` trait, and the evaluator is generic over it. A wrapper type adds functions to another set. The standard library is one implementation.
 
+In `cty`, each function is a type that implements the trait `Function`. It gives its signature, its return type and its result. The function `call` checks the arguments against the signature, as `Function.Call` does in Go. A type that wraps a function implements the same trait, as `Unpredictable` does.
+
+A `FunctionSet` lists its functions in one method, which gives each name and function to a `Lookup`. The lookup uses only the function that it is for: it calls it, gets its signature, or gets the names. So a set names each function once, and a wrapper lists its own functions and then those of the set in it. The first function with a name counts. The time to find a function grows with the number of functions, but one step only compares two names.
+
+A function can fail with the errors of the operations on values, such as `Error` and `PathError`. Each implementation must repeat the same list of errors, because Blood 0.0.22 accepts no shorter one. `call` changes them all to a `CallError`. Blood cannot catch a panic, so a function must give an error for each input that it does not accept.
+
 ### Values
 
 A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
@@ -76,6 +82,16 @@ The body of a block has the same type as the body around it. A decoder thus keep
 ### Capsules and marks
 
 A capsule holds a type name and a `u64`. The number is an index into a table that the caller owns. A mark is a string.
+
+Two capsule types are equal if their names are. In Go and `swift-hcl`, a capsule type can also have its own operations. Here they would need stored functions, so `cty` has none of them. A caller gets the same effects in other ways:
+
+| Operation of a capsule type | Here |
+| --- | --- |
+| Equality | Two capsules are equal if their types and numbers are. A caller that wants data to be equal by its contents gives equal data one number. |
+| Hash key for sets | Not necessary. The number is the key. |
+| Conversion to and from other types | None. A function of the caller can take a capsule or give one, and `Value.transform` replaces capsules at any depth. |
+| Text for people | `Type.name` gives the name of the type. The caller has the data. |
+| Extension data | The name of the type identifies it. |
 
 A borrowed value is only a reference, so it cannot hold marks that come from both a collection and its key. A read of an element therefore adds these marks to a set that the caller passes, and the caller puts them on the final result. The compiler rejects a read without such a set, so a caller always sees that there can be marks. A borrowed value that owns its marks does not work: Blood 0.0.22 cannot put it in a `Vec`, and an evaluator without recursion needs that.
 

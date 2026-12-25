@@ -133,6 +133,7 @@ priv fn write_start(mut w: msgpack.Writer, v: cty.ValueView, ty: cty.Type) -> bo
         .String => write_text(mut w, v.as_str() ?? "")?,
         .Number => write_number(mut w, v.as_number() ?? { return false })?,
         .Bool => w.write_bool(v.as_bool() ?? false),
+        .Capsule(_) => fail problem("capsule types not supported for msgpack encoding"),
         _ => {
             let n = v.count() ?? { fail problem("a value of the type ${ty.name()} has no MessagePack") }
             if ty is .Map(_) || ty.is_object() { w.write_map_len(wire_length(n)?) } else { w.write_array_len(wire_length(n)?) }

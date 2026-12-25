@@ -167,6 +167,15 @@ function "late" {
   params = [x]
   result = try(x.a, broken(x), x)
 }
+function "text" {
+  params = [s, list]
+  result = "%{ for x in list }${s}${x},%{ endfor }"
+}
+function "greeting" {
+  params = []
+  variadic_param = names
+  result = "hi %{ for n in names }${n}%{ if n == s }${nope}%{ endif } %{ endfor }"
+}
 function "keep" {
   params = [list, n]
   result = [for x in list : x if [for y in list : y if y == n] != []]
@@ -333,9 +342,15 @@ func hclCalls(w *bufio.Writer) error {
 		}
 		sources = append(sources, b.String())
 	}
+	writeCalls(line, ctx, sources)
+	return nil
+}
+
+// writeCalls writes a "value" row for each source.
+func writeCalls(line func(fields ...string), ctx *hcl.EvalContext, sources []string) {
 	seen := map[string]bool{}
 	for i, source := range sources {
-		if seen[source] || !supported([]byte(source)) || hasInfinity(source) {
+		if seen[source] || hasInfinity(source) {
 			continue
 		}
 		seen[source] = true
@@ -348,5 +363,4 @@ func hclCalls(w *bufio.Writer) error {
 			line("value", position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), diagnostics(diags), text, callText(e))
 		}
 	}
-	return nil
 }

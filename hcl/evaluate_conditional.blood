@@ -1,104 +1,184 @@
 /// The evaluation of conditionals.
 namespace hcl
 
-/// The type of the result. `unified` converts the result for true, with the
-/// place 0, and for false, with the place 1. Without it, a null without a type
-/// gets the type, and no other value needs a conversion.
-priv struct Agreement { ty: cty.Type, unified: Option<cty.Unified> }
+/// How the results of both sides get one type.
+///
+/// Only [[Agreement.Unified]] holds a type. The other cases take the type out of
+/// the result that has it. A copy for each level of nested conditionals would
+/// need time for the number of levels times the size of the type.
+priv enum Agreement {
+    /// The results have the same type.
+    Same,
+    /// The result for true is a null without a type, and gets the type of the
+    /// result for false.
+    TypeOfNo,
+    /// The opposite of `TypeOfNo`.
+    TypeOfYes,
+    /// A type is not known yet, so the results stay as they are.
+    Dynamic,
+    /// Converts the result for true, with the place 0, and for false, with the
+    /// place 1.
+    Unified(cty.Unified),
+}
 
 /// Finds a type for the results of both sides, or none if they do not fit
 /// together. The side that is not used also counts, so that the type does not
 /// depend on the condition.
 priv fn agree(yes: cty.Value, no: cty.Value) -> Option<Agreement> from {} {
+    if is_untyped_null(yes) { return .Some(.TypeOfNo) }
+    if is_untyped_null(no) { return .Some(.TypeOfYes) }
     let a = yes.type_of()
     let b = no.type_of()
-    // A null without a type gets the type of the other side.
-    if is_untyped_null(yes) { return .Some(Agreement { ty: b.to_owned(), unified: .None }) }
-    if is_untyped_null(no) { return .Some(Agreement { ty: a.to_owned(), unified: .None }) }
-    if a is .Dynamic || b is .Dynamic { return .Some(Agreement { ty: .Dynamic, unified: .None }) }
+    if a is .Dynamic || b is .Dynamic { return .Some(.Dynamic) }
+    // As in Go, the unified type has no optional attributes.
+    if a == b && !has_optional(a) { return .Some(.Same) }
     let .Some(found) = cty.Type.unify([a.to_owned(), b.to_owned()], .Unsafe) else { return .None }
-    .Some(Agreement { ty: found.ty.clone(), unified: .Some(found) })
+    .Some(.Unified(found))
+}
+
+@derive(Copy)
+priv struct TypeAt { ty: view cty.Type }
+
+/// Whether an attribute in the type is optional.
+priv fn has_optional(ty: cty.Type) -> bool {
+    let work: Vec<TypeAt> = [TypeAt { ty }]
+    while work.len() > 0 {
+        let at = work.pop() ?? { break }
+        if at.ty.attribute_names() is .Some(names) { for name in names { if at.ty.is_optional(name) { return true } } }
+        push_types_in(at.ty, mut work)
+    }
+    false
+}
+
+priv fn push_types_in(ty: cty.Type, mut work: Vec<TypeAt>) from { work, ty } {
+    if ty.element_type() is .Some(e) { work.push(TypeAt { ty: e }) }
+    if ty is .Tuple(types) { for e in types { work.push(TypeAt { ty: e }) } }
+    if ty.attribute_types() is .Some(types) { for e in types { work.push(TypeAt { ty: e }) } }
+}
+
+/// The type of the result of the conditional.
+priv fn agreed_type(move how: Agreement, move yes: cty.Value, move no: cty.Value) -> cty.Type {
+    match move how {
+        .Same | .TypeOfYes => yes.into_type(),
+        .TypeOfNo => no.into_type(),
+        .Dynamic => .Dynamic,
+        .Unified(u) => {
+            let ty = std.mem.replace(mut u.ty, .Dynamic)
+            ty
+        },
+    }
 }
 
 priv fn is_untyped_null(v: cty.Value) -> bool { v.type_of() is .Dynamic && v.is_null() && !v.as_view().is_marked() }
 
+/// What a condition says.
+@derive(Copy, Eq)
+priv enum Answer { Yes, No, Unknown }
+
+/// The answer of a condition, or none if it has an error. `marks` are those of
+/// the condition.
+priv struct Decision { chosen: Option<Answer>, marks: cty.Marks, problems: u64 }
+
+/// Finds which result of the conditional `node` the condition chooses.
+priv fn decide(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, condition: u64, move asked: cty.Value, problems: u64) -> Decision from {} {
+    let (bare, marks) = asked.unmark()
+    let problem = Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }
+    if !bare.is_null() {
+        if !bare.is_known() { return Decision { chosen: .Some(.Unknown), marks, problems } }
+        if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { return Decision { chosen: .Some(if x { .Yes } else { .No }), marks, problems } } }
+        problem = Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }
+    }
+    let found = problem_about(mut ev, e, scope, condition, move problem, e.nodes[condition].span, .Some(node))
+    Decision { chosen: .None, marks, problems: join_problems(mut ev.problems, problems, found) }
+}
+
 priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, condition: u64, yes: u64, no: u64) -> Found from {} {
-    let Found { value: no_value, problems: no_problems } = pop_result(mut ev)
-    let Found { value: yes_value, problems: yes_problems } = pop_result(mut ev)
+    let Found { value: no_value, problems: no_problems, is_plain: no_plain } = pop_result(mut ev)
+    let Found { value: yes_value, problems: yes_problems, is_plain: yes_plain } = pop_result(mut ev)
     let Found { value: asked, problems: test_problems } = pop_result(mut ev)
-    let .Some(agreed) = agree(yes_value, no_value) else {
+    let .Some(how) = agree(yes_value, no_value) else {
         let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
         let span = e.nodes[yes].span.to(e.nodes[no].span)
         let problems = problem_about(mut ev, e, scope, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
     }
-    let Agreement { ty, unified } = move agreed
-    if asked.is_null() {
-        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
-        return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
-    }
+    let is_plain_type = match how { .Same => true, .TypeOfNo => no_plain, .TypeOfYes => yes_plain, .Dynamic | .Unified(_) => false }
+    let Decision { chosen, marks, problems: found } = decide(mut ev, e, scope, node, condition, move asked, test_problems)
+    let .Some(answer) = chosen else { return Found { value: cty.Value.unknown(agreed_type(how, yes_value, no_value)), problems: found, is_plain: is_plain_type } }
     // All marks count, because the result depends on all three values.
-    let (bare, marks) = asked.unmark()
     let (yes_bare, yes_marks) = yes_value.unmark()
     let (no_bare, no_marks) = no_value.unmark()
     marks.add(yes_marks)
     marks.add(no_marks)
-    if !bare.is_known() { return Found { value: either_of(yes_bare, no_bare, ty).with_marks(marks), problems: test_problems } }
-    let chosen: Option<bool> = .None
-    if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { chosen = .Some(x) } }
-    let .Some(is_yes) = chosen else {
-        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }, e.nodes[condition].span, .Some(node))
-        return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
-    }
+    if answer == .Unknown { return Found { value: either_of(how, yes_bare, no_bare).with_marks(marks), problems: found, is_plain: is_plain_type } }
+    let is_yes = answer == .Yes
     let side = if is_yes { yes } else { no }
-    let problems = join_problems(mut ev.problems, test_problems, if is_yes { yes_problems } else { no_problems })
-    let result = if is_yes { move yes_bare } else { move no_bare }
-    let value = convert_result(unified, if is_yes { 0 } else { 1 }, result, ty) catch {
-        err => {
-            let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
-            let found = problem_about(mut ev, e, scope, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
-            problems = join_problems(mut ev.problems, problems, found)
-            cty.Value.unknown(ty)
-        }
+    let problems = join_problems(mut ev.problems, found, if is_yes { yes_problems } else { no_problems })
+    // A null from `null_of` has no optional attributes.
+    let is_plain = is_plain_type || how is .TypeOfNo && is_yes || how is .TypeOfYes && !is_yes
+    let value = match move how {
+        .Same | .Dynamic => if is_yes { yes_bare } else { no_bare },
+        .TypeOfNo => if is_yes { null_of(no_bare, no_plain) } else { no_bare },
+        .TypeOfYes => if is_yes { yes_bare } else { null_of(yes_bare, yes_plain) },
+        .Unified(u) => u.convert(if is_yes { 0 } else { 1 }, if is_yes { yes_bare } else { no_bare }) catch {
+            err => {
+                let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
+                let found = problem_about(mut ev, e, scope, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
+                problems = join_problems(mut ev.problems, problems, found)
+                cty.Value.unknown(u.ty.clone())
+            }
+        },
     }
-    Found { value: value.with_marks(marks), problems }
+    Found { value: value.with_marks(marks), problems, is_plain }
 }
 
-priv fn convert_result(unified: Option<cty.Unified>, place: u64, move v: cty.Value, ty: cty.Type) -> cty.Value from {} fails { cty.PathError } {
-    if unified is .Some(u) { u.convert(place, v)? } else { v.convert(ty)? }
+/// A null with the type of a value. As in Go, that type then has no optional
+/// attributes.
+priv fn null_of(move v: cty.Value, is_plain: bool) -> cty.Value from {} {
+    let ty = v.into_type()
+    cty.Value.null(if is_plain || !has_optional(ty) { ty } else { ty.without_optional_attributes() })
+}
+
+/// What two values have in common, apart from their type.
+priv enum Limits {
+    None,
+    Number { low: cty.Bound, high: cty.Bound },
+    Length { min: u64, max: Option<u64> },
 }
 
 /// What is known about the result if the condition is unknown. The values have
 /// no own marks.
-priv fn either_of(yes: cty.Value, no: cty.Value, ty: cty.Type) -> cty.Value from {} {
-    if yes.is_null() && no.is_null() { return cty.Value.null(ty.clone()) }
-    let plain = cty.Value.unknown(ty.clone())
-    let refined: Option<cty.Value> = try refine_either(plain.clone(), yes, no)
-    let v = refined ?? move plain
-    if yes.is_definitely_not_null() && no.is_definitely_not_null() { v.clone().refine_not_null() ?? v } else { v }
+priv fn either_of(move how: Agreement, move yes: cty.Value, move no: cty.Value) -> cty.Value {
+    let all_null = yes.is_null() && no.is_null()
+    let not_null = yes.is_definitely_not_null() && no.is_definitely_not_null()
+    let limits: Limits = if how is .Same { common_limits(yes, no) ?? .None } else { .None }
+    let ty = agreed_type(how, yes, no)
+    if all_null { return cty.Value.null(ty) }
+    // The limits contain a value, so they always agree with each other.
+    refined_unknown(ty, not_null, limits) ?? cty.Value.unknown(.Dynamic)
 }
 
-/// Gives an unknown value the range that contains both values.
-priv fn refine_either(move plain: cty.Value, yes: cty.Value, no: cty.Value) -> cty.Value from {} fails { cty.Error, cty.RefineError } {
-    let a = yes.type_of()
-    let b = no.type_of()
-    let refined = plain.refine()
-    // The null state is a part of the range, and with it equal bounds give a
-    // known value.
-    if yes.is_definitely_not_null() && no.is_definitely_not_null() { refined = refined.not_null()? }
-    if a is .Number && b is .Number {
-        let x = yes.range()?
-        let y = no.range()?
-        return refined.number_range(wider(x.lower_bound()?, y.lower_bound()?, true), wider(x.upper_bound()?, y.upper_bound()?, false))?.finish()
+/// The limits that both values are in. Their types are the same.
+priv fn common_limits(yes: cty.Value, no: cty.Value) -> Limits from {} fails { cty.Error } {
+    let ty = yes.type_of()
+    if !(ty is .Number | .List(_) | .Map(_) | .Set(_)) { return .None }
+    let x = yes.range()?
+    let y = no.range()?
+    if ty is .Number { return .Number { low: wider(x.lower_bound()?, y.lower_bound()?, true), high: wider(x.upper_bound()?, y.upper_bound()?, false) } }
+    let max: Option<u64> = .None
+    if x.max_length()? is .Some(m) { if y.max_length()? is .Some(n) { max = .Some(std.num.max(m, n)) } }
+    .Length { min: std.num.min(x.min_length()?, y.min_length()?), max }
+}
+
+/// An unknown value, or a known one if there is only one value in the limits.
+priv fn refined_unknown(move ty: cty.Type, not_null: bool, move limits: Limits) -> cty.Value fails { cty.RefineError } {
+    let r = cty.Value.unknown(ty).refine()
+    if not_null { r = r.not_null()? }
+    match move limits {
+        .None => r.finish(),
+        .Number { low, high } => r.number_range(low, high)?.finish(),
+        .Length { min, max } => r.length_range(min, max)?.finish(),
     }
-    if a is .List(_) | .Map(_) | .Set(_) && a == b {
-        let x = yes.range()?
-        let y = no.range()?
-        let max: Option<u64> = .None
-        if x.max_length()? is .Some(m) { if y.max_length()? is .Some(n) { max = .Some(std.num.max(m, n)) } }
-        return refined.length_range(std.num.min(x.min_length()?, y.min_length()?), max)?.finish()
-    }
-    refined.finish()
 }
 
 /// The bound that lets more numbers in.

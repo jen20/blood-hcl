@@ -24,17 +24,17 @@
 ///         all.push("keyword")
 ///         .Some(all)
 ///     }
-///     fn call(f: WithKeyword<F>, site: hcl.CallSite, move state: hcl.CallState) -> hcl.Answer fails { cty.CallError } {
+///     fn call(f: WithKeyword<F>, site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer fails { cty.CallError } {
 ///         if site.name() != "keyword" { return F.call(f.inner, site, move state)? }
 ///         let .Some(e) = site.expression(0) else { fail cty.CallError.argument(0, "the argument must be an expression") }
-///         hcl.Answer.Value(cty.Value.string(e.keyword() ?? ""))
+///         hcl.CallAnswer.Value(cty.Value.string(e.keyword() ?? ""))
 ///     }
 ///     fn body(f: WithKeyword<F>, id: u64) -> Option<hcl.FunctionBody> { F.body(f.inner, id) }
 /// }
 /// ```
 ///
 /// A function never calls the evaluator, because nested calls would then use
-/// the stack. It gives an [[Answer]] instead, which can ask the evaluator to
+/// the stack. It gives an [[CallAnswer]] instead, which can ask the evaluator to
 /// evaluate something.
 namespace hcl
 
@@ -60,14 +60,14 @@ pub trait Functions {
     /// arguments is right, and each one has the type of its parameter, but it can
     /// be null, unknown or marked. [[cty.call]] and [[cty.prepare_arguments]]
     /// handle these.
-    fn call(f: Self, site: CallSite, move state: CallState) -> Answer from {} fails { cty.CallError }
+    fn call(f: Self, site: CallSite, move state: CallState) -> CallAnswer from {} fails { cty.CallError }
 
-    /// Lends the body with a number from [[Answer.Body]].
+    /// Lends the body with a number from [[CallAnswer.Body]].
     fn body(f: Self, id: u64) -> Option<FunctionBody> from { f }
 }
 
 /// What a function gives back.
-pub enum Answer {
+pub enum CallAnswer {
     /// The result of the call.
     Value(cty.Value),
     /// The evaluator runs the body with this number, and its value is the
@@ -129,7 +129,7 @@ priv fn written_count(call: CallNode) -> u64 { call.arguments.len() - (if call.e
 
 /// The type for a parameter that takes an expression and not its value. The
 /// evaluator does not evaluate the argument. The function can read it through
-/// [[CallSite.expression]], or ask for its value with [[Answer.Evaluate]].
+/// [[CallSite.expression]], or ask for its value with [[CallAnswer.Evaluate]].
 ///
 /// It stands for both types of the package `customdecode` of Go: the evaluator
 /// always knows the variables for the expression.
@@ -153,7 +153,7 @@ pub struct NoFunctions { unused: u8 = 0 }
 impl Functions for NoFunctions {
     fn signature(_f: NoFunctions, _name: str, _within: Option<u64>) -> Option<cty.Signature> { .None }
     fn names(_f: NoFunctions, _within: Option<u64>) -> Option<Vec<str>> { .None }
-    fn call(_f: NoFunctions, _site: CallSite, move _state: CallState) -> Answer fails { cty.CallError } { fail cty.CallError.failed("there are no functions") }
+    fn call(_f: NoFunctions, _site: CallSite, move _state: CallState) -> CallAnswer fails { cty.CallError } { fail cty.CallError.failed("there are no functions") }
     fn body(_f: NoFunctions, _id: u64) -> Option<FunctionBody> { .None }
 }
 
@@ -164,10 +164,10 @@ pub struct OnValues<S> { pub set: S }
 impl<S: cty.FunctionSet> Functions for OnValues<S> {
     fn signature(f: OnValues<S>, name: str, _within: Option<u64>) -> Option<cty.Signature> { cty.find_signature<S>(f.set, name) }
     fn names(f: OnValues<S>, _within: Option<u64>) -> Option<Vec<str>> { .Some(cty.function_names<S>(f.set)) }
-    fn call(f: OnValues<S>, site: CallSite, move state: CallState) -> Answer fails { cty.CallError } {
+    fn call(f: OnValues<S>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
         let CallState { args, .. } = move state
         let result = cty.call_named<S>(f.set, site.name(), move args)? ?? { fail cty.CallError.failed("there is no such function") }
-        Answer.Value(result)
+        CallAnswer.Value(result)
     }
     fn body(_f: OnValues<S>, _id: u64) -> Option<FunctionBody> { .None }
 }

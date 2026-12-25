@@ -1,7 +1,7 @@
 /// The evaluation of function calls.
 ///
 /// A call first checks the number of its arguments, and evaluates them. Then the
-/// function gives an [[Answer]]. If it asks for a body or for the value of an
+/// function gives an [[CallAnswer]]. If it asks for a body or for the value of an
 /// argument, the call waits in [[Evaluator]] until the result is there.
 namespace hcl
 
@@ -284,7 +284,7 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
         let around: Option<u64> = .None
         if variables.len() > 0 {
             around = .Some(number_variables(mut ev.reuse, node, index, variables))
-            add_variables(mut scope, move variables)
+            add_variables(mut scope, move variables, scope.hidden > 0)
         }
         ev.calls.push(WaitingCall.Outcome { state, around })
         steps.push(EvalStep.Resume(node))
@@ -331,7 +331,7 @@ priv fn enter_body<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Sc
         i = i + 1
     }
     if rules.variadic is .Some(p) { let _ = variables.insert(p.name.clone(), cty.Value.tuple(move rest)) }
-    add_variables(mut scope, move variables)
+    add_variables(mut scope, move variables, scope.hidden > 0)
     ev.calls.push(WaitingCall.Body { marks, is_known: readiness == .Known })
     true
 }

@@ -26,6 +26,8 @@ priv struct ForLoop {
     next: u64 = 0,
     /// The number that stands for the first element.
     first: u64 = 0,
+    /// Whether a diagnostic must not show the elements.
+    hidden: bool = false,
     marks: cty.Marks,
     problems: u64,
     /// Whether all conditions and keys are known up to now. If not, the loop
@@ -56,7 +58,7 @@ priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, 
         if start_loop(mut ev, e, scope, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
         let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut scope, e, node, nodes, mut steps) }
         let any = cty.Value.unknown(.Dynamic)
-        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT())
+        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT(), false)
         steps.push(EvalStep.For { node, stage: .TrialCondition })
         steps.push(EvalStep.Prepare(condition))
         return
@@ -81,27 +83,39 @@ priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, 
     next_in_for(mut ev, mut scope, e, node, nodes, mut steps)
 }
 
-/// Opens the loop over a collection. If there can be no loop, this gives the
-/// result.
-priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> Option<Found> from {} {
-    let Found { value, problems } = move found
-    let any = cty.Value.unknown(.Dynamic)
-    if !value.is_null() && value.type_of() is .Dynamic { return .Some(Found { value: any, problems }) }
+/// The collection of a loop without its own marks, or none if there can be no
+/// loop. It can be unknown.
+priv struct OpenCollection { collection: Option<cty.Value>, marks: cty.Marks, problems: u64 }
+
+/// Makes sure that a loop can use a value as its collection. `node` is the loop,
+/// and `at` is the node of the collection.
+priv fn open_collection(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, at: u64, move found: Found) -> OpenCollection from {} {
+    let Found { value, problems, .. } = move found
+    if !value.is_null() && value.type_of() is .Dynamic { return OpenCollection { collection: .None, marks: cty.Marks.new(), problems } }
     let ty = value.type_of()
     let problem: Option<Problem> = .None
     if value.is_null() {
-        problem = .Some(Problem { summary: "Iteration over null value", detail: "The collection of a \"for\" expression cannot be null." })
+        problem = .Some(Problem { summary: "Iteration over null value", detail: "The collection of a \"for\" cannot be null." })
     } else if !(ty is .List(_) | .Map(_) | .Set(_) | .Tuple(_) || ty.is_object()) {
-        problem = .Some(Problem { summary: "Iteration over non-iterable value", detail: "A value of the type ${ty.name()} has no elements for a \"for\" expression." })
+        problem = .Some(Problem { summary: "Iteration over non-iterable value", detail: "A value of the type ${ty.name()} has no elements for a \"for\"." })
     }
     if move problem is .Some(p) {
-        let own = problem_about(mut ev, e, scope, nodes.collection, p, e.nodes[nodes.collection].span, .Some(node))
-        return .Some(Found { value: any, problems: join_problems(mut ev.problems, problems, own) })
+        let own = problem_about(mut ev, e, scope, at, p, e.nodes[at].span, .Some(node))
+        return OpenCollection { collection: .None, marks: cty.Marks.new(), problems: join_problems(mut ev.problems, problems, own) }
     }
     let (collection, marks) = value.unmark()
+    OpenCollection { collection: .Some(collection), marks, problems }
+}
+
+/// Opens the loop over a collection. If there can be no loop, this gives the
+/// result.
+priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> Option<Found> from {} {
+    let OpenCollection { collection: opened, marks, problems } = open_collection(mut ev, e, scope, node, nodes.collection, move found)
+    let .Some(collection) = move opened else { return .Some(Found { value: cty.Value.unknown(.Dynamic), problems }) }
+    let hidden = hides_elements(e, scope, nodes.collection, marks)
     let count = if collection.is_known() { collection.count() ?? 0 } else { 0 }
     let first = element_numbers(mut ev.reuse, scope, nodes.collection, count, ev.quiet > 0)
-    ev.fors.push(ForLoop { collection, count, first, marks, problems, places: Map.new() })
+    ev.fors.push(ForLoop { collection, count, first, hidden, marks, problems, places: Map.new() })
     .None
 }
 
@@ -148,7 +162,7 @@ priv fn next_in_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u6
     let item = value ?? any.clone()
     // This element gives the same results as the check of a condition.
     let is_any = item == any && !has_key_name(e, node)
-    enter_for(mut scope, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i })
+    enter_for(mut scope, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i }, ev.fors[last].hidden)
     let .Some(condition) = nodes.condition else { return evaluate_element(node, nodes, false, mut steps) }
     steps.push(EvalStep.For { node, stage: .Condition })
     steps.push(EvalStep.Prepare(condition))
@@ -157,10 +171,10 @@ priv fn next_in_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u6
 priv fn has_key_name(e: Expression, node: u64) -> bool { if e.nodes[node].kind is .For { key_name, .. } { key_name.is_some() } else { false } }
 
 /// Starts the scope of an element.
-priv fn enter_for(mut scope: Scope, e: Expression, node: u64, move key: cty.Value, move value: cty.Value, element: u64) {
+priv fn enter_for(mut scope: Scope, e: Expression, node: u64, move key: cty.Value, move value: cty.Value, element: u64, hidden: bool) {
     let .For { key_name, value_name, .. } = e.nodes[node].kind else { return }
     let own: Option<(str, cty.Value)> = if key_name is .Some(k) { .Some((k.clone(), move key)) } else { .None }
-    enter_loop(mut scope, move own, value_name, move value, element)
+    enter_loop(mut scope, move own, value_name, move value, element, hidden)
 }
 
 /// Adds the steps for the key of an element, or for its value if there is no

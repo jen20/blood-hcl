@@ -64,25 +64,31 @@ priv struct Scope {
     /// these loops that counts here. See [[element_numbers]].
     elements: Vec<u64>,
     first_loop: u64,
+    /// How many items of `added` are hidden.
+    hidden: u64,
 }
 
 /// Variables, and the values that `Scope.latest` had for their names before.
-priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>> }
+///
+/// If `hidden`, a diagnostic must not show the values.
+priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>>, hidden: bool }
 
-priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0, elements: [], first_loop: 0 } }
+priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0, elements: [], first_loop: 0, hidden: 0 } }
 
-priv fn add_variables(mut s: Scope, move values: Map<str, cty.Value>) {
+priv fn add_variables(mut s: Scope, move values: Map<str, cty.Value>, hidden: bool) {
     let before = Vec.with_capacity<Option<u64>>(values.len())
     for name in values.keys_view() {
         before.push(s.latest.lookup_str(name))
         s.latest.insert(name.clone(), s.added.len())
     }
-    s.added.push(AddedVariables { values, before })
+    s.added.push(AddedVariables { values, before, hidden })
+    if hidden { s.hidden = s.hidden + 1 }
 }
 
 /// Removes the variables that [[add_variables]] added last.
 priv fn remove_variables(mut s: Scope) {
-    let AddedVariables { values, before } = s.added.pop() ?? { return }
+    let AddedVariables { values, before, hidden } = s.added.pop() ?? { return }
+    if hidden { s.hidden = s.hidden - 1 }
     let names = values.keys_view()
     for i in 0..names.len() {
         if before[i] is .Some(last) { s.latest.insert(names[i].clone(), last) } else { let _ = s.latest.remove(names[i]) }
@@ -93,6 +99,12 @@ priv fn remove_variables(mut s: Scope) {
 priv fn find_variable(s: Scope, name: str) -> Option<view cty.Value> from { s } {
     if s.latest.lookup_str(name) is .Some(i) { if i >= s.first { return s.added[i].values.get_view(name) } }
     s.context.variable(name)
+}
+
+/// Whether a diagnostic must not show the value of a variable, although it has
+/// no marks.
+priv fn is_hidden(s: Scope, name: str) -> bool {
+    if s.latest.lookup_str(name) is .Some(i) { i >= s.first && s.added[i].hidden } else { false }
 }
 
 /// How many bytes of names the suggestions of one evaluation can compare. As for

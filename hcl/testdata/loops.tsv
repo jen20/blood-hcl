@@ -65,6 +65,8 @@ variable	o3	n:1 true (1) <a,b>
 variable	o4	s:x s:y <a,b>
 variable	oe	<>
 variable	one_long	string list notnull len>=2 len<=2
+variable	opt	string number object/a,b? unknown
+variable	optl	string number object/a,b? list unknown
 variable	s	s:hi
 variable	set_u	s:a string unknown #2
 variable	short	string list notnull len>=1 len<=3

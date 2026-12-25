@@ -1,0 +1,362 @@
+/// The parser of templates.
+///
+/// It works in two steps. [[read_template]] reads a template up to its end, and
+/// makes a flat list of parts. An expression in the template goes through the
+/// loop of [[parse_nodes]], as in any other construct. Then [[build_template]]
+/// finds which markers of directives belong together, and makes the nodes. It
+/// keeps the open directives in a `Vec`.
+namespace hcl
+
+/// A template that the parser is in.
+priv struct OpenTemplate {
+    /// The opening quote or the start of the heredoc. A bare template has none.
+    open: Option<Span>,
+    end: TokenKind,
+    /// Whether this is a `<<-` heredoc.
+    indented: bool,
+    /// The first token after the opening one, for diagnostics.
+    start: Span,
+    parts: Vec<TemplatePart>,
+    /// Whether the last token was text. A sequence with `~` removes its space.
+    after_text: bool,
+    /// Whether the last token was `~}`, so that the text after it loses its space.
+    trim_next: bool,
+    /// The variables of a `for` directive that waits for its collection.
+    names: Option<LoopNames>,
+}
+
+/// What a sequence in a template does with the expression in it.
+@derive(Copy)
+priv enum SequenceKind { Interpolation, If, For }
+
+/// Parses a bare template, which has no quotes or markers around it. A file of
+/// text with `${...}` and `%{...}` is one, and so is a string in HCL JSON.
+/// `start` is the position of the first byte.
+///
+/// If the template is only one interpolation, the expression has the value of
+/// that one, and not a string.
+pub fn parse_template(src: [u8], filename: str, start: Pos) -> Outcome<Expression> from {} {
+    let p = parser_of(src, filename, lex_template(src, filename, start))
+    p.newlines.push(false)
+    let first = peek(p).span
+    p.templates.push(OpenTemplate { open: .None, end: .EOF, indented: false, start: first, parts: [], after_text: false, trim_next: false, names: .None })
+    let value = read_whole(mut p, .Template)
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+/// Starts a template in quotes or in a heredoc.
+priv fn open_template(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
+    let open = read(mut p)
+    let indented = open.bytes(p.src).starts_with(b"<<-")
+    let end: TokenKind = if open.kind == .OQuote { .CQuote } else { .CHeredoc }
+    let start = peek(p).span
+    p.templates.push(OpenTemplate { open: .Some(open.span), end, indented, start, parts: [], after_text: false, trim_next: false, names: .None })
+    read_template(mut p, mut waiting)
+}
+
+/// Reads the current template up to its end, or up to an expression in it.
+priv fn read_template(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
+    let top = p.templates.len() - 1
+    while true {
+        let t = read(mut p)
+        if t.kind == p.templates[top].end { return close_template(mut p, t.span) }
+        let trim = std.mem.replace(mut p.templates[top].trim_next, false)
+        let after_text = std.mem.replace(mut p.templates[top].after_text, false)
+        match t.kind {
+            .StringLit | .QuotedLit => {
+                let text: Vec<u8> = []
+                if t.kind == .QuotedLit { unescape(mut p, t, mut text) } else { unescape_bare(t.bytes(p.src), mut text) }
+                if trim { text = text[leading_space(text)..].to_vec() }
+                p.templates[top].parts.push(TemplatePart.Text { text: move text, span: t.span })
+                p.templates[top].after_text = true
+            },
+            .TemplateInterp | .TemplateControl => {
+                if after_text && t.bytes(p.src).len() == 3 { trim_last_text(mut p.templates[top].parts) }
+                p.newlines.push(false)
+                let kind: Option<SequenceKind> = if t.kind == .TemplateInterp { .Some(.Interpolation) } else { read_directive(mut p, t) }
+                if kind is .Some(k) {
+                    waiting.push(Pending.Sequence { open: t.span, kind: k })
+                    return start_expression(p, mut waiting)
+                }
+            },
+            _ => {
+                if !p.recovery { report_in(mut p, "Unterminated template string", "There is no marker for the end of this string.", t.span, .Some(p.templates[top].start.to(t.span))) }
+                recover(mut p, p.templates[top].end)
+                return close_template(mut p, previous_span(p))
+            },
+        }
+    }
+    .Start
+}
+
+priv fn trim_last_text(mut parts: Vec<TemplatePart>) {
+    let last = parts.len() - 1
+    match move std.mem.replace(mut parts[last], .Interpolation { node: 0 }) {
+        .Text { text, span } => {
+            let n = trimmed_length(text)
+            text.truncate(n)
+            parts[last] = .Text { text: move text, span }
+        },
+        other => parts[last] = move other,
+    }
+}
+
+/// Reads a directive up to its expression, and gives its kind. If it has no
+/// expression or an error, this reads all of it and gives none.
+priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
+    let word = peek(p)
+    if word.kind != .Ident {
+        abandon_directive(mut p, "Invalid template directive", "A sequence that starts with \"%{\" must have a keyword, such as \"if\" or \"for\".", word.span, .Some(open.span.to(word.span)))
+        return .None
+    }
+    let _ = read(mut p)
+    if is_word(p, word, b"if") { return .Some(.If) }
+    if is_word(p, word, b"for") {
+        let names = read_loop_names(mut p) ?? { return .None }
+        let top = p.templates.len() - 1
+        p.templates[top].names = .Some(names)
+        return .Some(.For)
+    }
+    for kind in [MarkerKind.Else, MarkerKind.EndIf, MarkerKind.EndFor] {
+        let name = marker_name(kind)
+        if !is_word(p, word, std.bytes.of_str(name)) { continue }
+        add_part(mut p, .Marker { kind, span: open.span.to(peek(p).span) })
+        close_directive(mut p, name)
+        return .None
+    }
+    let name = text_of(p, word)
+    let detail = "\"$name\" is not a keyword of a template."
+    for other in ["if", "for", "else", "endif", "endfor"] { if is_similar(characters_of(name), other) { detail.push(" Did you mean \"$other\"?"); break } }
+    abandon_directive(mut p, "Invalid template control keyword", detail, word.span, .Some(open.span.to(word.span)))
+    .None
+}
+
+/// Reads the names of the variables and `in`.
+priv fn read_loop_names(mut p: Parser) -> Option<LoopNames> from {} {
+    let first = peek(p)
+    if first.kind != .Ident { return bad_loop(mut p, "The name of a variable must come after \"for\".") }
+    let _ = read(mut p)
+    let names = LoopNames { key: .None, value: text_of(p, first) }
+    if peek(p).kind == .Comma {
+        let _ = read(mut p)
+        let second = peek(p)
+        if second.kind != .Ident { return bad_loop(mut p, "The name of the variable for the value must come after the comma.") }
+        let _ = read(mut p)
+        names = LoopNames { key: .Some(names.value), value: text_of(p, second) }
+    }
+    if !is_word(p, peek(p), b"in") { return bad_loop(mut p, "The keyword \"in\" must come after the names.") }
+    let _ = read(mut p)
+    .Some(names)
+}
+
+priv fn bad_loop(mut p: Parser, detail: str) -> Option<LoopNames> from {} {
+    abandon_directive(mut p, "Invalid 'for' directive", detail, peek(p).span, .None)
+    .None
+}
+
+/// Skips a directive that has an error.
+priv fn abandon_directive(mut p: Parser, summary: str, detail: str, subject: Span, context: Option<Span>) {
+    if !p.recovery { report_in(mut p, summary, detail, subject, context) }
+    recover(mut p, .TemplateSeqEnd)
+    let _ = p.newlines.pop() ?? true
+}
+
+priv fn add_part(mut p: Parser, move part: TemplatePart) {
+    let top = p.templates.len() - 1
+    p.templates[top].parts.push(move part)
+}
+
+/// Finishes a sequence with the expression in it, and goes on with the template.
+priv fn finish_sequence(mut p: Parser, mut waiting: Vec<Pending>, open: Span, kind: SequenceKind, node: u64) -> ParseState {
+    let top = p.templates.len() - 1
+    let span = open.to(peek(p).span)
+    match kind {
+        .Interpolation => {
+            add_part(mut p, .Interpolation { node })
+            close_interpolation(mut p)
+        },
+        .If => {
+            add_part(mut p, .If { condition: node, span })
+            close_directive(mut p, "if")
+        },
+        .For => {
+            if move std.mem.replace(mut p.templates[top].names, .None) is .Some(names) { add_part(mut p, .For { names, collection: node, span }) }
+            close_directive(mut p, "for")
+        },
+    }
+    read_template(mut p, mut waiting)
+}
+
+/// Reads the closing brace of a sequence, if it is there.
+priv fn close_sequence(mut p: Parser) -> bool {
+    let t = peek(p)
+    if t.kind != .TemplateSeqEnd { return false }
+    let _ = read(mut p)
+    let _ = p.newlines.pop() ?? true
+    let top = p.templates.len() - 1
+    p.templates[top].trim_next = t.bytes(p.src).len() == 2
+    true
+}
+
+priv fn close_directive(mut p: Parser, name: str) {
+    if close_sequence(mut p) { return }
+    let t = peek(p)
+    let start = p.templates[p.templates.len() - 1].start
+    let summary = "Extra characters in $name marker"
+    let context = Option.Some(start.to(t.span))
+    abandon_directive(mut p, summary, "A closing brace must end the sequence here.", t.span, context)
+}
+
+priv const EXTRA_IN_SEQUENCE: str = "A closing brace must come after the expression. If \"$${\" must be text here, for example in a shell script, write \"$$$${\"."
+
+priv fn close_interpolation(mut p: Parser) {
+    if close_sequence(mut p) { return }
+    let t = peek(p)
+    let top = p.templates.len() - 1
+    let start = p.templates[top].start
+    if t.kind == .EOF || t.kind is .CQuote | .OQuote && p.templates[top].end == .CQuote {
+        // As in Go, the subject is the first token of the template.
+        abandon_directive(mut p, "Unclosed template interpolation sequence", "There is no closing brace for this sequence before the end of the template. The cause can be a wrong bracket or quote in its expression.", start, .None)
+    } else {
+        let context = Option.Some(start.to(t.span))
+        abandon_directive(mut p, "Extra characters after interpolation expression", EXTRA_IN_SEQUENCE, t.span, context)
+    }
+}
+
+/// Makes the nodes of the current template. `end` is its last token.
+priv fn close_template(mut p: Parser, end: Span) -> ParseState {
+    let OpenTemplate { open, indented, start, parts, .. } = p.templates.pop() ?? { return .Start }
+    let span = (open ?? start).to(end)
+    if indented { remove_indentation(mut parts) }
+    parts = join_texts(move parts)
+    // As in Go, the source of the empty text is after the closing quote.
+    if parts.len() == 0 { parts.push(TemplatePart.Text { text: [], span: start.at_end() }) }
+    let only: Option<u64> = .None
+    if parts.len() == 1 { if parts[0] is .Interpolation { node } { only = .Some(node) } }
+    let node = if only is .Some(inner) {
+        add_node(mut p, span, .Interpolation { inner })
+    } else {
+        let nodes = build_template(mut p, move parts, end)
+        add_node(mut p, span, .Template { parts: move nodes })
+    }
+    if open.is_none() { .Whole { node } } else { .Term { node } }
+}
+
+/// A directive that waits for the marker at its end.
+priv struct OpenDirective { kind: DirectiveKind, span: Span, parts: Vec<u64> }
+
+priv enum DirectiveKind {
+    /// `yes` has the parts before `else`, if that marker was there.
+    If { condition: u64, yes: Option<Vec<u64>> },
+    For { names: LoopNames, collection: u64 },
+}
+
+/// The template and the directives that are open in it, from the outermost one.
+priv struct TemplateBuilder { root: Vec<u64>, open: Vec<OpenDirective> }
+
+priv fn TemplateBuilder.add(mut b: TemplateBuilder, node: u64) {
+    let n = b.open.len()
+    if n == 0 { b.root.push(node) } else { b.open[n - 1].parts.push(node) }
+}
+
+/// Makes the nodes of the parts of a template. A directive with an error is a
+/// placeholder.
+priv fn build_template(mut p: Parser, move parts: Vec<TemplatePart>, end: Span) -> Vec<u64> from {} {
+    let b = TemplateBuilder { root: Vec.with_capacity(parts.len()), open: [] }
+    for part in move parts {
+        match move part {
+            .Text { text, span } => b.add(add_node(mut p, span, .Literal(cty.Value.string_from_bytes(text)))),
+            .Interpolation { node } => b.add(node),
+            .If { condition, span } => b.open.push(OpenDirective { kind: .If { condition, yes: .None }, span, parts: [] }),
+            .For { names, collection, span } => b.open.push(OpenDirective { kind: .For { names, collection }, span, parts: [] }),
+            .Marker { kind, span } => finish_directive(mut p, mut b, kind, span),
+        }
+    }
+    fail_open_directives(mut p, mut b, end)
+    std.mem.take(mut b.root)
+}
+
+/// Replaces the directives without an end, from the innermost one.
+priv fn fail_open_directives(mut p: Parser, mut b: TemplateBuilder, end: Span) {
+    while b.open.try_pop() is .Some(d) {
+        let place = d.span.in_file(p.filename)
+        let detail = if d.kind is .If { .. } { "The \"if\" directive at $place has no \"endif\" directive." } else { "The \"for\" directive at $place has no \"endfor\" directive." }
+        report(mut p, "Unexpected end of template", detail, end)
+        let node = add_placeholder(mut p, end)
+        b.add(node)
+    }
+}
+
+priv fn add_placeholder(mut p: Parser, span: Span) -> u64 { add_node(mut p, span, .Literal(cty.Value.unknown(.Dynamic))) }
+
+priv fn finish_directive(mut p: Parser, mut b: TemplateBuilder, marker: MarkerKind, span: Span) {
+    let name = marker_name(marker)
+    let summary = "Unexpected $name directive"
+    let .Some(d) = b.open.try_pop() else {
+        report(mut p, summary, "This directive does not end or continue another one.", span)
+        b.add(add_placeholder(mut p, span))
+        return
+    }
+    let node = match marker {
+        .Else => {
+            if d.kind is .If { yes: .None, .. } { b.open.push(continue_with_else(move d)); return }
+            directive_error(mut p, summary, d, span)
+        },
+        .EndIf => if d.kind is .If { .. } { add_if(mut p, move d, span) } else { directive_error(mut p, summary, d, span) },
+        .EndFor => if d.kind is .For { .. } { add_for(mut p, move d, span) } else { directive_error(mut p, summary, d, span) },
+    }
+    b.add(node)
+}
+
+/// Reports a marker that does not fit the open directive `d`, and gives a
+/// placeholder for that directive.
+priv fn directive_error(mut p: Parser, summary: str, d: OpenDirective, marker: Span) -> u64 {
+    let place = d.span.in_file(p.filename)
+    let detail = match d.kind {
+        .If { yes, .. } => if yes.is_some() { "The \"if\" directive at $place already has an \"else\" directive, and needs an \"endif\" directive." } else { "An \"endif\" directive must end the \"if\" directive at $place." },
+        .For { .. } => "An \"endfor\" directive must end the \"for\" directive at $place.",
+    }
+    report(mut p, summary, detail, marker)
+    add_placeholder(mut p, marker)
+}
+
+priv fn continue_with_else(move d: OpenDirective) -> OpenDirective {
+    let OpenDirective { kind, span, parts } = move d
+    let changed: DirectiveKind = match move kind { .If { condition, .. } => .If { condition, yes: .Some(move parts) }, other => move other }
+    OpenDirective { kind: changed, span, parts: [] }
+}
+
+priv fn add_if(mut p: Parser, move d: OpenDirective, end: Span) -> u64 {
+    let OpenDirective { kind, span: start, parts } = move d
+    let .If { condition, yes } = move kind else { return add_placeholder(mut p, end) }
+    let nothing: Vec<u64> = []
+    let (first, second) = match move yes { .Some(before) => (move before, move parts), .None => (move parts, move nothing) }
+    let yes_node = add_directive_body(mut p, move first, start.at_end())
+    let no_node = add_directive_body(mut p, move second, Span { start: end.start, end: end.start })
+    add_node(mut p, start.to(end), .Conditional { condition, yes: yes_node, no: no_node })
+}
+
+priv fn add_for(mut p: Parser, move d: OpenDirective, end: Span) -> u64 {
+    let OpenDirective { kind, span: start, parts } = move d
+    let .For { names, collection } = move kind else { return add_placeholder(mut p, end) }
+    let body = add_directive_body(mut p, move parts, start.at_end())
+    add_node(mut p, start.to(end), .ForDirective { names, collection, body, open: start })
+}
+
+/// Adds the template in a directive. If it is empty, `place` is its source.
+priv fn add_directive_body(mut p: Parser, move parts: Vec<u64>, place: Span) -> u64 {
+    if parts.len() == 0 { parts.push(add_node(mut p, place, .Literal(cty.Value.string("")))) }
+    let span = p.nodes[parts[0]].span.to(p.nodes[parts[parts.len() - 1]].span)
+    add_node(mut p, span, .Template { parts })
+}
+
+/// The value of a node that is a literal or a template of only text, or none
+/// for another node.
+priv fn literal_value(nodes: [Node], node: u64) -> Option<cty.Value> from {} {
+    if nodes[node].kind is .Literal(v) { return .Some(v.clone()) }
+    let .Template { parts } = nodes[node].kind else { return .None }
+    if parts.len() != 1 { return .None }
+    let .Literal(v) = nodes[parts[0]].kind else { return .None }
+    // The placeholder for an error is not a string.
+    .Some(if v.is_known() { v.clone() } else { unknown_result(.String) })
+}

@@ -61,8 +61,8 @@ priv fn check_parse(name: str, n: u64) -> bool {
     if name == "parse_unclosed" { return counts(nested("(", "1", "", n)) == (1, 1) }
     if name == "parse_mismatched" { return counts(nested("(", "1 1", ")", n)) == (2, 1) }
     if name == "parse_brackets" { return counts(nested("[{", "1", "}]", n)) == (2, 1) }
-    if name == "parse_strings" { return counts(nested("\"$${", "1", "}\"", n)) == (2, 1) }
-    if name == "parse_heredocs" { return counts(nested("<<A\n$${", "1", "}\nA\n", n)).1 >= 1 }
+    if name == "parse_strings" { return counts(nested("\"$${", "1", "}\"", n)) == (2, 0) }
+    if name == "parse_heredocs" { return counts(nested("<<A\n$${", "1", "}\nA\n", n)) == (2, 0) }
     // Long input instead of deep input.
     if name == "parse_many" {
         let src: Vec<u8> = []

@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats and function calls. It cannot read strings in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -99,7 +99,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Functions of the standard library
 
-- `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the Go code without assembly. Go itself gives another last bit for some numbers on some processors, such as arm64.
+- `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the algorithm in the Go source, with each step rounded. On some processors, such as arm64, Go uses assembly or joins a multiplication and an addition to one step, and then the last bits differ for some numbers.
 - `upper`, `lower` and `title` always use Unicode 17.0.0, and so do the functions that count characters. Go does the same if the compiler is Go 1.27 or later.
 - `join` and `indent` give an error if the separators or the spaces need more than 256 MiB. Go tries to make the text.
 - `indent` accepts any number of spaces for a text of one line. Go makes the spaces first, and can run out of memory.
@@ -146,6 +146,15 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The type of an empty tuple in a dynamic value is always `["tuple",[]]`. Go writes `["tuple",null]` if the Go slice of the types is `nil`. Both forms can be read.
 - In the path of an error of `encode`, the key of a step into a set is an unknown value of the dynamic type. In Go, it is the element.
 
+### Regular expressions
+
+- The functions `regex`, `regexall` and `regexreplace` of `cty.stdlib` accept the syntax of the Go package `regexp`, and find the same matches. The Blood package `regex` does the search, but it has a different syntax. So `cty.stdlib` first translates each pattern.
+- Groups can nest only about 30 deep, and Go accepts 1000 levels. A deeper pattern gives an error. Only these groups count: a group that captures, a group with a `|` in it, and a group of several items before a repeat. A repeat without an end, such as `*`, can count twice if the item before it can match an empty string.
+- A pattern has limits for its size, and a larger pattern gives an error. The translated pattern can have 1,048,576 bytes, 16,384 groups that capture and 16,384 different sets of characters. It can be longer than the original, because `\d` becomes `[0-9]`, and `\pL` becomes a list of about 700 ranges.
+- Go also refuses some patterns that are very large or deep, although the search itself does not need this limit. An example is `a` with 1,000 repeats of `(?i){1}` after it. Some of these patterns work here.
+- Classes such as `\p{Greek}`, and letters without case, always follow Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later. An older compiler has an older version of Unicode, and does not know names such as `\p{Letter}`.
+- One search takes a time in proportion to the length of the text. As in Go, a search for all matches can take longer for a pattern such as `.*x|a`, because each match can read the rest of the text again.
+
 ### Native syntax
 
 - The errors and their source ranges match Go, but the text of the messages can differ.
@@ -162,12 +171,13 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Expressions
 
-- A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. If the diagnostics of one evaluation together have more than about 1,000,000 names and steps, the last ones have no variables. Go evaluates all the variables again for each message, which can take time for the square of the source.
+- A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. All the summaries of one evaluation together have a limit of 1,000,000 units, and after it the diagnostics have no variables. A node of the syntax tree is one unit. Each byte in the source of a variable, in a string value and in the name of a type is one more. Go evaluates all the variables again for each message, which can take time for the square of the source.
 - If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
-- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. A chain that starts at a conditional, such as `(a ? b : c).d`, also copies its end, so many such chains in each other can take time for the square of the depth. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
 - If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
 - Go evaluates the condition of a `for` expression once without an element and then for each element, and the key in `list[*][key]` for each element. For loops in such parts of other loops, this takes exponential time. Here, the evaluator uses the result of an inner loop again while the variables that it uses come from the same elements. The results are the same. The time can still be exponential if the inner loops use the variables of many outer loops, or if each loop has two or more elements that the inner loops use, or if the loops are in the bodies of different functions that call each other.
+- A diagnostic does not show the elements of a marked collection in a `for` expression or a `for` directive. In Go, the elements of such a collection have no marks, so a message can show them. This is a fix of `swift-hcl`. The same is true for the arguments of a function that is called in such a loop.
 - If a loop uses a result again, its diagnostics occur again, as in Go. After about 100,000 such copies, an evaluation gives each diagnostic only once. Go gives all of them, and their number can be exponential.
 - `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
@@ -183,6 +193,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If a call has an error and no closing parenthesis, its source goes to the end of the file. In Go, the range has an end at line 0.
 - There is one type for a parameter that takes an expression, `hcl.expression_type()`. Go has the types `ExpressionType` and `ExpressionClosureType`. A function here can read or evaluate the expression only during the call. A capsule type has no decoder of its own, so the function itself reads the expression.
 - `as_call` also says if `...` is after the last argument.
+
+### Templates
+
+- If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
+- A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
+- `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
 
 ## License
 

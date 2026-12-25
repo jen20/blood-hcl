@@ -9,7 +9,7 @@ namespace hcl
 /// The node that this one reads from, or none if a chain starts here.
 priv fn chain_source(kind: NodeKind) -> Option<u64> {
     match kind {
-        .Parentheses { inner } => .Some(inner),
+        .Parentheses { inner } | .Interpolation { inner } => .Some(inner),
         .Steps { source, .. } => .Some(source),
         .Index { collection, .. } => .Some(collection),
         _ => .None,
@@ -33,7 +33,7 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
     let keys: Vec<Found> = []
     let start = node
     while chain_source(e.nodes[start].kind) is .Some(next) {
-        if !(e.nodes[start].kind is .Parentheses { .. }) { links.push(start) }
+        if !(e.nodes[start].kind is .Parentheses { .. } | .Interpolation { .. }) { links.push(start) }
         if e.nodes[start].kind is .Index { .. } { keys.push(pop_result(mut ev)) }
         start = next
     }

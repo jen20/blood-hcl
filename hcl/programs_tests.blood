@@ -103,9 +103,6 @@ priv fn program_of(move words: Vec<str>) -> str {
     std.text.join(words, " ")
 }
 
-@derive(Copy)
-priv struct TypeAt { ty: view cty.Type }
-
 priv fn push_type_words(root: cty.Type, mut words: Vec<str>) {
     let steps: Vec<TypeAt> = [TypeAt { ty: root }]
     while steps.len() > 0 {
@@ -235,12 +232,21 @@ priv fn refinement_words(move v: cty.ValueView) -> str fails { cty.TooManyDigits
         if low != "" { words.push(" >$low") }
         if high != "" { words.push(" <$high") }
     } else if v.known_type() is .Some(.String) {
-        if r.prefix()? is .Some(s) { words.push(" ^$s") }
+        if r.prefix()? is .Some(s) {
+            words.push(" ^")
+            words.push(one_line(s.to_owned()))
+        }
     } else if v.known_type() is .Some(.List(_) | .Map(_) | .Set(_)) {
         if r.min_length()? > 0 { words.push(" len>=${r.min_length()?}") }
         if r.max_length()? is .Some(n) { words.push(" len<=$n") }
     }
     words
+}
+
+/// The text with escape sequences, because a row of the data is one line.
+priv fn one_line(move s: str) -> str from {} {
+    for pair in [("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")] { let (from, to) = pair; s = std.text.join(s.split(from), to) }
+    s
 }
 
 priv fn bound_text(b: cty.Bound) -> str fails { cty.TooManyDigits } {

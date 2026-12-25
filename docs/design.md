@@ -86,11 +86,19 @@ One function parses all binary operators. It keeps the operators that wait for a
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
 
+### Templates
+
+The parser first reads a template as a flat list of parts: texts, interpolations and markers such as `%{ if a }`. It then removes the space that `~` and `<<-` remove, and puts the markers together. The open templates and the open directives are each in a `Vec`.
+
+The evaluator writes the text of a template to one buffer. A template, a directive or a conditional in a template writes to the end of the same buffer. If each one gave a string to the template around it, the time would grow with the depth times the length. An unknown part or an error cuts the buffer at the known start.
+
+A conditional in a template evaluates the text that it does not choose first, and removes it. Its marks count, as in Go.
+
 A part of an expression is an `ExpressionView`, a borrowed expression and the index of a node. The functions that read the structure of a literal give such parts. A copy of a part at each level would need time for the square of the number of levels.
 
 ### Loops
 
-A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one `Scope` with the variables of all open loops and function bodies. It looks for a name there first, and then in the context of the caller. In the body of a function, the variables of its callers do not count. A loop in a template can use the same scope.
+A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one `Scope` with the variables of all open loops and function bodies. It looks for a name there first, and then in the context of the caller. In the body of a function, the variables of its callers do not count. A `for` directive in a template uses the same scope.
 
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
@@ -156,13 +164,19 @@ A function in a configuration does not call the evaluator. It gives back a value
 
 A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
 
-The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. Stage 4 must make sure that `regex` accepts deeply nested patterns safely.
+The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. The parser of `regex` is recursive too, but it refuses groups that nest more than about 30 deep. `cty.stdlib` reads each pattern itself without recursion, and gives `regex` a pattern without the groups that change nothing.
 
 Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack. The compiler itself needs more stack than that, so these tests are not `test` blocks. They are the programs in `depth`, and `depth/run.sh` builds and runs them. Each area has its own file.
 
 ### Text
 
 `cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `cty` also has tables of Unicode 17.0.0 for grapheme clusters, the characters that a reader sees. `hcl` uses them to count the characters in a column, and has the identifier tables of Go HCL. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. `cty.stdlib` has tables for upper, lower and title case, from Unicode 17.0.0 too. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+
+### Regular expressions
+
+The syntax of `regex` is not that of Go. For example, `\d` matches all digits of Unicode, and `[a&&b]` is the intersection of two sets. Other patterns are valid in only one of the two. A wrong match without an error is the worst result, so `cty.stdlib` does not pass a pattern on. It parses the pattern as Go does, with the flags, the classes and the errors of Go. Then it writes a new pattern from a few simple parts: characters, sets as ranges, groups, `|`, repeats and tests for a place. The classes come from tables of Unicode 17.0.0.
+
+The two packages also treat one kind of repeat in different ways: `x*`, if `x` can match without a character. [pattern.blood](../cty/stdlib/pattern.blood) explains how the new pattern gives the result of Go.
 
 ### Editing
 

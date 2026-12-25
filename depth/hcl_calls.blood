@@ -1,9 +1,9 @@
 /// Function calls: parse, ask and evaluate.
 namespace depth.hcl_calls
 
-priv const CHECKS: [str; 32] = [
+priv const CHECKS: [str; 34] = [
     "values", "add", "bodies", "body_chain", "try_good", "try_next", "try_bad", "can", "with", "with_errors", "conversion_errors", "unknown_errors", "expansion",
-    "wide_arguments", "wide_expansion", "wide_calls", "unclosed", "bad_separators", "long_name", "in_tuples", "in_loops", "in_splats", "in_conditions", "with_conditions", "questions", "variables", "recursion",
+    "wide_arguments", "wide_expansion", "wide_calls", "unclosed", "bad_separators", "long_name", "in_tuples", "in_loops", "in_splats", "in_conditions", "with_conditions", "in_templates", "in_directives", "questions", "variables", "recursion",
     "value_list", "value_map", "value_object", "value_tuple", "value_marked",
 ]
 
@@ -74,31 +74,31 @@ impl hcl.Functions for All {
         f.values.signature(name, within)
     }
     fn names(f: All, within: Option<u64>) -> Option<Vec<str>> { f.values.names(within) }
-    fn call(f: All, site: hcl.CallSite, move state: hcl.CallState) -> hcl.Answer fails { cty.CallError } {
+    fn call(f: All, site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer fails { cty.CallError } {
         let name = site.name()
         // The source of the call and of its first argument.
-        if site.range().start.line == 0 || site.within() == .Some(99) { return hcl.Answer.Value(cty.Value.null(.Dynamic)) }
-        if site.expression(0) is .Some(e) { if e.range().start.byte < 2 { return hcl.Answer.Value(cty.Value.null(.Dynamic)) } }
+        if site.range().start.line == 0 || site.within() == .Some(99) { return hcl.CallAnswer.Value(cty.Value.null(.Dynamic)) }
+        if site.expression(0) is .Some(e) { if e.range().start.byte < 2 { return hcl.CallAnswer.Value(cty.Value.null(.Dynamic)) } }
         if name == "try" || name == "can" || name == "with" { return evaluate_in_turn(name.to_owned(), move state)? }
-        for id in 0..f.names.len() { if f.names[id] == name { return hcl.Answer.Body { id, state } } }
+        for id in 0..f.names.len() { if f.names[id] == name { return hcl.CallAnswer.Body { id, state } } }
         f.values.call(site, move state)?
     }
     fn body(f: All, id: u64) -> Option<hcl.FunctionBody> { .Some(hcl.FunctionBody { expression: f.bodies[id].as_view() }) }
 }
 
-priv fn evaluate_in_turn(move name: str, move state: hcl.CallState) -> hcl.Answer from {} fails { cty.CallError } {
+priv fn evaluate_in_turn(move name: str, move state: hcl.CallState) -> hcl.CallAnswer from {} fails { cty.CallError } {
     let n = state.outcomes.len()
     let first: u64 = if name == "with" { 1 } else { 0 }
     let is_good = n > 0 && !state.outcomes[n - 1].diagnostics.has_errors()
-    if name == "can" && n > 0 { return hcl.Answer.Value(cty.Value.bool(is_good)) }
+    if name == "can" && n > 0 { return hcl.CallAnswer.Value(cty.Value.bool(is_good)) }
     if is_good {
         let hcl.Outcome { value, .. } = state.outcomes.pop() ?? { fail cty.CallError.failed("no result") }
-        return hcl.Answer.Value(value)
+        return hcl.CallAnswer.Value(value)
     }
     if first + n < state.args.len() {
         let variables: Map<str, cty.Value> = Map.new()
         if first == 1 { variables.insert("it", state.args[0].clone()) }
-        return hcl.Answer.Evaluate { index: first + n, variables, state }
+        return hcl.CallAnswer.Evaluate { index: first + n, variables, state }
     }
     let causes: Vec<hcl.Diagnostic> = []
     let outcomes = std.mem.take(mut state.outcomes)
@@ -106,7 +106,7 @@ priv fn evaluate_in_turn(move name: str, move state: hcl.CallState) -> hcl.Answe
         let hcl.Outcome { diagnostics: hcl.Diagnostics { items }, .. } = move o
         for d in move items { causes.push(d) }
     }
-    hcl.Answer.Failed { message: "no expression succeeded.", causes: hcl.Diagnostics { items: move causes } }
+    hcl.CallAnswer.Failed { message: "no expression succeeded.", causes: hcl.Diagnostics { items: move causes } }
 }
 
 priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
@@ -241,6 +241,8 @@ priv fn check(name: str, n: u64) -> bool {
     if name == "in_conditions" { return gives(nested("[for x in [0] : 0 if id(", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) }
     // `can` takes the errors of a result that the evaluator keeps.
     if name == "with_conditions" { return gives(nested("[for x in [0] : 0 if with(one, ", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) && gives(nested("[for x in [0] : 0 if !can(", "nope", ")]", n), none, cty.Value.tuple(if n > 1 { [] } else { [number(0)] })) }
+    if name == "in_templates" { return gives(nested("\"$${id(", "1", ")}\"", n), none, cty.Value.number(cty.Number.from_i64(1))) && gives(nested("try(\"-$${add(", "one", ", 0)}$${nope}\", 1)", n), none, number(1)) }
+    if name == "in_directives" { return gives(nested("\"%{ if can(", "one", ") }%{ for x in [1] }a%{ endfor }%{ endif }\"", n), none, cty.Value.string("a")) && gives(nested("\"%{ for x in same([", "one", "]) }%{ if try(nope, true) }b%{ endif }%{ endfor }\"", n), none, cty.Value.string("b")) }
     if name == "questions" { return check_questions(n) ?? false }
     if name == "variables" { return parse(nested("f(one, ", "one", ")", n)).value.variables().len() == n + 1 }
     let found = evaluate(nested("again(", "one", ")", n), none).diagnostics.items

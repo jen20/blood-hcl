@@ -99,8 +99,9 @@ pub fn Diagnostic.first_cause(d: Diagnostic) -> view Diagnostic from { d } {
 pub struct EvaluatedExpression {
     pub range: Range,
     /// The variables in the order of the source. Those without a value are not
-    /// here. There are none if the diagnostics of one evaluation would together
-    /// have more than about a million names and steps.
+    /// here. There are none after the diagnostics of one evaluation together
+    /// reached a limit, which counts the nodes of their expressions, and the
+    /// bytes of the variables, strings and names of types.
     pub variables: Vec<EvaluatedVariable>,
 }
 

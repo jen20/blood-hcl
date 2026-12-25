@@ -34,7 +34,7 @@ priv struct Reuse {
     firsts: Map<Vec<u64>, u64>,
     next_element: u64,
     /// The number for the variables that functions such as the ones with
-    /// [[Answer.Evaluate]] added around the current node, or 0.
+    /// [[CallAnswer.Evaluate]] added around the current node, or 0.
     variables: u64,
     /// The last variables for each argument, and their number.
     added: Map<Vec<u64>, NumberedVariables>,
@@ -201,7 +201,7 @@ priv fn plan_reuse(e: Expression, root: u64) -> ReusePlan from {} {
             .Enter(node) => if loop_names(e.nodes[node].kind) is .Some(names) {
                 let LoopNames { key, value } = move names
                 let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
-                enter_loop(mut loops, move own, value, cty.Value.bool(true), ANY_ELEMENT())
+                enter_loop(mut loops, move own, value, cty.Value.bool(true), ANY_ELEMENT(), false)
             },
             .Leave => leave_loop(mut loops),
             .StartRepeated { is_splat } => {

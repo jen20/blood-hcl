@@ -68,7 +68,7 @@ test "content with a schema, the rest of a body and merged bodies agree with Go"
             assert "$key $result" == "$key ${std.text.join(f[3..].to_vec(), "\t")}"
             rows = rows + 1
         }
-        assert rows == 918
+        assert rows == 990
     }
 }
 

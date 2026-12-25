@@ -7,15 +7,17 @@ namespace hcl
 
 /// Adds the variables for one element of a loop. A loop without a name for the
 /// key gives none. If both names are the same, only the value counts. `element`
-/// stands for the values: see [[element_numbers]].
-priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value, element: u64) {
+/// stands for the values: see [[element_numbers]]. If `hidden`, a diagnostic must
+/// not show the values, because the collection had marks, and its elements do
+/// not have them.
+priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value, element: u64, hidden: bool) {
     let variables: Map<str, cty.Value> = Map.new()
     if move key is .Some(k) {
         let (key_name, key_value) = move k
         variables.insert(move key_name, move key_value)
     }
     variables.insert(name.clone(), move value)
-    add_variables(mut scope, move variables)
+    add_variables(mut scope, move variables, hidden)
     scope.elements.push(element)
 }
 
@@ -23,4 +25,12 @@ priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: s
 priv fn leave_loop(mut scope: Scope) {
     remove_variables(mut scope)
     let _ = scope.elements.try_pop()
+}
+
+/// Whether a diagnostic must not show the elements of the collection at a node.
+/// `marks` are those of the collection.
+priv fn hides_elements(e: Expression, scope: Scope, move node: u64, marks: cty.Marks) -> bool {
+    if !marks.is_empty() { return true }
+    while chain_source(e.nodes[node].kind) is .Some(source) { node = source }
+    if e.nodes[node].kind is .Variable { name, .. } { is_hidden(scope, name) } else { false }
 }

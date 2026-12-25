@@ -31,6 +31,26 @@ priv fn copies_agree(e: Expression, ctx: EvalContext) -> bool fails { cty.TooMan
 
 priv fn copy_agrees(x: ExpressionView, ctx: EvalContext) -> bool fails { cty.TooManyDigits, cty.Error } { show_expression(x.to_expression(), ctx)? == show_expression_view(x, ctx)? }
 
+/// Whether two results are the same, apart from the variables of loops that only
+/// Go shows. The elements of a marked collection are `marked` here.
+priv fn same_but_hidden(got: str, want: str) -> bool {
+    if got == want { return true }
+    let parts = got.split("=marked")
+    if !want.starts_with(parts[0]) { return false }
+    let rest = want[parts[0].len()..]
+    for i in 1..parts.len() {
+        // A summary ends at the start of the next variable, problem or field.
+        if !rest.starts_with("=") { return false }
+        let end: u64 = 1
+        let bytes: [u8] = rest
+        while end < bytes.len() && !(bytes[end] is '@' | ';' | '\t') { end = end + 1 }
+        rest = rest[end..]
+        if !rest.starts_with(parts[i]) { return false }
+        rest = rest[parts[i].len()..]
+    }
+    rest.len() == 0
+}
+
 /// The number of rows in a file with results of Go, or none if a result here is
 /// different.
 priv fn rows_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.ElementsError, cty.TooManyDigits, cty.Error } {
@@ -52,7 +72,7 @@ priv fn rows_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overfl
         let want = std.text.join(f[3..].to_vec(), "\t")
         if !copies_agree(result.value, ctx)? { got.push(" copy") }
         rows = rows + 1
-        if got != want {
+        if !same_but_hidden(got, want) {
             wrong = wrong + 1
             if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
         }
@@ -66,6 +86,10 @@ test "tuples, objects, for expressions and splats agree with Go" {
 
 test "loops in the conditions of loops agree with Go" {
     provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/loops.tsv")?)? ?? 0u64) > 1900 }
+}
+
+test "templates in collections, and collections in templates agree with Go" {
+    provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/mixed.tsv")?)? ?? 0u64) > 2900 }
 }
 
 priv fn text_values(all: [str]) -> cty.Value { cty.Value.tuple([cty.Value.string(s) for s in all]) }

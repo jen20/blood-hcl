@@ -92,64 +92,64 @@ impl<F: Functions> Functions for WithExpressions<F> {
         for name in ["try", "can", "word", "with"] { all.push(name.clone()) }
         .Some(all)
     }
-    fn call(f: WithExpressions<F>, site: CallSite, move state: CallState) -> Answer fails { cty.CallError } {
+    fn call(f: WithExpressions<F>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
         let name = site.name()
         if name == "try" { return try_next(move state)? }
         if name == "can" { return can(move state) }
         if name == "with" { return if state.outcomes.len() > 0 { with_result(move state) } else { with(move state)? } }
         if name != "word" { return F.call(f.inner, site, move state)? }
         let word = if site.expression(0) is .Some(e) { e.keyword() ?? "" } else { "" }
-        Answer.Value(cty.Value.string(word))
+        CallAnswer.Value(cty.Value.string(word))
     }
     fn body(f: WithExpressions<F>, id: u64) -> Option<FunctionBody> { F.body(f.inner, id) }
 }
 
 /// Gives the last result if it is good, and otherwise asks for the next one.
-priv fn try_next(move state: CallState) -> Answer from {} fails { cty.CallError } {
+priv fn try_next(move state: CallState) -> CallAnswer from {} fails { cty.CallError } {
     let n = state.outcomes.len()
     if n > 0 {
         if !state.outcomes[n - 1].diagnostics.has_errors() {
             let .Some(Outcome { value, .. }) = state.outcomes.try_pop() else { fail cty.CallError.failed("no result") }
-            return Answer.Value(if value.is_wholly_known() { move value } else { cty.Value.unknown(.Dynamic) })
+            return CallAnswer.Value(if value.is_wholly_known() { move value } else { cty.Value.unknown(.Dynamic) })
         }
     }
     if state.args.len() == 0 { fail cty.CallError.failed("at least one argument is required") }
-    if n < state.args.len() { return Answer.Evaluate { index: n, variables: Map.new(), state } }
+    if n < state.args.len() { return CallAnswer.Evaluate { index: n, variables: Map.new(), state } }
     let causes: Vec<Diagnostic> = []
     let CallState { outcomes, .. } = move state
     for o in move outcomes {
         let Outcome { diagnostics: Diagnostics { items }, .. } = move o
         for d in move items { causes.push(d) }
     }
-    Answer.Failed { message: "no expression succeeded.", causes: Diagnostics { items: move causes } }
+    CallAnswer.Failed { message: "no expression succeeded.", causes: Diagnostics { items: move causes } }
 }
 
-priv fn can(move state: CallState) -> Answer from {} {
-    let .Some(Outcome { value, diagnostics }) = state.outcomes.try_pop() else { return Answer.Evaluate { index: 0, variables: Map.new(), state } }
-    if diagnostics.has_errors() { return Answer.Value(cty.Value.bool(false)) }
-    Answer.Value(if value.is_wholly_known() { cty.Value.bool(true) } else { cty.Value.unknown(.Bool) })
+priv fn can(move state: CallState) -> CallAnswer from {} {
+    let .Some(Outcome { value, diagnostics }) = state.outcomes.try_pop() else { return CallAnswer.Evaluate { index: 0, variables: Map.new(), state } }
+    if diagnostics.has_errors() { return CallAnswer.Value(cty.Value.bool(false)) }
+    CallAnswer.Value(if value.is_wholly_known() { cty.Value.bool(true) } else { cty.Value.unknown(.Bool) })
 }
 
 /// This follows cty.call for the first argument, and keeps its marks in `args`.
-priv fn with(move state: CallState) -> Answer from {} fails { cty.CallError } {
+priv fn with(move state: CallState) -> CallAnswer from {} fails { cty.CallError } {
     let args = std.mem.take(mut state.args)
     let _ = args.try_pop()
     let rules = cty.Signature { parameters: [parameter("it", .Dynamic)] }
     rules.parameters[0].allow_unknown = true
     let cty.Prepared { marks, readiness } = cty.prepare_arguments(rules, mut args)?
-    if readiness == .Dynamic { return Answer.Value(cty.Value.unknown(.Dynamic).with_marks(move marks)) }
+    if readiness == .Dynamic { return CallAnswer.Value(cty.Value.unknown(.Dynamic).with_marks(move marks)) }
     let variables: Map<str, cty.Value> = Map.new()
     let _ = variables.insert("it", args.pop() ?? cty.Value.null(.Dynamic))
     state.args = [cty.Value.bool(true).with_marks(marks)]
-    Answer.Evaluate { index: 1, variables, state }
+    CallAnswer.Evaluate { index: 1, variables, state }
 }
 
-priv fn with_result(move state: CallState) -> Answer from {} {
+priv fn with_result(move state: CallState) -> CallAnswer from {} {
     let CallState { args, outcomes, .. } = move state
-    let Outcome { value, diagnostics } = outcomes.pop() ?? { return Answer.Value(cty.Value.null(.Dynamic)) }
-    if diagnostics.has_errors() { return Answer.Failed { message: "the expression has an error.", causes: diagnostics } }
+    let Outcome { value, diagnostics } = outcomes.pop() ?? { return CallAnswer.Value(cty.Value.null(.Dynamic)) }
+    if diagnostics.has_errors() { return CallAnswer.Failed { message: "the expression has an error.", causes: diagnostics } }
     let (_, marks) = (args.pop() ?? cty.Value.null(.Dynamic)).unmark()
-    Answer.Value(value.with_marks(marks))
+    CallAnswer.Value(value.with_marks(marks))
 }
 
 /// A function whose body is an expression.
@@ -169,8 +169,8 @@ impl<F: Functions> Functions for WithBodies<F> {
         for d in f.all { all.push(d.name.clone()) }
         .Some(all)
     }
-    fn call(f: WithBodies<F>, site: CallSite, move state: CallState) -> Answer fails { cty.CallError } {
-        for id in 0..f.all.len() { if f.all[id].name == site.name() { return Answer.Body { id, state } } }
+    fn call(f: WithBodies<F>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
+        for id in 0..f.all.len() { if f.all[id].name == site.name() { return CallAnswer.Body { id, state } } }
         F.call(f.inner, site, move state)?
     }
     fn body(f: WithBodies<F>, id: u64) -> Option<FunctionBody> {
@@ -195,40 +195,46 @@ priv fn show_static_call(e: Expression) -> str {
     text
 }
 
-test "function calls agree with Go" {
-    provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("hcl/testdata/calls.tsv")?
-        let root = EvalContext.of(fixture_variables(text)?)
-        let middle = EvalContext.child(root, Map.new())
-        let ctx = middle.child(inner_variables()?)
-        let shared: Map<str, cty.Value> = Map.new()
-        let _ = shared.insert("base", value_of_program("n:10")?)
-        let _ = shared.insert("secret", value_of_program("true mark/s")?)
-        let all: Vec<Defined> = []
-        for line in text.lines() {
-            let f = line.split("\t")
-            if f[0] != "function" { continue }
-            let source: [u8] = f[5]
-            all.push(defined(f[1], names_in(f[2].clone()), if f[3] == "none" { "" } else { f[3].clone() }, source, read_pos(f[4]))?)
-        }
-        let functions = WithBodies { inner: WithExpressions { inner: OnValues { set: TestValues {} } }, all, base: EvalContext.of(move shared) }
-        let rows: u64 = 0
-        let wrong: u64 = 0
-        for line in text.lines() {
-            let f = line.split("\t")
-            if f[0] != "value" { continue }
-            let result = parse_expression(read_hex(f[2])?, "f", read_pos(f[1]))
-            let got = "${show_diagnostics(result.diagnostics)}\t${show_expression_with(result.value, ctx, functions)?}\t${show_static_call(result.value)}"
-            let want = std.text.join(f[3..].to_vec(), "\t")
-            rows = rows + 1
-            if got != want {
-                wrong = wrong + 1
-                if wrong <= 12 { let _ = dbg("${std.text.from_utf8_lossy(read_hex(f[2])?)}\n  want $want\n  got  $got") }
-            }
-        }
-        assert wrong == 0
-        assert rows > 4000
+/// The number of rows in a file with results of Go, or none if a result here is
+/// different.
+priv fn calls_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.ElementsError, cty.TooManyDigits, cty.Error, Diagnostics } {
+    let root = EvalContext.of(fixture_variables(text)?)
+    let middle = EvalContext.child(root, Map.new())
+    let ctx = middle.child(inner_variables()?)
+    let shared: Map<str, cty.Value> = Map.new()
+    let _ = shared.insert("base", value_of_program("n:10")?)
+    let _ = shared.insert("secret", value_of_program("true mark/s")?)
+    let all: Vec<Defined> = []
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != "function" { continue }
+        let source: [u8] = f[5]
+        all.push(defined(f[1], names_in(f[2].clone()), if f[3] == "none" { "" } else { f[3].clone() }, source, read_pos(f[4]))?)
     }
+    let functions = WithBodies { inner: WithExpressions { inner: OnValues { set: TestValues {} } }, all, base: EvalContext.of(move shared) }
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != "value" { continue }
+        let result = parse_expression(read_hex(f[2])?, "f", read_pos(f[1]))
+        let got = "${show_diagnostics(result.diagnostics)}\t${show_expression_with(result.value, ctx, functions)?}\t${show_static_call(result.value)}"
+        let want = std.text.join(f[3..].to_vec(), "\t")
+        rows = rows + 1
+        if !same_but_hidden(got, want) {
+            wrong = wrong + 1
+            if wrong <= 12 { let _ = dbg("${std.text.from_utf8_lossy(read_hex(f[2])?)}\n  want $want\n  got  $got") }
+        }
+    }
+    if wrong == 0 { .Some(rows) } else { .None }
+}
+
+test "function calls agree with Go" {
+    provide { std.sys.Host } { assert (calls_like_go(std.sys.Fs.read_text("hcl/testdata/calls.tsv")?)? ?? 0u64) > 4000 }
+}
+
+test "function calls in templates, and templates in function calls agree with Go" {
+    provide { std.sys.Host } { assert (calls_like_go(std.sys.Fs.read_text("hcl/testdata/template_calls.tsv")?)? ?? 0u64) > 2800 }
 }
 
 /// Functions with bodies that see all of the test functions, and no variables.
@@ -329,10 +335,10 @@ impl<F: Functions> Functions for WithKeyword<F> {
         all.push("keyword")
         .Some(all)
     }
-    fn call(f: WithKeyword<F>, site: CallSite, move state: CallState) -> Answer fails { cty.CallError } {
+    fn call(f: WithKeyword<F>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
         if site.name() != "keyword" { return F.call(f.inner, site, move state)? }
         let .Some(e) = site.expression(0) else { fail cty.CallError.argument(0, "the argument must be an expression") }
-        Answer.Value(cty.Value.string(e.keyword() ?? ""))
+        CallAnswer.Value(cty.Value.string(e.keyword() ?? ""))
     }
     fn body(f: WithKeyword<F>, id: u64) -> Option<FunctionBody> { F.body(f.inner, id) }
 }
@@ -344,7 +350,7 @@ priv struct OnlyInBodies<F> { inner: F }
 impl<F: Functions> Functions for OnlyInBodies<F> {
     fn signature(f: OnlyInBodies<F>, name: str, within: Option<u64>) -> Option<cty.Signature> { if within.is_none() && name != "f" { .None } else { F.signature(f.inner, name, within) } }
     fn names(f: OnlyInBodies<F>, within: Option<u64>) -> Option<Vec<str>> { if within.is_none() { .Some(["f"]) } else { F.names(f.inner, within) } }
-    fn call(f: OnlyInBodies<F>, site: CallSite, move state: CallState) -> Answer fails { cty.CallError } { F.call(f.inner, site, move state)? }
+    fn call(f: OnlyInBodies<F>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } { F.call(f.inner, site, move state)? }
     fn body(f: OnlyInBodies<F>, id: u64) -> Option<FunctionBody> { F.body(f.inner, id) }
 }
 
@@ -386,7 +392,7 @@ priv struct Wrong { body: bool }
 impl Functions for Wrong {
     fn signature(_f: Wrong, _name: str, _within: Option<u64>) -> Option<cty.Signature> { .Some(cty.Signature { parameters: [parameter("a", .Dynamic)] }) }
     fn names(_f: Wrong, _within: Option<u64>) -> Option<Vec<str>> { .Some([]) }
-    fn call(f: Wrong, _site: CallSite, move state: CallState) -> Answer fails { cty.CallError } { if f.body { Answer.Body { id: 7, state } } else { Answer.Evaluate { index: 0, variables: Map.new(), state } } }
+    fn call(f: Wrong, _site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } { if f.body { CallAnswer.Body { id: 7, state } } else { CallAnswer.Evaluate { index: 0, variables: Map.new(), state } } }
     fn body(_f: Wrong, _id: u64) -> Option<FunctionBody> { .None }
 }
 
@@ -445,4 +451,18 @@ test "calls in conditions of loops do not take exponential time" {
     }
     // A kept result keeps its errors after `can` takes them.
     assert quick_value(parsed("[for x in [1]: 1 if !can([for x in [1]: 1 if nope])]")?, functions) == one
+}
+
+test "a function does not show the elements of a marked collection" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("secrets", cty.Value.list([cty.Value.string("password")])?.with_mark("sensitive"))
+    let ctx = EvalContext.of(move all)
+    let functions = with_bodies([("next", ["x"], "x + 1")])?
+    for text in ["[for s in secrets : next(s)]", "\"%{ for s in secrets }$${with(s, it + 1)}%{ endfor }\"", "\"%{ for s in secrets }$${next(s)}%{ endfor }\""] {
+        let found = parsed(text)?.value_with(ctx, functions).diagnostics
+        assert found.items.len() == 1
+        let .Some(evaluated) = found.items[0].first_cause().evaluated else { fail cty.Error.Null }
+        assert evaluated.variables.len() == 1
+        assert show_summary(evaluated.variables[0].value)? == "marked"
+    }
 }

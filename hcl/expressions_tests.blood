@@ -274,3 +274,29 @@ test "a constant takes the place of an expression from a file" {
     assert e.variables().len() == 0
     assert "${e.start_range()}".starts_with("main.hcl:1,1")
 }
+
+/// Evaluates in time that grows with the size of the source and the variables.
+/// One look at the type of the wide object for each level needs more steps.
+@budget(max_steps: 8000000)
+priv fn evaluate_in_linear_time(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} { e.value(ctx) }
+
+test "nested conditionals do not look at a wide type for each level" {
+    let n: u64 = 1000
+    let pairs: Vec<(str, cty.Value)> = []
+    for i in 0..n { pairs.push(("a$i", cty.Value.bool(true))) }
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("wide", cty.Value.object(move pairs))
+    let _ = all.insert("u", cty.Value.unknown(.Bool))
+    let ctx = EvalContext.of(move all)
+    for parts in [("(true ? ", " : null)"), ("(false ? null : ", ")"), ("(u ? ", " : null)"), ("(u ? null : ", ")"), ("(false ? ", " : null)"), ("(true ? null : ", ")"), ("(null ? ", " : null)"), ("(true ? null : (u ? null : ", "))")] {
+        let (open, close) = parts
+        let text = ""
+        for _ in 0..n { text.push(open) }
+        text.push("wide")
+        for _ in 0..n { text.push(close) }
+        let bytes: [u8] = text
+        let e = parse_expression(bytes, "f", .initial()).get()?
+        let found = evaluate_in_linear_time(e, ctx)
+        assert found.value.type_of().is_object()
+    }
+}

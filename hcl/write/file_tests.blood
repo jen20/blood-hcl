@@ -151,6 +151,7 @@ test "random changes agree with Go" {
     provide { std.sys.Host } {
         let rows: u64 = 0
         let wrong: u64 = 0
+        let same: u64 = 0
         for line in std.sys.Fs.read_text("hcl/write/testdata/edits.tsv")?.lines() {
             let row = line.split("\t")
             let src = read_hex(row[1])?
@@ -167,10 +168,16 @@ test "random changes agree with Go" {
                 story.push("$file\n")
             }
             let shown = std.text.from_utf8_lossy(file.to_formatted_bytes())
+            let go = read_hex(row[3])?
             rows = rows + 1
-            if row[0] == "wrong" { wrong = wrong + 1 } else {
-                assert "$story\n$shown" == "$story\n${std.text.from_utf8_lossy(read_hex(row[3])?)}"
-                assert file.to_formatted_bytes() == read_hex(row[3])?
+            if row[0] == "wrong" {
+                // Go can write a wrong source in the middle, or have a wrong tree, and
+                // still write the right source at the end.
+                wrong = wrong + 1
+                if file.to_formatted_bytes() == go { same = same + 1 } else { assert "$story${only_text(shown)}" == "$story${only_text(std.text.from_utf8_lossy(go))}" }
+            } else {
+                assert "$story\n$shown" == "$story\n${std.text.from_utf8_lossy(go)}"
+                assert file.to_formatted_bytes() == go
             }
             if row[4] != "-" {
                 let (ours, theirs) = (describe(file, true)?, std.text.from_utf8_lossy(read_hex(row[4])?))
@@ -187,7 +194,8 @@ test "random changes agree with Go" {
             assert "$story${std.text.from_utf8_lossy(format(file.to_bytes()))}" == "$story$shown"
         }
         assert rows == 1500
-        assert wrong > 100
+        assert wrong == 219
+        assert same == 67
     }
 }
 
@@ -494,4 +502,11 @@ test "the time of an edit does not grow with the file" {
     edit_all(mut file, n)?
     assert file.blocks(file.body())?.len() == n / 2
     assert file.attributes(file.body())?.len() == 2 * n
+}
+
+test "a new line in a file with CRLF" {
+    let file = read("a = 1\r\nb {\r\n}\r\n")?
+    let _ = file.set_attribute(file.body(), "c", number("2"))?
+    let _ = file.set_attribute(file.block_body(file.blocks(file.body())?[0])?, "d", number("3"))?
+    assert "$file" == "a = 1\r\nb {\r\n  d = 3\n}\r\nc = 2\n"
 }

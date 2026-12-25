@@ -41,6 +41,8 @@ fn update(src: [u8]) -> Vec<u8> fails { hcl.Diagnostics, hcl.write.EditError } {
 
 The file owns all its parts, and the functions give an ID of each part. After you remove a part, its ID gives the error `EditError.Removed`. `File.to_bytes` changes no spaces around your changes. `File.to_formatted_bytes` gives the whole file in the canonical layout.
 
+A new line ends with a line feed (LF), as in Go. This is so also in a file whose other lines end with a carriage return and a line feed (CRLF), and those lines do not change.
+
 ## Differences from the Go libraries
 
 ### Numbers

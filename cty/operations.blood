@@ -1,0 +1,222 @@
+/// Arithmetic, comparison and logic on values.
+///
+/// Each operand can be unknown, or have the dynamic type. The result is then
+/// unknown too, unless what is known about the operands decides it. It is never
+/// null. The result has the own marks of all operands. An operand of a different
+/// type is an error, and so is a null operand if all operands are known.
+namespace cty
+
+/// Whether the operands are all known. They have no own marks.
+priv fn all_known(a: ValueView, b: ValueView, want: Type) -> bool fails { Error } {
+    if a.ty is .Some(ty) { if ty != want { fail Error.WrongType } }
+    if b.ty is .Some(ty) { if ty != want { fail Error.WrongType } }
+    if a.ty.is_none() || b.ty.is_none() || !a.is_known() || !b.is_known() { return false }
+    if a.is_null() || b.is_null() { fail Error.Null }
+    true
+}
+
+priv fn unknown_number() -> Value { unknown_with(.Number, true, .None) }
+
+@derive(Copy)
+priv enum Arithmetic { Add, Sub, Mul, Div, Rem }
+
+priv fn calculate(op: Arithmetic, a: Number, b: Number) -> Number fails { Error } {
+    let result: Option<Number> = match op { .Add => try a.add(b), .Sub => try a.sub(b), .Mul => try a.mul(b), .Div => try a.div(b), .Rem => try a.rem(b) }
+    (move result) ?? { fail Error.Undefined }
+}
+
+priv fn arithmetic(op: Arithmetic, move a: ValueView, move b: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let q = b.unmark(mut marks)
+    let result = if all_known(p, q, .Number)? {
+        Value.number(calculate(op, p.as_number()?, q.as_number()?)?)
+    } else if op is .Div | .Rem || p.ty.is_none() || q.ty.is_none() {
+        // The result of a division has no simple bounds if the divisor can be
+        // zero.
+        unknown_number()
+    } else {
+        // A bound such as infinity minus infinity does not exist.
+        calculate_range(op, p, q) catch { Error.Undefined => unknown_number(), _ => ? }
+    }
+    result.with_marks(move marks)
+}
+
+/// The numbers between the least and the largest result for the ends of the two
+/// ranges. This is right only for operations that always go up or down.
+priv fn calculate_range(op: Arithmetic, move p: ValueView, move q: ValueView) -> Value fails { Error } {
+    let (a, b) = number_ends(p)?
+    let (c, d) = number_ends(q)?
+    let least = calculate(op, a, c)?
+    let most = least.clone()
+    let others = [calculate(op, a, d)?, calculate(op, b, c)?, calculate(op, b, d)?]
+    for n in others {
+        if n < least { least = n.clone() }
+        if n > most { most = n.clone() }
+    }
+    let from: Bound = if least.is_infinite() && least.is_negative() { .Unbounded } else { .Inclusive(move least) }
+    let to: Bound = if most.is_infinite() && !most.is_negative() { .Unbounded } else { .Inclusive(move most) }
+    settle(.Number, .Number { from: move from, to: move to })
+}
+
+/// `a + b`. The bounds of the operands give the bounds of an unknown result.
+/// The sum of two opposite infinities does not exist.
+pub fn ValueView.add(move a: ValueView, move b: ValueView) -> Value fails { Error } { arithmetic(.Add, a, b)? }
+
+/// `a - b`. The bounds of the operands give the bounds of an unknown result. An
+/// infinity minus itself does not exist.
+pub fn ValueView.sub(move a: ValueView, move b: ValueView) -> Value fails { Error } { arithmetic(.Sub, a, b)? }
+
+/// `a * b`, as [[Number.mul]] gives it. The bounds of the operands give the
+/// bounds of an unknown result. Zero times an infinity does not exist.
+pub fn ValueView.mul(move a: ValueView, move b: ValueView) -> Value fails { Error } { arithmetic(.Mul, a, b)? }
+
+/// `a / b`. A number divided by zero is an infinity. Zero divided by zero, and
+/// an infinity divided by an infinity, do not exist.
+pub fn ValueView.div(move a: ValueView, move b: ValueView) -> Value fails { Error } { arithmetic(.Div, a, b)? }
+
+/// The remainder of the integer division `a / b`, as [[Number.rem]] gives it.
+pub fn ValueView.rem(move a: ValueView, move b: ValueView) -> Value fails { Error } { arithmetic(.Rem, a, b)? }
+
+/// `-a`.
+pub fn ValueView.neg(move a: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let result = if all_known(p, p, .Number)? { Value.number(p.as_number()?.neg()) } else { unknown_number() }
+    result.with_marks(move marks)
+}
+
+/// The number without its sign. An unknown result is at least zero.
+pub fn ValueView.abs(move a: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let result = if all_known(p, p, .Number)? {
+        Value.number(p.as_number()?.abs())
+    } else {
+        unknown_with(.Number, true, .Some(.Number { from: .Inclusive(Number.zero()), to: .Unbounded }))
+    }
+    result.with_marks(move marks)
+}
+
+/// Whether `a < b`, or none if that is not known. The operands have no own
+/// marks. As in Go, bounds that touch give none, also if they are exclusive.
+priv fn is_less(move a: ValueView, move b: ValueView) -> Option<bool> fails { Error } {
+    if all_known(a, b, .Number)? { return .Some(a.as_number()? < b.as_number()?) }
+    if a.ty.is_none() || b.ty.is_none() { return .None }
+    let (a_low, a_high) = number_ends(a)?
+    let (b_low, b_high) = number_ends(b)?
+    if a_high < b_low { return .Some(true) }
+    if a_low > b_high { return .Some(false) }
+    .None
+}
+
+priv fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    if a is .Some(true) || b is .Some(true) { return .Some(true) }
+    if a.is_none() || b.is_none() { .None } else { .Some(false) }
+}
+
+/// `a < b`, or `a <= b` if `or_equal`. `marks` are the marks of the operands.
+priv fn compare_numbers(move a: ValueView, move b: ValueView, or_equal: bool, move marks: Marks) -> Value fails { Error } {
+    let less = is_less(a, b)?
+    // Two numbers can be equal, as cty defines it, and still have an order.
+    let result = if or_equal { either(less, known_bool(equals_bare(a, b))) } else { less }
+    bool_or_unknown(result).with_marks(move marks)
+}
+
+/// Whether `a < b`.
+pub fn ValueView.less_than(move a: ValueView, move b: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let q = b.unmark(mut marks)
+    compare_numbers(p, q, false, move marks)?
+}
+
+/// Whether `a > b`.
+pub fn ValueView.greater_than(move a: ValueView, move b: ValueView) -> Value fails { Error } { b.less_than(a)? }
+
+/// Whether `a < b`, or the two are equal as [[ValueView.equals]] defines it.
+pub fn ValueView.less_or_equal(move a: ValueView, move b: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let q = b.unmark(mut marks)
+    compare_numbers(p, q, true, move marks)?
+}
+
+/// Whether `a > b`, or the two are equal as [[ValueView.equals]] defines it.
+pub fn ValueView.greater_or_equal(move a: ValueView, move b: ValueView) -> Value fails { Error } { b.less_or_equal(a)? }
+
+/// The opposite of a bool.
+pub fn ValueView.not(move a: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let result: Option<bool> = if all_known(p, p, .Bool)? { .Some(!p.as_bool()?) } else { .None }
+    bool_or_unknown(result).with_marks(move marks)
+}
+
+/// Gives `decisive` if one of the bools is that, and otherwise the opposite. A
+/// bool that is not known matters only if no other one decides. As in Go, `b`
+/// can be null if `a` decides.
+priv fn combine_bools(move a: ValueView, move b: ValueView, decisive: bool) -> Value fails { Error } {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let q = b.unmark(mut marks)
+    let known = all_known(p, q, .Bool) catch {
+        Error.Null => {
+            if !((try p.as_bool()) is .Ok(x)) || x != decisive { fail Error.Null }
+            return Value.bool(decisive).with_marks(move marks)
+        },
+        _ => ?
+    }
+    let x = p.as_bool() ?? !decisive
+    let y = q.as_bool() ?? !decisive
+    let result: Option<bool> = if x == decisive || y == decisive { .Some(decisive) } else if known { .Some(!decisive) } else { .None }
+    bool_or_unknown(result).with_marks(move marks)
+}
+
+/// Whether both bools are true. False and an unknown bool give false.
+pub fn ValueView.and(move a: ValueView, move b: ValueView) -> Value fails { Error } { combine_bools(a, b, false)? }
+
+/// Whether one of the bools is true. True and an unknown bool give true.
+pub fn ValueView.or(move a: ValueView, move b: ValueView) -> Value fails { Error } { combine_bools(a, b, true)? }
+
+/// The same as [[ValueView.add]].
+pub fn Value.add(a: Value, b: Value) -> Value fails { Error } { a.as_view().add(b.as_view())? }
+
+/// The same as [[ValueView.sub]].
+pub fn Value.sub(a: Value, b: Value) -> Value fails { Error } { a.as_view().sub(b.as_view())? }
+
+/// The same as [[ValueView.mul]].
+pub fn Value.mul(a: Value, b: Value) -> Value fails { Error } { a.as_view().mul(b.as_view())? }
+
+/// The same as [[ValueView.div]].
+pub fn Value.div(a: Value, b: Value) -> Value fails { Error } { a.as_view().div(b.as_view())? }
+
+/// The same as [[ValueView.rem]].
+pub fn Value.rem(a: Value, b: Value) -> Value fails { Error } { a.as_view().rem(b.as_view())? }
+
+/// The same as [[ValueView.neg]].
+pub fn Value.neg(a: Value) -> Value fails { Error } { a.as_view().neg()? }
+
+/// The same as [[ValueView.abs]].
+pub fn Value.abs(a: Value) -> Value fails { Error } { a.as_view().abs()? }
+
+/// The same as [[ValueView.not]].
+pub fn Value.not(a: Value) -> Value fails { Error } { a.as_view().not()? }
+
+/// The same as [[ValueView.less_than]].
+pub fn Value.less_than(a: Value, b: Value) -> Value fails { Error } { a.as_view().less_than(b.as_view())? }
+
+/// The same as [[ValueView.greater_than]].
+pub fn Value.greater_than(a: Value, b: Value) -> Value fails { Error } { a.as_view().greater_than(b.as_view())? }
+
+/// The same as [[ValueView.less_or_equal]].
+pub fn Value.less_or_equal(a: Value, b: Value) -> Value fails { Error } { a.as_view().less_or_equal(b.as_view())? }
+
+/// The same as [[ValueView.greater_or_equal]].
+pub fn Value.greater_or_equal(a: Value, b: Value) -> Value fails { Error } { a.as_view().greater_or_equal(b.as_view())? }
+
+/// The same as [[ValueView.and]].
+pub fn Value.and(a: Value, b: Value) -> Value fails { Error } { a.as_view().and(b.as_view())? }
+
+/// The same as [[ValueView.or]].
+pub fn Value.or(a: Value, b: Value) -> Value fails { Error } { a.as_view().or(b.as_view())? }

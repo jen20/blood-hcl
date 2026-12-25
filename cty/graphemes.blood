@@ -1,5 +1,5 @@
 /// Grapheme clusters: the characters that a reader sees.
-namespace hcl
+namespace cty
 
 /// The property of a character for grapheme clusters. The table has the number.
 @derive(Copy, Eq)
@@ -54,29 +54,10 @@ priv fn utf8_form_end(src: [u8], at: u64) -> Option<u64> {
     .Some(at + length)
 }
 
-/// The number of the character in bytes for which [[utf8_form_end]] gives an
-/// end.
-priv fn code_point(char: [u8]) -> u32 {
-    let code = char[0].to_u32()
-    if char.len() > 1 { code = code & (0x7Fu32 >> char.len().to_u32()) }
-    for i in 1..char.len() { code = code * 64 + (char[i] & 0x3F).to_u32() }
-    code
-}
-
-/// The end and the code point of a character. Bytes that are not UTF-8 give
-/// none.
-priv fn decode_char(src: [u8], at: u64) -> Option<(u32, u64)> {
-    let end = utf8_form_end(src, at) ?? { return .None }
-    let code = code_point(src[at..end])
-    let least: u32 = match end - at { 1 => 0, 2 => 0x80, 3 => 0x800, _ => 0x10000 }
-    if code < least || code > 0x10FFFF || code >= 0xD800 && code < 0xE000 { return .None }
-    .Some((code, end))
-}
-
 priv fn cluster_char(src: [u8], at: u64) -> Option<ClusterChar> {
     let end = utf8_form_end(src, at) ?? { return .None }
     // A form that UTF-8 forbids has no properties, but it is one character.
-    let n = if decode_char(src, at) is .Some(c) { table_value(GRAPHEME_BLOCKS, GRAPHEME_VALUES, c.0) } else { 0 }
+    let n = if (try std.bytes.decode_utf8_at(src, at)) is .Ok(d) { table_value(GRAPHEME_BLOCKS, GRAPHEME_VALUES, d.c) } else { 0 }
     let conjunct: Conjunct = match n / 16 { 1 => .Consonant, 2 => .Extend, 3 => .Linker, _ => .Other }
     .Some(ClusterChar { cluster: cluster_of(n % 16), conjunct, end })
 }
@@ -115,8 +96,8 @@ priv fn same_cluster(s: ClusterState, a: ClusterChar, b: ClusterChar) -> bool {
 /// The end of the grapheme cluster that starts at byte `at`, or the end of the
 /// source if `at` is not before it.
 ///
-/// This uses the version of Unicode that Go HCL uses, 17.0.0, so that columns
-/// are the same. A byte that is not UTF-8 is a cluster.
+/// This uses the version of Unicode that the Go libraries use, 17.0.0, so that
+/// the results are the same. A byte that is not UTF-8 is a cluster.
 pub fn next_grapheme(src: [u8], at: u64) -> u64 {
     if at >= src.len() { return src.len() }
     // Most clusters are one ASCII character before another one.

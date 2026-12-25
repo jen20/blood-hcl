@@ -1,0 +1,162 @@
+/// The blocks of HCL: parse, read with a schema, merge, copy and release.
+namespace depth.hcl_blocks
+
+priv const CHECKS: [str; 19] = [
+    "parse", "parse_unclosed", "parse_mismatched", "parse_single_line", "parse_labels", "parse_label_template", "parse_many", "parse_errors", "copy", "read", "position", "content",
+    "partial", "merged_content", "merged_partial", "merged_many", "just_attributes", "expression", "wide_errors",
+]
+
+/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+/// Blocks in blocks, each with a label and an attribute.
+priv fn blocks(n: u64) -> Vec<u8> { nested("b \"x\" {\na = 1\n", "c = 1\n", "}\n", n) }
+
+priv fn schema(attributes: [str], labels: [str]) -> hcl.BodySchema {
+    let block = hcl.BlockSchema { type_name: "b", label_names: labels.to_vec() }
+    hcl.BodySchema { attributes: [hcl.AttributeSchema { name: a.clone(), required: false } for a in attributes], blocks: [move block] }
+}
+
+/// The number of diagnostics and of blocks in blocks, and whether the innermost
+/// body has an attribute.
+priv fn shape(src: [u8]) -> (u64, u64, bool) {
+    let result = hcl.parse(src, "f")
+    let levels: u64 = 0
+    let body: view hcl.Body = result.value
+    while body.blocks().len() > 0 {
+        levels = levels + 1
+        let inside = body.blocks()
+        body = inside[0].body
+    }
+    (result.diagnostics.items.len(), levels, body.attributes().len() > 0)
+}
+
+priv fn check_parse(name: str, n: u64) -> bool {
+    if name == "parse" { return shape(blocks(n)) == (0, n, true) }
+    if name == "parse_unclosed" { return shape(nested("b {\n", "c = 1\n", "", n)) == (1, n, true) }
+    if name == "parse_mismatched" { return shape(nested("b {\n", "c = 1\n)\n", "}\n", n)) == (1, n, true) }
+    // Only the first block is read: a block on one line cannot have another.
+    if name == "parse_single_line" { return shape(nested("b { ", "a = 1", " }", n)).1 == 1 }
+    if name == "parse_labels" {
+        let src = nested("b", "", "", 1)
+        src.append_copy(nested(" \"\\n\"", "", " x \"y\"", n))
+        let body = hcl.parse(src, "f").value
+        return body.blocks()[0].labels.len() == 3 * n
+    }
+    if name == "parse_label_template" {
+        let src = nested("b ", "", "", 1)
+        src.append_copy(nested("\"$${", "1", "}\"", n))
+        src.push_str(" {\n}\n")
+        let result = hcl.parse(src, "f")
+        return result.diagnostics.items.len() == 1 && result.value.blocks()[0].labels[0].text == "$${ ... }"
+    }
+    if name == "parse_many" {
+        let body = hcl.parse(nested("b {}\nb { a = 1 }\nb x {\n}\n", "", "", n), "f").get() ?? { return false }
+        return body.blocks().len() == 3 * n
+    }
+    // Each line has an error that is reported also after other errors.
+    let result = hcl.parse(nested("b { c {} }\n}\nb \"\\q\" = 1\nb { a = 1,\n}\n", "", "", n), "f")
+    result.value.blocks().len() == 3 * n && result.diagnostics.items.len() >= 3 * n
+}
+
+/// Reads all the bodies with a schema. Gives the number of blocks, of
+/// attributes and of diagnostics.
+priv fn read_levels<B: hcl.AnyBody>(move root: B, partial: bool) -> (u64, u64, u64) {
+    let all = schema(["a", "c"], ["name"])
+    let some = schema(["c"], ["name"])
+    let bodies: Vec<B> = [move root]
+    let blocks: u64 = 0
+    let attributes: u64 = 0
+    let errors: u64 = 0
+    while (try bodies.pop()) is .Ok(body) {
+        if body.missing_item_range().is_none() { errors = errors + 1 }
+        let content = if partial {
+            let hcl.Outcome { value: hcl.Partial { content, rest }, .. } = B.partial_content(move body, some)
+            let last = B.just_attributes(move rest)
+            attributes = attributes + last.value.len()
+            errors = errors + last.diagnostics.items.len()
+            move content
+        } else {
+            let hcl.Outcome { value, diagnostics } = B.content(move body, all)
+            errors = errors + diagnostics.items.len()
+            move value
+        }
+        attributes = attributes + content.attributes.len()
+        for b in move content.blocks {
+            blocks = blocks + 1
+            let hcl.Block { body: inner, .. } = move b
+            bodies.push(move inner)
+        }
+    }
+    (blocks, attributes, errors)
+}
+
+priv fn check_content(name: str, n: u64) -> bool {
+    let body = hcl.parse(blocks(n), "f").get() ?? { return false }
+    let expected = (n, n + 1, 0u64)
+    if name == "content" { return read_levels(move body, false) == expected }
+    if name == "partial" { return read_levels(move body, true) == expected }
+    if name == "just_attributes" {
+        // Releases all the blocks.
+        let result = body.just_attributes()
+        return result.diagnostics.items.len() == 1 && result.value.len() == 0
+    }
+    let bodies: Vec<hcl.Body> = [body.clone(), move body]
+    let merged = hcl.Merged.new(move bodies)
+    let copy = merged.clone()
+    if copy.missing_item_range().is_none() || copy.just_attributes().diagnostics.items.len() != 2 { return false }
+    read_levels(move merged, name == "merged_partial") == (2 * n, 2 * n + 2, 0u64)
+}
+
+priv fn check_read(name: str, n: u64) -> bool {
+    let body = hcl.parse(blocks(n), "f").get() ?? { return false }
+    if name == "copy" {
+        let copy = body.clone()
+        return copy.blocks()[0].body.blocks().len() == 1 && body.blocks().len() == 1
+    }
+    if name == "position" {
+        // The digit of `c = 1`, in the innermost block.
+        let at = 14 * n + 4
+        let a = body.attribute_at(at) ?? { return false }
+        let e = body.expression_at(at) ?? { return false }
+        return body.block_at(at).is_some() && a.name() == "c" && e.range().start.byte == at
+    }
+    let content = body.content(schema(["a"], ["name"])).get() ?? { return false }
+    let b = content.blocks[0]
+    b.range().end.byte == 16 * n + 5 && b.body.range().end.byte == 16 * n + 5 && b.body.end_range().is_empty() && content.attribute("a").is_none()
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name.starts_with("parse") { return check_parse(name, n) }
+    if name is "copy" | "read" | "position" { return check_read(name, n) }
+    if name == "merged_many" {
+        let bodies: Vec<hcl.Body> = []
+        let body = hcl.parse(b"a = 1\nb x {\n}\n", "f").get() ?? { return false }
+        for _ in 0..n { bodies.push(body.clone()) }
+        let result = hcl.Merged.new(move bodies).content(schema(["a"], ["name"]))
+        return result.value.blocks.len() == n && result.value.attributes.len() == 1 && result.diagnostics.items.len() == n - 1
+    }
+    if name == "expression" {
+        let src = nested("b x {\na = ", "", "", 1)
+        src.append_copy(nested("(", "1", ")", n))
+        src.push_str("\n}\n")
+        let content = hcl.parse(src, "f").value.content(schema([], ["name"])).value
+        let inner = content.blocks[0].body.clone().content(schema(["a"], [])).value
+        return (inner.attribute("a") ?? { return false }).value().value.is_known()
+    }
+    if name == "wide_errors" {
+        let src: Vec<u8> = []
+        for i in 0..n { src.push_str("a$i = 1\nb {}\nx {}\n") }
+        let result = hcl.parse(src, "f").value.content(schema(["a", "b1"], ["name"]))
+        return result.diagnostics.items.len() == 3 * n
+    }
+    check_content(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

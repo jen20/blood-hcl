@@ -2,7 +2,12 @@
 namespace cty
 
 /// A bool that is not known yet, but that cannot be null.
-priv fn unknown_bool() -> Value { Value { ty: .Bool, data: .Unknown(Refinement { not_null: true }) } }
+priv fn unknown_bool() -> Value { Value { ty: .Bool, data: .Unknown(Refinement { not_null: true, limits: [] }) } }
+
+priv fn bool_or_unknown(b: Option<bool>) -> Value { match b { .Some(x) => Value.bool(x), .None => unknown_bool() } }
+
+/// The contents of a bool, or none if it is unknown.
+priv fn known_bool(v: Value) -> Option<bool> { match v.data { .Boolean(b) => .Some(b), _ => .None } }
 
 @derive(Copy)
 priv enum Verdict { Equal, Different, Unknown }
@@ -52,7 +57,7 @@ priv fn equals_bare(move a: ValueView, move b: ValueView) -> Value {
         .Some(.Unknown) => {
             if a.is_known() != b.is_known() && !a.is_null() && !b.is_null() {
                 let can_match = if a.is_known() { may_have_type(a, b) } else { may_have_type(b, a) }
-                if !can_match { return Value.bool(false) }
+                if !can_match || limits_exclude(a, b) { return Value.bool(false) }
             }
             unknown_bool()
         },
@@ -62,6 +67,31 @@ priv fn equals_bare(move a: ValueView, move b: ValueView) -> Value {
 
 /// The same as [[ValueView.equals]].
 pub fn Value.equals(a: Value, b: Value) -> Value { a.as_view().equals(b.as_view()) }
+
+/// Whether what is known about one of the values, which is unknown, excludes the
+/// other one, which is known and not null.
+priv fn limits_exclude(move a: ValueView, move b: ValueView) -> bool {
+    let .Stored(p) = a.data else { return false }
+    let .Stored(q) = b.data else { return false }
+    data_excludes(p, q)
+}
+
+/// [[limits_exclude]] for contents, whose types are the same.
+priv fn data_excludes(a: Data, b: Data) -> bool {
+    if data_limits(a) is .Some(limits) { return excludes(limits, bare(b)) }
+    if data_limits(b) is .Some(limits) { return excludes(limits, bare(a)) }
+    false
+}
+
+/// The same as [[ValueView.not_equal]].
+pub fn Value.not_equal(a: Value, b: Value) -> Value { a.as_view().not_equal(b.as_view()) }
+
+/// The opposite of [[ValueView.equals]]. It is unknown if that is unknown.
+pub fn ValueView.not_equal(move a: ValueView, move b: ValueView) -> Value {
+    let (equal, marks) = a.equals(b).unmark()
+    let different: Option<bool> = match known_bool(equal) { .Some(x) => .Some(!x), .None => .None }
+    bool_or_unknown(different).with_marks(move marks)
+}
 
 /// Whether an unknown value can become a value with the type of a known one.
 priv fn may_have_type(move known: ValueView, move unknown: ValueView) -> bool {
@@ -219,6 +249,7 @@ priv fn compare_contents(a: Data, b: Data) -> Verdict {
         } else {
             let pair = pairs.pop() ?? { break }
             result = compare_states(data_state(pair.a), data_state(pair.b))
+            if result is .Some(.Unknown) && data_excludes(pair.a, pair.b) { result = .Some(.Different) }
             if result.is_none() {
                 let x = bare(pair.a)
                 let y = bare(pair.b)

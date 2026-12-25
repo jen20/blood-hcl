@@ -1023,7 +1023,7 @@ index	dynamic unknown mark/a	number null mark/b	dynamic unknown mark/a mark/b	bo
 attribute	dynamic unknown mark/a	a	dynamic unknown mark/a
 attribute	dynamic unknown mark/a	k	dynamic unknown mark/a
 attribute	dynamic unknown mark/a	é	dynamic unknown mark/a
-length	dynamic unknown mark/a	number notnull mark/a	error
+length	dynamic unknown mark/a	number notnull >=0 <=9223372036854775807 mark/a	error
 elements	dynamic unknown mark/a	error
 value	dynamic null mark/a	dynamic null mark/a
 unmark	dynamic null mark/a	dynamic null	a	dynamic null	a	=a
@@ -2050,7 +2050,7 @@ index	string list unknown mark/a	number null mark/b	string unknown mark/a mark/b
 attribute	string list unknown mark/a	a	error
 attribute	string list unknown mark/a	k	error
 attribute	string list unknown mark/a	é	error
-length	string list unknown mark/a	number notnull mark/a	error
+length	string list unknown mark/a	number notnull >=0 <=9223372036854775807 mark/a	error
 elements	string list unknown mark/a	error
 value	string emptymap mark/b	string emptymap mark/b
 unmark	string emptymap mark/b	string emptymap	b	string emptymap	b	=b
@@ -2603,7 +2603,7 @@ index	string map unknown mark/a	number null mark/b	error	false mark/a mark/b
 attribute	string map unknown mark/a	a	error
 attribute	string map unknown mark/a	k	error
 attribute	string map unknown mark/a	é	error
-length	string map unknown mark/a	number notnull mark/a	error
+length	string map unknown mark/a	number notnull >=0 <=9223372036854775807 mark/a	error
 elements	string map unknown mark/a	error
 value	string map null mark/a	string map null mark/a
 unmark	string map null mark/a	string map null	a	string map null	a	=a

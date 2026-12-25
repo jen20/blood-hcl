@@ -250,7 +250,8 @@ pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
 /// The number of elements as a value. It is unknown if a list, a map, a set or
 /// a value of the dynamic type is unknown. It is also unknown for a set of more
 /// than one element that has something unknown in it, because its elements can
-/// become equal. The result has the marks of the value.
+/// become equal. An unknown number has the bounds that are known. The result has
+/// the marks of the value.
 pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
     let marks = Marks.new()
     let length = bare_length(v.unmark(mut marks))?
@@ -262,15 +263,30 @@ priv fn bare_length(move v: ValueView) -> Value fails { Error } {
     if !v.is_known() {
         // As in Go, an unknown object has no length, but a tuple has one.
         let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_) | .Set(_), .None => true }
-        if without { return unknown_length() }
+        if without {
+            let range = ValueRange { v }
+            return length_between(range.min_length()?, range.max_length()? ?? MAX_LENGTH)
+        }
         if v.ty is .Some(.Object { .. }) { fail Error.Unknown }
     }
-    let n = v.count()?
-    if v.ty is .Some(.Set(_)) && n > 1 && !v.is_wholly_known() { return unknown_length() }
-    Value.number(Number.from_u64(n))
+    let (low, high) = known_lengths(v)?
+    length_between(low, high)
 }
 
-priv fn unknown_length() -> Value { Value { ty: .Number, data: .Unknown(Refinement { not_null: true }) } }
+/// The least and the largest number of elements that a known value has when all
+/// of it is known. They differ only for a set, where unknown values can become
+/// equal to other elements.
+priv fn known_lengths(move v: ValueView) -> (u64, u64) fails { Error } {
+    let n = v.count()?
+    if v.ty is .Some(.Set(_)) && n > 1 && !v.is_wholly_known() { return (1, n) }
+    (n, n)
+}
+
+/// A number between two others, which is known if they are the same.
+priv fn length_between(low: u64, high: u64) -> Value {
+    if low == high { return Value.number(Number.from_u64(low)) }
+    settle(.Number, .Number { from: .Inclusive(Number.from_u64(low)), to: .Inclusive(Number.from_u64(high)) })
+}
 
 /// The key of the element at a place from zero up to [[ValueView.count]]. The
 /// key is a number for a list or tuple, and a string for a map or object. An

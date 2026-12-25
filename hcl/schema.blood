@@ -1,0 +1,159 @@
+/// The contents that a caller expects in a body, and how it reads them.
+namespace hcl
+
+/// The attributes and blocks that a body can have. It does not describe the
+/// bodies of the blocks.
+@derive(Eq)
+pub struct BodySchema { pub attributes: Vec<AttributeSchema>, pub blocks: Vec<BlockSchema> }
+
+@derive(Eq)
+pub struct AttributeSchema { pub name: str, pub required: bool }
+
+/// A type of block. A block must have one label for each of the names.
+@derive(Eq)
+pub struct BlockSchema { pub type_name: str, pub label_names: Vec<str> }
+
+/// What a schema takes from a body, in the order of the source.
+pub struct Content<B> { pub attributes: Vec<Attribute>, pub blocks: Vec<Block<B>> }
+
+/// Lends the attribute with this name.
+pub fn Content.attribute<B>(c: Content<B>, name: str) -> Option<view Attribute> from { c } {
+    for i in 0..c.attributes.len() { if c.attributes[i].name == name { return .Some(c.attributes[i]) } }
+    .None
+}
+
+/// What a schema takes from a body, and a body with everything else.
+pub struct Partial<B> { pub content: Content<B>, pub rest: B }
+
+/// A body in any syntax, or one that is made from other bodies.
+///
+/// Attributes and blocks have a meaning only together with a schema: in JSON,
+/// for example, both are properties. A read takes the body apart, and copies no
+/// attribute or block. To read a body again, clone it first.
+///
+/// The body of a block is of the same kind as the body around it, so a caller
+/// can keep all the bodies that it did not read yet in one `Vec`.
+///
+/// If there is an error, a read still gives everything without errors.
+pub trait AnyBody {
+    /// Reads all of the body. A part that the schema does not name is an error.
+    fn content(move b: Self, schema: BodySchema) -> Outcome<Content<Self>> from {}
+
+    /// Reads the part of the body that the schema names.
+    fn partial_content(move b: Self, schema: BodySchema) -> Outcome<Partial<Self>> from {}
+
+    /// Reads all of the body as attributes, without a schema. A block is an
+    /// error, if the syntax can tell a block from an attribute.
+    fn just_attributes(move b: Self) -> Outcome<Vec<Attribute>> from {}
+
+    /// The place of an item that is missing, for diagnostics.
+    fn missing_item_range(b: Self) -> Option<Range> from {}
+}
+
+impl AnyBody for Body {
+    fn content(move b: Body, schema: BodySchema) -> Outcome<Content<Body>> {
+        let Outcome { value: Partial { content, rest }, diagnostics } = Body.partial_content(move b, schema)
+        for a in rest.attributes { diagnostics.items.push(unsupported_attribute(a.name, a.name_range(), schema, content.attributes)) }
+        for block in rest.blocks { diagnostics.items.push(unsupported_block(block.type_name, block.type_span.in_file(block.filename), schema)) }
+        Outcome { value: move content, diagnostics }
+    }
+
+    fn partial_content(move b: Body, schema: BodySchema) -> Outcome<Partial<Body>> {
+        let diagnostics = Diagnostics.new()
+        let taken: Vec<bool> = Vec.filled(b.attributes.len(), false)
+        for a in schema.attributes {
+            if b.names.lookup_str(a.name) is .Some(i) {
+                if !std.mem.replace(mut taken[i], true) { continue }
+            }
+            if a.required { diagnostics.items.push(missing_attribute(a.name, b.missing_item_range())) }
+        }
+        let wanted: Map<str, u64> = .new()
+        for i in 0..schema.blocks.len() { wanted.insert(schema.blocks[i].type_name.clone(), i) }
+
+        let rest = empty_body(b.filename, b.span, b.end)
+        let content: Content<Body> = Content { attributes: [], blocks: [] }
+        let Body { attributes, blocks, .. } = move b
+        let at: u64 = 0
+        for a in move attributes {
+            if taken[at] { content.attributes.push(move a) } else { insert_attribute(mut rest, move a) }
+            at = at + 1
+        }
+        for block in move blocks {
+            let i = wanted.lookup_str(block.type_name) ?? {
+                rest.blocks.push(move block)
+                continue
+            }
+            if wrong_labels(block, schema.blocks[i].label_names) is .Some(d) { diagnostics.items.push(move d) } else { content.blocks.push(move block) }
+        }
+        Outcome { value: Partial { content, rest }, diagnostics }
+    }
+
+    fn just_attributes(move b: Body) -> Outcome<Vec<Attribute>> {
+        let diagnostics = Diagnostics.new()
+        if b.blocks.len() > 0 {
+            let block = b.blocks[0]
+            diagnostics.items.push(schema_error("Unexpected \"${block.type_name}\" block", "There can be only arguments here, and no blocks.", .Some(block.type_span.in_file(block.filename))))
+        }
+        let Body { attributes, .. } = move b
+        Outcome { value: move attributes, diagnostics }
+    }
+
+    fn missing_item_range(b: Body) -> Option<Range> { .Some(Span { start: b.span.start, end: b.span.start }.in_file(b.filename)) }
+}
+
+priv fn schema_error(move summary: str, move detail: str, move subject: Option<Range>) -> Diagnostic { Diagnostic { severity: .Error, summary, detail, subject, context: .None } }
+
+priv fn missing_attribute(name: str, move place: Option<Range>) -> Diagnostic from {} {
+    schema_error("Missing required argument", "The argument \"$name\" is required, but it has no definition here.", move place)
+}
+
+/// The error for an attribute that the schema does not name. `found` has those
+/// that it names.
+priv fn unsupported_attribute(name: str, move place: Range, schema: BodySchema, found: [Attribute]) -> Diagnostic from {} {
+    let detail = "An argument with the name \"$name\" cannot be here."
+    let free: Vec<str> = []
+    for a in schema.attributes {
+        let used = false
+        for x in found { if x.name == a.name { used = true } }
+        if !used { free.push(a.name.clone()) }
+    }
+    if similar_name(name, free) is .Some(other) {
+        detail.push(" Did you mean \"$other\"?")
+    } else {
+        for b in schema.blocks { if b.type_name == name { detail.push(" Did you mean a block of the type \"$name\"?"); break } }
+    }
+    schema_error("Unsupported argument", move detail, .Some(place))
+}
+
+/// The error for a block of a type that the schema does not name.
+priv fn unsupported_block(name: str, move place: Range, schema: BodySchema) -> Diagnostic from {} {
+    let detail = "A block of the type \"$name\" cannot be here."
+    if similar_name(name, [b.type_name.clone() for b in schema.blocks]) is .Some(other) {
+        detail.push(" Did you mean \"$other\"?")
+    } else {
+        for a in schema.attributes { if a.name == name { detail.push(" Did you mean the argument \"$name\"? If so, write an equals sign before its value."); break } }
+    }
+    schema_error("Unsupported block type", move detail, .Some(place))
+}
+
+/// The error for a block with too many or too few labels.
+priv fn wrong_labels<B>(b: Block<B>, names: [str]) -> Option<Diagnostic> from {} {
+    let have = b.labels.len()
+    if have == names.len() { return .None }
+    let kind = b.type_name
+    let context = Option.Some(b.type_span.to(b.open_brace_span).in_file(b.filename))
+    let all = std.text.join(names.to_vec(), ", ")
+    if have < names.len() {
+        let detail = "Each block of the type \"$kind\" must have ${names.len()} label(s): $all."
+        return .Some(Diagnostic { severity: .Error, summary: "Missing ${names[have]} for $kind", detail, subject: .Some(b.open_brace_span.in_file(b.filename)), context })
+    }
+    let detail = if names.len() == 0 { "A block of the type \"$kind\" has no labels." } else { "A block of the type \"$kind\" has only ${names.len()} label(s): $all." }
+    .Some(Diagnostic { severity: .Error, summary: "Extraneous label for $kind", detail, subject: .Some(b.labels[names.len()].span.in_file(b.filename)), context })
+}
+
+/// The first of the names that can be the correct one for a name with a typing
+/// error.
+priv fn similar_name(name: str, names: [str]) -> Option<str> from {} {
+    for other in names { if std.text.damerau_levenshtein(name, other, 2).is_some() { return .Some(other.clone()) } }
+    .None
+}

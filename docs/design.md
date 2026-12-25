@@ -41,6 +41,8 @@ A value is a type together with contents. The contents of an element hold no typ
 
 `==` on two values is the raw equality of Go. `Value.equals` is the equality of the HCL language, and it can give an unknown bool.
 
+An unknown value can hold refinements: that it is not null, and one limit that depends on its type (a string prefix, a range of numbers or a range of lengths). `Value.refine` adds them, and `Value.range` reads them. A length never decides how much memory the program uses: a list becomes known from its length alone only up to 1024 elements.
+
 Types and contents are enums that hold nested types and contents directly or in a `Vec`. The attributes of an object are a sorted `Vec` of names and a `Vec` of types or contents with the same indexes. A `Map` or a separate struct for an attribute is not safe: the derived `==` then uses the stack for each level.
 
 The elements of a set are a `Vec` in the order of `go-cty`, without equal elements. For most types, that order comes from a text that `go-cty` makes for each element, and from the CRC-32 of this text. The set keeps the CRC-32 of each element to find one quickly. It also keeps the CRC-32 and the length of its own text. The CRC-32 of a joined text follows from those of its parts, so a set in a set needs no second look at its elements. Without this, a value with many levels of sets would need time for the square of the number of levels.
@@ -60,6 +62,14 @@ Blood stops the program if a shift of a `BigInt` is too large, so no operation s
 The nodes of an expression are in one `Vec`, and a node names the nodes in it by their index. The parser adds a node after the nodes in it. Copy and release thus need no recursion, and the pending steps of the evaluator are numbers, not borrowed data.
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
+
+### Bodies
+
+Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, and later JSON and dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.
+
+A read takes ownership of the body and gives its parts back: the content, and a body with the rest. Go borrows the body and keeps a list of hidden names. Blood 0.0.22 cannot keep a value that has both borrowed and owned data in a `Vec`, so a borrowed body with such a list could not wait in a list of pending work. A caller that needs the body again clones it.
+
+The body of a block has the same type as the body around it. A decoder thus keeps all the bodies that it did not read yet in one `Vec`, and needs no recursion. A body that is made from bodies of different syntaxes needs an enum that implements the trait.
 
 ### Capsules and marks
 
@@ -91,7 +101,7 @@ Each stage adds a test that runs its operations on input with 1,000,000 levels a
 
 ### Text
 
-`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL, and tables of Unicode 17.0.0 to count the characters in a column. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `cty` also has tables of Unicode 17.0.0 for grapheme clusters, the characters that a reader sees. `hcl` uses them to count the characters in a column, and has the identifier tables of Go HCL. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
 
 ### Editing
 

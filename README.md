@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples and marks of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements and operations of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -55,11 +55,34 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A `PathSet` compares the keys in paths with `==`, so a path with an unknown key is equal to the same path. In Go, a path with an unknown key matches no path, not even itself.
 - The paths come in the order in which they were added. The order in Go has no meaning.
 
+### Refinements and ranges
+
+- A bound of a number range is a number. In Go, it is a value that can also be unknown, null or marked.
+- A refinement that does not agree with the value, or that its type cannot have, gives an error. Go panics.
+- A list that is not null and has exactly one possible length becomes a list of unknown elements only if the length is at most 1024. A longer list stays unknown, but its length is known. Go makes a list of any length, so a few bytes of input can use gigabytes of memory.
+- A refinement that says nothing, such as an empty prefix, leaves the value equal to an unknown value without refinements. In Go, `RawEquals` finds a difference.
+- An unknown number with a refinement can be an infinity. In Go, `Equals` and `Range().Includes` say that it cannot be one, although `1 / 0` is an infinity.
+- The range of a marked value gives the error `Marked`. Go panics. The value that `ValueRange.includes` takes can have marks, and the result has them too.
+- Characters in a string prefix always follow the rules of Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later.
+
+### Operations
+
+- An operand that is null or has a different type gives an error where Go panics. For the remainder of null and zero, Go gives null, and here it is an error.
+- Zero times an unknown number is zero only if the number has two finite bounds, because zero times infinity does not exist. Go gives zero for its own `Zero` object, but not for other zeros.
+
 ### Native syntax
 
 - The errors and their source ranges match Go, but the text of the messages can differ.
 - An identifier always holds valid UTF-8. Go accepts some invalid bytes in one, and parses the bytes `61 C4 20 3D 20 31` as an attribute with the name `61 C4 20`. Here, the byte `C4` gives the error "Invalid character encoding".
 - Columns always count characters by the rules of Unicode 17.0.0. Go HCL does the same if the compiler is Go 1.27 or later. With an older compiler, it uses Unicode 15.0.0.
+- In a label of a block, each byte that is not part of valid UTF-8 becomes `U+FFFD`. Go keeps the raw bytes.
+
+### Bodies and schemas
+
+- A read with a schema, such as `partial_content`, takes the body apart and copies no attribute or block. To read a body again, clone it first. In Go, the body stays as it is.
+- The attributes of a body are in the order of the source, and so are the errors about them. Go keeps attributes in a map, so their order is random.
+- A merged body that is made from one body is the same as that body. In Go, the error for a missing required attribute then has no source range.
+- A merged body without bodies has no place for a missing item. Go gives a range in a file with the name `<empty>`.
 
 ## License
 

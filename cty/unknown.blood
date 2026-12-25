@@ -1,0 +1,69 @@
+/// Unknown values at any depth: find them, and replace them.
+namespace cty
+
+/// The value with a null value of the same type in the place of each unknown
+/// value, at any depth. The marks stay. Use it before you write a value in a
+/// format that has no unknown values, such as JSON.
+///
+/// A set can have fewer elements after this, because all null values are equal.
+pub fn Value.unknown_as_null(move v: Value) -> Value {
+    let Value { ty, data } = move v
+    let (own, inner) = split_marks(move data)
+    let frames: Vec<Frame> = [open_frame(move own, open_known(move inner))]
+    let types: Vec<OpenType> = [OpenType { ty: view_type(ty) }]
+    let result: Data = .Null
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let i = frames[last].next
+        if i < frames[last].items.len() {
+            let (marks, contents) = split_marks(take_item(mut frames, last, i))
+            frames.push(open_frame(move marks, open_known(move contents)))
+            types.push(OpenType { ty: match types[last].ty { .Some(open) => type_at(open, i), .None => .None } })
+            continue
+        }
+        let frame = frames.pop() ?? { break }
+        let open = types.pop() ?? { break }
+        let done = match open.ty { .Some(t) => close_known(t, move frame), .None => close_frame(move frame) }
+        if frames.len() == 0 { result = move done; break }
+        put_item(mut frames, last - 1, move done)
+    }
+    Value { ty: move ty, data: move result }
+}
+
+/// Null in the place of unknown contents. The elements of a set become those of
+/// a list, so that a loop can change them. [[close_known]] makes the set again.
+priv fn open_known(move d: Data) -> Data {
+    if d is .Unknown(_) { return .Null }
+    if !(d is .Members { .. }) { return d }
+    match move d { .Members { items, .. } => .Items(move items), _ => .Null }
+}
+
+priv fn close_known(ty: Type, move f: Frame) -> Data {
+    let .Set(element) = ty else { return close_frame(move f) }
+    // A null set has no elements to put back.
+    if f.leaf.is_some() { return close_frame(move f) }
+    let Frame { marks, items, .. } = move f
+    let (members, slots) = make_members(element, move items)
+    join_marks(move marks, members_data(move members, move slots))
+}
+
+/// Whether the value has no unknown value in it, at any depth. A null value is
+/// known.
+pub fn ValueView.is_wholly_known(move v: ValueView) -> bool {
+    let .Stored(root) = v.data else { return v.is_known() }
+    !any_unknown(root)
+}
+
+/// Whether the contents or any contents in them are unknown.
+priv fn any_unknown(d: Data) -> bool {
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        if step.data is .Unknown(_) { return true }
+        push_contents(step.data, mut steps)
+    }
+    false
+}
+
+/// The same as [[ValueView.is_wholly_known]].
+pub fn Value.is_wholly_known(v: Value) -> bool { v.as_view().is_wholly_known() }

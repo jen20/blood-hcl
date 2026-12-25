@@ -1,0 +1,82 @@
+/// Bodies that a caller reads as one, such as those of the files of a module.
+namespace hcl
+
+/// A body with the contents of other bodies, in their order.
+///
+/// The bodies must not have attributes with the same name. A body made from
+/// one other body is the same as that body.
+pub struct Merged<B> { priv bodies: Vec<B> }
+
+/// Merges the bodies. Without bodies, the result has no contents.
+pub fn Merged.new<B: AnyBody>(move bodies: Vec<B>) -> Merged<B> { Merged { bodies } }
+
+impl<B: AnyBody> AnyBody for Merged<B> {
+    fn content(move b: Merged<B>, schema: BodySchema) -> Outcome<Content<Merged<B>>> {
+        let Outcome { value: Partial { content, .. }, diagnostics } = read_bodies(move b, schema, false)
+        Outcome { value: move content, diagnostics }
+    }
+
+    fn partial_content(move b: Merged<B>, schema: BodySchema) -> Outcome<Partial<Merged<B>>> { read_bodies(move b, schema, true) }
+
+    fn just_attributes(move b: Merged<B>) -> Outcome<Vec<Attribute>> {
+        let Merged { bodies } = move b
+        let diagnostics = Diagnostics.new()
+        let attributes: Vec<Attribute> = []
+        let names: Map<str, u64> = .new()
+        for body in move bodies {
+            let Outcome { value: more, diagnostics: found } = B.just_attributes(move body)
+            diagnostics.items.append_move(move found.items)
+            add_distinct(mut attributes, mut names, move more, mut diagnostics)
+        }
+        Outcome { value: move attributes, diagnostics }
+    }
+
+    fn missing_item_range(b: Merged<B>) -> Option<Range> { if b.bodies.len() > 0 { b.bodies[0].missing_item_range() } else { .None } }
+}
+
+/// Reads all the bodies. Only a partial read gives the rest.
+priv fn read_bodies<B: AnyBody>(move b: Merged<B>, schema: BodySchema, partial: bool) -> Outcome<Partial<Merged<B>>> from {} {
+    let Merged { bodies } = move b
+    // Any of the bodies can have a required attribute.
+    let single = bodies.len() == 1
+    let each = schema.clone()
+    if !single { for a in mut each.attributes { a.required = false } }
+
+    let diagnostics = Diagnostics.new()
+    let content: Content<Merged<B>> = Content { attributes: [], blocks: [] }
+    let names: Map<str, u64> = .new()
+    let rests: Vec<B> = []
+    for body in move bodies {
+        let Outcome { value: Content { attributes, blocks }, diagnostics: found } = if partial {
+            let Outcome { value: Partial { content: part, rest }, diagnostics: found } = B.partial_content(move body, each)
+            rests.push(move rest)
+            Outcome { value: move part, diagnostics: move found }
+        } else {
+            B.content(move body, each)
+        }
+        diagnostics.items.append_move(move found.items)
+        add_distinct(mut content.attributes, mut names, move attributes, mut diagnostics)
+        for block in move blocks {
+            let Block { type_name, labels, body: inner, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+            let bodies: Vec<B> = [move inner]
+            content.blocks.push(Block { type_name, labels, body: Merged { bodies }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+        }
+    }
+    // As in Go, the error has no place, because each of the bodies could have
+    // the attribute.
+    if !single { for a in schema.attributes { if a.required && !names.contains(a.name) { diagnostics.items.push(missing_attribute(a.name, .None)) } } }
+    Outcome { value: Partial { content, rest: Merged { bodies: rests } }, diagnostics }
+}
+
+/// Adds the attributes with new names. `names` has the index of each one.
+priv fn add_distinct(mut all: Vec<Attribute>, mut names: Map<str, u64>, move more: Vec<Attribute>, mut diagnostics: Diagnostics) {
+    for a in move more {
+        if names.lookup_str(a.name) is .Some(i) {
+            let detail = "The argument \"${a.name}\" already has a value at ${all[i].name_range()}."
+            diagnostics.items.push(schema_error("Duplicate argument", move detail, .Some(a.name_range())))
+        } else {
+            names.insert(a.name.clone(), all.len())
+            all.push(move a)
+        }
+    }
+}

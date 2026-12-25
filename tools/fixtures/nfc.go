@@ -36,12 +36,14 @@ func nfc(dir string) error {
 // combining characters in sequence: before a sequence, and after one. Package
 // norm does not export the numbers, but it inserts a joiner at the limit.
 func marks(r rune) (lead, trail uint32) {
+	// The rune can also be a joiner itself.
+	inserts := func(s string) bool { return strings.Count(norm.NFC.String(s), joiner) > strings.Count(s, joiner) }
 	for n := maxMarks - 3; n <= maxMarks; n++ {
 		grave := strings.Repeat("\u0300", n)
-		if lead == 0 && strings.Contains(norm.NFC.String(grave+string(r)), joiner) {
+		if lead == 0 && inserts(grave+string(r)) {
 			lead = uint32(maxMarks + 1 - n)
 		}
-		if trail == 0 && strings.Contains(norm.NFC.String(string(r)+grave), joiner) {
+		if trail == 0 && inserts(string(r)+grave) {
 			trail = uint32(maxMarks + 1 - n)
 		}
 	}

@@ -5,10 +5,8 @@ import (
 	"cmp"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"math/rand"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -119,12 +117,7 @@ func sets(path string) error {
 	value := func(p string) { line("value", p, attempt(func() string { return programFor(valueOf(p)) })) }
 	equal := func(a, b string) {
 		va, vb := valueOf(a), valueOf(b)
-		// As in containers.tsv, the row lists each result that Go gives.
-		seen := map[string]bool{}
-		for range 20 {
-			seen[programFor(va.Equals(vb))] = true
-		}
-		line("equal", a, b, strings.Join(slices.Sorted(maps.Keys(seen)), "|"), strconv.FormatBool(va.RawEquals(vb)))
+		line("equal", a, b, equalResults(va, vb), strconv.FormatBool(va.RawEquals(vb)))
 	}
 	read := func(p string) {
 		v := valueOf(p)

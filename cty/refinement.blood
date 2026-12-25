@@ -1,0 +1,289 @@
+/// Refinements: what is known about a value that is unknown.
+namespace cty
+
+/// What is known about an unknown value.
+@derive(Eq)
+priv struct Refinement {
+    not_null: bool,
+    /// One item, or none if nothing more is known, so that `==` does not see a
+    /// difference. It is a `Vec` to keep the size of other contents small. Blood
+    /// 0.0.22 cannot lend the item of an `Option<Box<Limits>>`.
+    limits: Vec<Limits>,
+}
+
+priv fn no_refinement() -> Refinement { Refinement { not_null: false, limits: [] } }
+
+/// The limits on the contents of an unknown value, which depend on its type.
+/// If the value can be null, they apply only if it is not.
+@derive(Eq)
+priv enum Limits {
+    /// The start of a string, in NFC.
+    Prefix(str),
+    Number { from: Bound, to: Bound },
+    /// The length of a collection. None is no limit.
+    Length { min: u64, max: Option<u64> },
+}
+
+/// One end of a range of numbers.
+@derive(Eq)
+pub enum Bound {
+    /// There is no limit.
+    Unbounded,
+    /// The number is in the range.
+    Inclusive(Number),
+    /// The number is not in the range.
+    Exclusive(Number),
+}
+
+/// The reason why a value cannot have a refinement.
+@derive(Copy, Eq, Show)
+pub enum RefineError {
+    /// Values of that type cannot have a refinement of that kind.
+    WrongType,
+    /// The value is null, so it has no contents to limit.
+    Null,
+    /// The value, or an earlier refinement, does not agree with it.
+    Contradiction,
+}
+
+/// The largest length that Go can give a collection.
+priv const MAX_LENGTH: u64 = 9223372036854775807
+
+/// The longest list that [[Refinements.finish]] makes from its length alone. A
+/// few bytes of input can give a length, so the length must not decide how much
+/// memory the program uses.
+priv const MAX_LIST_FROM_LENGTH: u64 = 1024
+
+/// The limits of contents that are unknown.
+priv fn data_limits(d: Data) -> Option<view Limits> from { d } {
+    if bare(d) is .Unknown(r) { if r.limits.len() > 0 { return .Some(r.limits[0]) } }
+    .None
+}
+
+/// Whether contents that are known and not null cannot be in the limits. They
+/// have the type that the limits are for, and no own marks.
+priv fn excludes(l: Limits, d: Data) -> bool {
+    match l {
+        .Prefix(prefix) => if d is .Str(s) { !s.starts_with(prefix) } else { false },
+        .Number { from, to } => if d is .Num(n) { below(n, from) || above(n, to) } else { false },
+        .Length { min, max } => match d {
+            .Items(items) => !length_fits(items.len(), min, max),
+            .Entries { items, .. } => !length_fits(items.len(), min, max),
+            .Members { items, .. } => {
+                // Unknown elements can become equal to others: see known_lengths.
+                let least = if items.len() > 1 && any_unknown(d) { 1 } else { items.len() }
+                !lengths_overlap(least, items.len(), min, max)
+            },
+            _ => false,
+        },
+    }
+}
+
+priv fn length_fits(n: u64, min: u64, max: Option<u64>) -> bool { n >= min && n <= (max ?? n) }
+
+/// Whether one of the lengths from `low` to `high` is in the limits.
+priv fn lengths_overlap(low: u64, high: u64, min: u64, max: Option<u64>) -> bool { high >= min && low <= (max ?? low) }
+
+/// Whether the number is less than each number in a range that starts at
+/// `from`. Two numbers can be equal, as cty defines it, and still have an order.
+priv fn below(n: Number, from: Bound) -> bool {
+    match from { .Unbounded => false, .Inclusive(b) => n < b && n != b, .Exclusive(b) => !(n > b) }
+}
+
+priv fn above(n: Number, to: Bound) -> bool {
+    match to { .Unbounded => false, .Inclusive(b) => n > b && n != b, .Exclusive(b) => !(n < b) }
+}
+
+/// Refinements that a caller collects for one value. [[Value.refine]] starts
+/// them, and [[Refinements.finish]] gives the refined value:
+///
+/// ```blood
+/// let port = cty.Value.unknown(.Number).refine().not_null()?.number_range(.Inclusive(low), .Unbounded)?.finish()
+/// ```
+///
+/// For a value that is known, a refinement only checks that the value agrees
+/// with it. The unknown value of the dynamic type ignores all refinements.
+pub struct Refinements {
+    /// The value without its own marks.
+    priv value: Value,
+    priv marks: Marks,
+    /// Whether the value is null, if that is known.
+    priv null: Option<bool>,
+    /// None if the type has no such limits.
+    priv limits: Option<Limits>,
+}
+
+/// Starts to add to what is known about a value. What is known already stays.
+pub fn Value.refine(move v: Value) -> Refinements {
+    let (value, marks) = v.unmark()
+    let null: Option<bool> = .None
+    let limits: Option<Limits> = match value.ty {
+        .String => .Some(.Prefix("")),
+        .Number => .Some(.Number { from: .Unbounded, to: .Unbounded }),
+        .List(_) | .Map(_) | .Set(_) => .Some(.Length { min: 0, max: .None }),
+        _ => .None,
+    }
+    if value.data is .Unknown(r) {
+        if r.not_null { null = .Some(false) }
+        if r.limits.len() > 0 { limits = .Some(r.limits[0].clone()) }
+    }
+    Refinements { value: move value, marks: move marks, null, limits: move limits }
+}
+
+/// The value, which is now known not to be null. The same as
+/// `v.refine().not_null()?.finish()`.
+pub fn Value.refine_not_null(move v: Value) -> Value fails { RefineError } { v.refine().not_null()?.finish() }
+
+/// Whether the value is the unknown value of the dynamic type.
+priv fn ignores(r: Refinements) -> bool { r.value.ty is .Dynamic && !r.value.is_known() }
+
+/// Says that the value is not null.
+pub fn Refinements.not_null(move r: Refinements) -> Refinements fails { RefineError } {
+    if ignores(r) { return r }
+    if r.value.is_null() || r.null is .Some(true) { fail RefineError.Contradiction }
+    r.null = .Some(false)
+    r
+}
+
+/// Says that the value is null. There is only one null value of each type, so
+/// the refined value is known.
+pub fn Refinements.null(move r: Refinements) -> Refinements fails { RefineError } {
+    if ignores(r) { return r }
+    if r.value.is_known() && !r.value.is_null() || r.null is .Some(false) { fail RefineError.Contradiction }
+    r.null = .Some(true)
+    r
+}
+
+/// Says that a number is between two bounds. A bound that says less than an
+/// earlier one changes nothing. An infinity that every number satisfies is the
+/// same as no bound.
+pub fn Refinements.number_range(move r: Refinements, move from: Bound, move to: Bound) -> Refinements fails { RefineError } {
+    if ignores(r) { return r }
+    let .Some(.Number { from: low, to: high }) = r.limits else { fail RefineError.WrongType }
+    if from is .Unbounded && to is .Unbounded { return r }
+    if r.value.is_null() { fail RefineError.Null }
+    if (try r.value.as_number()) is .Ok(n) { if below(n, from) || above(n, to) { fail RefineError.Contradiction } }
+    let new_low = if raises(from, low) { move from } else { low.clone() }
+    let new_high = if lowers(to, high) { move to } else { high.clone() }
+    if !consistent(new_low, new_high) { fail RefineError.Contradiction }
+    r.limits = .Some(.Number { from: move new_low, to: move new_high })
+    r
+}
+
+/// The number at a bound, and whether it is in the range.
+priv fn bound_number(b: Bound) -> Option<(view Number, bool)> from { b } {
+    match b { .Unbounded => .None, .Inclusive(n) => .Some((n, true)), .Exclusive(n) => .Some((n, false)) }
+}
+
+/// Whether a lower bound says more than the one before it.
+priv fn raises(new: Bound, old: Bound) -> bool {
+    let .Some((n, inclusive)) = bound_number(new) else { return false }
+    if n.is_infinite() && n.is_negative() { return false }
+    let .Some((o, was_inclusive)) = bound_number(old) else { return true }
+    n > o || n == o && !(inclusive && !was_inclusive)
+}
+
+/// Whether an upper bound says more than the one before it.
+priv fn lowers(new: Bound, old: Bound) -> bool {
+    let .Some((n, inclusive)) = bound_number(new) else { return false }
+    if n.is_infinite() && !n.is_negative() { return false }
+    let .Some((o, was_inclusive)) = bound_number(old) else { return true }
+    n < o || n == o && !(inclusive && !was_inclusive)
+}
+
+/// Whether the bounds can be those of a range. As in Go, two equal numbers that
+/// are both not in the range are accepted.
+priv fn consistent(from: Bound, to: Bound) -> bool {
+    let .Some((low, low_inclusive)) = bound_number(from) else { return true }
+    let .Some((high, high_inclusive)) = bound_number(to) else { return true }
+    low < high || low_inclusive == high_inclusive && low == high
+}
+
+/// Says how many elements a collection has: at least `min`, and at most `max`
+/// if there is one. A limit that says less than an earlier one changes nothing.
+pub fn Refinements.length_range(move r: Refinements, min: u64, max: Option<u64>) -> Refinements fails { RefineError } {
+    if ignores(r) { return r }
+    let .Some(.Length { min: old_min, max: old_max }) = r.limits else { fail RefineError.WrongType }
+    if r.value.is_null() { fail RefineError.Null }
+    if (try known_lengths(r.value.as_view())) is .Ok(own) { if !lengths_overlap(own.0, own.1, min, max) { fail RefineError.Contradiction } }
+    let low = std.num.max(min, old_min)
+    let high: Option<u64> = match max { .Some(n) => .Some(std.num.min(n, old_max ?? n)), .None => old_max }
+    if low > (high ?? low) { fail RefineError.Contradiction }
+    r.limits = .Some(.Length { min: low, max: high })
+    r
+}
+
+/// Says that a collection has exactly `n` elements.
+pub fn Refinements.length(move r: Refinements, n: u64) -> Refinements fails { RefineError } { r.length_range(n, .Some(n))? }
+
+/// Says that a string starts with a prefix, whatever text comes after it.
+/// Characters at the end of the prefix that later text could change do not
+/// count: see [[safe_prefix]].
+pub fn Refinements.prefix(move r: Refinements, text: str) -> Refinements from {} fails { RefineError } { r.full_prefix(safe_prefix(text))? }
+
+/// Says that a string starts with all of a prefix. Use it only if the text
+/// after the prefix cannot combine with its last character. If that is not
+/// sure, use [[Refinements.prefix]].
+pub fn Refinements.full_prefix(move r: Refinements, text: str) -> Refinements from {} fails { RefineError } {
+    if ignores(r) { return r }
+    let .Some(.Prefix(old)) = r.limits else { fail RefineError.WrongType }
+    let new = normalize(text)
+    if (try r.value.as_str()) is .Ok(s) { if !overlap(s, new) { fail RefineError.Contradiction } }
+    if !overlap(old, new) { fail RefineError.Contradiction }
+    if new.len() > old.len() { r.limits = .Some(.Prefix(move new)) }
+    r
+}
+
+/// Whether one of the texts starts with the other.
+priv fn overlap(a: str, b: str) -> bool { a.starts_with(b) || b.starts_with(a) }
+
+/// The value with the refinements, and with the marks that it had.
+///
+/// If only one value is possible, the result is known: a null value, a number
+/// with equal bounds, or a collection without elements. A list that is not null
+/// and has a known length of at most 1024 is a known list of unknown elements.
+/// A set with a length of one is a known set of one unknown element. All others
+/// stay unknown, but [[Value.length]] gives its length.
+pub fn Refinements.finish(move r: Refinements) -> Value {
+    let done = ignores(r)
+    let Refinements { value, marks, null, limits } = move r
+    if done || value.is_known() { return value.with_marks(move marks) }
+    let Value { ty, .. } = move value
+    let result = match null {
+        .Some(true) => Value.null(move ty),
+        .Some(false) => match move limits { .Some(l) => settle(move ty, move l), .None => unknown_with(move ty, true, .None) },
+        .None => unknown_with(move ty, false, move limits),
+    }
+    result.with_marks(move marks)
+}
+
+/// An unknown value with limits, unless they say nothing.
+priv fn unknown_with(move ty: Type, not_null: bool, move limits: Option<Limits>) -> Value {
+    let empty = match limits {
+        .None => true,
+        .Some(.Prefix(s)) => s.len() == 0,
+        .Some(.Number { from, to }) => from is .Unbounded && to is .Unbounded,
+        .Some(.Length { min, max }) => min == 0 && max.is_none(),
+    }
+    let list: Vec<Limits> = match move limits { .Some(l) => if empty { [] } else { [move l] }, .None => [] }
+    Value { ty: move ty, data: .Unknown(Refinement { not_null, limits: move list }) }
+}
+
+/// The value of a type that is in the limits and not null. It is known if the
+/// limits decide it.
+priv fn settle(move ty: Type, move limits: Limits) -> Value {
+    if limits is .Number { from: .Inclusive(low), to: .Inclusive(high) } { if low == high { return Value.number(low.clone()) } }
+    if limits is .Length { min, max: .Some(max) } {
+        if min == max && (min == 0 || ty is .List(_) && min <= MAX_LIST_FROM_LENGTH || ty is .Set(_) && min == 1) {
+            let items = Vec.with_capacity<Data>(min)
+            for _ in 0..min { items.push(Data.Unknown(no_refinement())) }
+            if ty is .Set(element) {
+                let (members, slots) = make_members(element, move items)
+                return Value { ty: ty.clone(), data: members_data(move members, move slots) }
+            }
+            let data: Data = if ty is .Map(_) { .Entries { keys: [], items: [] } } else { .Items(move items) }
+            return Value { ty: move ty, data: move data }
+        }
+    }
+    unknown_with(move ty, true, .Some(move limits))
+}

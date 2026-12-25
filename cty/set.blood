@@ -113,12 +113,12 @@ priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
     (move sorted, Slots { all: move kept })
 }
 
-/// The set value with these elements and slots.
-priv fn members_value(move ty: Type, move items: Vec<Data>, move slots: Slots) -> Value {
+/// The contents of a set with these elements and slots.
+priv fn members_data(move items: Vec<Data>, move slots: Slots) -> Data {
     let digests = Vec.filled(items.len(), Digest { crc: 0, len: 0 })
     for s in slots.all { digests[s.at] = s.digest }
     let digest = set_digest(digests)
-    Value { ty: .Set(move ty), data: .Members { items: move items, slots: move slots, digest } }
+    .Members { items: move items, slots: move slots, digest }
 }
 
 /// Moves the marks of the values, at any depth, to `marks`.
@@ -158,7 +158,7 @@ priv fn make_set(move elements: Vec<Value>, move ty: Option<Type>) -> Value fail
     let marks = Marks.new()
     let (common, data) = same_type_contents(take_marks(move elements, mut marks), move ty)?
     let (items, slots) = make_members(common, move data)
-    members_value(move common, move items, move slots).with_marks(move marks)
+    Value { ty: .Set(move common), data: members_data(move items, move slots) }.with_marks(move marks)
 }
 
 /// Whether the set has an element that is equal to the value: true, false, or
@@ -197,26 +197,3 @@ priv fn has_member(ty: Type, set: ValueView, x: ValueView) -> bool {
 
 /// The same as [[ValueView.has_element]].
 pub fn Value.has_element(v: Value, element: Value) -> Value fails { Error } { v.as_view().has_element(element)? }
-
-/// Whether the value and all values in it are known.
-pub fn ValueView.is_wholly_known(move v: ValueView) -> bool {
-    match v.data {
-        .Null => true,
-        .Unknown => false,
-        .Stored(d) => !any_unknown(d),
-    }
-}
-
-/// Whether the contents or any contents in them are unknown.
-priv fn any_unknown(d: Data) -> bool {
-    let steps: Vec<DataStep> = [DataStep { data: d }]
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        if step.data is .Unknown(_) { return true }
-        push_contents(step.data, mut steps)
-    }
-    false
-}
-
-/// The same as [[ValueView.is_wholly_known]].
-pub fn Value.is_wholly_known(v: Value) -> bool { v.as_view().is_wholly_known() }

@@ -1,0 +1,73 @@
+namespace hcl
+
+priv fn show_labels(labels: [Label]) -> str {
+    let out = ""
+    for l in labels { out.push(" \"${std.text.to_hex(std.bytes.of_str(l.text))}\" ${show_span(l.span)}") }
+    out
+}
+
+/// The bodies of a tree, as the fixture program writes them.
+priv fn show_tree(move root: Body) -> str fails { cty.Error, cty.TooManyDigits } {
+    let rows: Vec<str> = []
+    let bodies: std.VecDeque<Body> = .new()
+    bodies.push_back(move root)
+    while bodies.pop_front() is .Some(body) {
+        rows.push("body ${show_range(body.range())} ${show_range(body.end_range())}")
+        for a in body.attributes() {
+            let ranges = [a.range(), a.name_range(), a.equals_range(), a.expression().range()]
+            rows.push("attribute ${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value().value)?}")
+        }
+        let Body { blocks, .. } = move body
+        for b in move blocks {
+            let spans = [b.definition_span, b.type_span, b.open_brace_span, b.close_brace_span]
+            rows.push("block ${b.type_name} ${show_range(b.range())} ${std.text.join([show_span(s) for s in spans], " ")}${show_labels(b.labels)}")
+            let Block { body, .. } = move b
+            bodies.push_back(move body)
+        }
+    }
+    std.text.join(rows, ";")
+}
+
+test "blocks, labels, ranges and diagnostics agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/blocks.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] == "at" { continue }
+            let result = parse_at(read_hex(f[1])?, "f", read_pos(f[0]))
+            assert "${f[1]} ${show_diagnostics(result.diagnostics)}" == "${f[1]} ${f[2]}"
+            let Outcome { value: tree, .. } = move result
+            assert "${f[1]} ${show_tree(move tree)?}" == "${f[1]} ${f[3]}"
+            rows = rows + 1
+        }
+        assert rows == 1881
+    }
+}
+
+test "the blocks, the attribute and the expression at each byte agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/blocks.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] != "at" { continue }
+            let src = read_hex(f[2])?
+            let start = read_pos(f[1])
+            let body = parse_at(src, "f", start).value
+            let list: Vec<str> = []
+            for byte in start.byte..=start.byte + src.len() {
+                let row = ""
+                let around: view Body = body
+                while around.block_at(byte) is .Some(b) {
+                    row.push("${b.type_span.start.line}:${b.type_span.start.column}:${b.type_span.start.byte} ")
+                    around = b.body
+                }
+                if body.attribute_at(byte) is .Some(a) { row.push("attribute ${show_range(a.range())} ") }
+                if body.expression_at(byte) is .Some(e) { row.push("expression ${show_range(e.range())}") }
+                list.push(move row)
+            }
+            assert "${f[2]} ${std.text.join(list, ";")}" == "${f[2]} ${f[3]}"
+            rows = rows + 1
+        }
+        assert rows == 370
+    }
+}

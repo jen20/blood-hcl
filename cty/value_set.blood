@@ -142,7 +142,7 @@ pub fn ValueSet.symmetric_difference(s: ValueSet, other: ValueSet) -> ValueSet f
 /// The set value with these elements.
 pub fn ValueSet.into_value(move s: ValueSet) -> Value {
     let ValueSet { ty, items, slots } = move s
-    members_value(move ty, move items, move slots)
+    Value { ty: .Set(move ty), data: members_data(move items, move slots) }
 }
 
 /// Copies the elements of a list, map or set to a set. The value and the values

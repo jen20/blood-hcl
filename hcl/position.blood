@@ -28,6 +28,9 @@ pub fn Span.to(from: Span, to: Span) -> Span { Span { start: from.start, end: to
 /// The empty span at the end.
 pub fn Span.at_end(s: Span) -> Span { Span { start: s.end, end: s.end } }
 
+/// Whether the byte is in the span.
+pub fn Span.contains(s: Span, byte: u64) -> bool { byte >= s.start.byte && byte < s.end.byte }
+
 pub fn Span.in_file(s: Span, filename: str) -> Range from {} { Range { filename: filename.clone(), start: s.start, end: s.end } }
 
 /// The source in a file from a position up to, but not including, another.

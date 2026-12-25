@@ -1,0 +1,127 @@
+/// Operations, refinements and ranges of cty.
+namespace depth.cty_operations
+
+priv const CHECKS: [str; 7] = ["op_refine", "op_range", "op_includes", "op_wrong_type", "op_not_equal", "op_unknown_as_null", "op_long_text"]
+
+/// Runs a check on a list, a map, a tuple and an object.
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "op_long_text" { return long_text(levels) }
+    for kind in 0..4 {
+        let n = levels + kind
+        let v = depth.cty_values.deep_value(n, number(3)) ?? { return false }
+        if !(check_outer(name, v, n) ?? false) { return false }
+    }
+    true
+}
+
+priv fn check_outer(name: str, v: cty.Value, n: u64) -> bool fails { cty.Error, cty.RefineError } {
+    if name == "op_refine" { return refine(v)? }
+    if name == "op_range" { return read_range(v)? }
+    if name == "op_includes" { return includes(v)? }
+    if name == "op_wrong_type" { return use_wrong_type(v) }
+    if name == "op_not_equal" { return differ(v, n)? }
+    if name == "op_unknown_as_null" { return remove_unknown(v, n) }
+    false
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn is_collection(v: cty.Value) -> bool { v.type_of() is .List(_) | .Map(_) }
+
+priv fn refine(v: cty.Value) -> bool fails { cty.Error, cty.RefineError } {
+    if v.clone().refine().not_null()?.finish() != v || v.clone().refine_not_null()? != v { return false }
+    if v.clone().with_mark("a").refine_not_null()? != v.clone().with_mark("a") { return false }
+    if !((try v.clone().refine().null()) is .Err(.Contradiction)) { return false }
+    if !((try v.clone().refine().number_range(.Unbounded, .Unbounded)) is .Err(.WrongType)) { return false }
+    if !((try v.clone().refine().prefix("a")) is .Err(.WrongType)) { return false }
+    if !((try v.clone().refine().full_prefix("a")) is .Err(.WrongType)) { return false }
+    let some = cty.Value.unknown(v.type_of().to_owned())
+    if !some.clone().refine().null()?.finish().is_null() { return false }
+    let there = some.clone().refine_not_null()?
+    if there.is_known() || !there.is_definitely_not_null() || there.clone() != there || there == some { return false }
+    if !is_collection(v) {
+        return (try some.refine().length(1)) is .Err(.WrongType)
+    }
+    if v.clone().refine().length(1)?.finish() != v || !((try v.clone().refine().length(2)) is .Err(.Contradiction)) { return false }
+    let empty = there.clone().refine().length(0)?.finish()
+    let one = there.clone().refine().length(1)?.finish()
+    let few = there.refine().length_range(1, .Some(5))?.finish()
+    let same = few.clone()
+    empty.count()? == 0 && one.is_known() == (v.type_of() is .List(_)) && one.length()? == number(1) && !few.is_known() && few == same
+}
+
+priv fn read_range(v: cty.Value) -> bool fails { cty.Error } {
+    let r = v.range()?
+    let w = v.as_view().range()?
+    if r.can_be_null() || w.can_be_null() { return false }
+    let same = if r.known_type() is .Some(ty) { ty == v.type_of() } else { false }
+    if !same { return false }
+    if !((try r.lower_bound()) is .Err(.WrongType)) || !((try r.upper_bound()) is .Err(.WrongType)) { return false }
+    if !((try r.prefix()) is .Err(.WrongType)) { return false }
+    if !is_collection(v) { return (try r.min_length()) is .Err(.WrongType) && (try r.max_length()) is .Err(.WrongType) }
+    r.min_length()? == 1 && r.max_length()? == .Some(1)
+}
+
+priv fn includes(v: cty.Value) -> bool fails { cty.Error, cty.RefineError } {
+    let some = cty.Value.unknown(v.type_of().to_owned())
+    if v.range()?.includes(v).is_known() || some.range()?.includes(v).is_known() { return false }
+    if v.range()?.includes(number(1)).as_bool()? || number(1).range()?.includes(v).as_bool()? { return false }
+    let there = some.clone().refine_not_null()?
+    if there.range()?.includes(cty.Value.null(v.type_of().to_owned())).as_bool()? { return false }
+    if !some.range()?.includes(v.clone().with_mark("a")).has_mark("a") { return false }
+    if !is_collection(v) { return true }
+    !there.refine().length_range(2, .None)?.finish().range()?.includes(v).as_bool()?
+}
+
+/// No operation takes a value with elements.
+priv fn use_wrong_type(v: cty.Value) -> bool {
+    let one = number(1)
+    let yes = cty.Value.bool(true)
+    let a = v.as_view()
+    let b = one.as_view()
+    let c = yes.as_view()
+    let results = [
+        try v.add(one), try v.sub(one), try v.mul(one), try v.div(one), try v.rem(one), try one.add(v), try v.neg(), try v.abs(),
+        try v.less_than(one), try v.greater_than(one), try v.less_or_equal(one), try v.greater_or_equal(one), try one.less_than(v),
+        try v.not(), try v.and(yes), try v.or(yes), try yes.and(v),
+        try a.add(b), try a.sub(b), try a.mul(b), try a.div(b), try a.rem(b), try b.add(a), try a.neg(), try a.abs(),
+        try a.less_than(b), try a.greater_than(b), try a.less_or_equal(b), try a.greater_or_equal(b), try b.less_than(a),
+        try a.not(), try a.and(c), try a.or(c), try c.and(a),
+    ]
+    for r in results { if !(r is .Err(.WrongType)) { return false } }
+    true
+}
+
+/// Compares deep values, also with a leaf that is unknown and refined.
+priv fn differ(v: cty.Value, n: u64) -> bool fails { cty.Error, cty.RefineError } {
+    if v.not_equal(v).as_bool()? || v.as_view().not_equal(v.as_view()).as_bool()? { return false }
+    let five: cty.Bound = .Inclusive(cty.Number.from_i64(5))
+    let large = cty.Value.unknown(.Number).refine().number_range(move five, .Unbounded)?.finish()
+    let deep = depth.cty_values.deep_value(n, move large) ?? { return false }
+    if deep.equals(v).as_bool()? || !deep.not_equal(v).as_bool()? || deep != deep.clone() || deep == v { return false }
+    let some = depth.cty_values.deep_value(n, cty.Value.unknown(.Number)) ?? { return false }
+    !some.not_equal(v).is_known()
+}
+
+priv fn remove_unknown(v: cty.Value, n: u64) -> bool {
+    let some = depth.cty_values.deep_value(n, cty.Value.unknown(.Number).with_mark("a")) ?? { return false }
+    let null = depth.cty_values.deep_value(n, cty.Value.null(.Number).with_mark("a")) ?? { return false }
+    let outer = cty.Value.unknown(v.type_of().to_owned()).unknown_as_null()
+    if some.is_wholly_known() || some.as_view().is_wholly_known() || !null.is_wholly_known() || !v.is_wholly_known() { return false }
+    some.unknown_as_null() == null && v.clone().unknown_as_null() == v && outer.is_null()
+}
+
+/// Text in which no character ends before the end of the text.
+priv fn long_text(n: u64) -> bool {
+    let text = "ab"
+    for _ in 0..n { text.push("\u{200D}") }
+    if cty.safe_prefix(text) != "a" { return false }
+    let some = cty.Value.unknown(.String).refine().prefix(text) ?? { return false }
+    let there = some.not_null() ?? { return false }
+    let v = there.finish()
+    let r = v.range() ?? { return false }
+    let start = r.prefix() ?? { return false }
+    start is .Some("a")
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

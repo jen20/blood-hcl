@@ -28,6 +28,7 @@ import (
 //	emptylist emptymap           take the element type and push a value
 //	[N] (N) {a,b} <a,b>          take elements and push a list, tuple, map or object
 //	set emptyset #N              the same words for a set, see sets.go
+//	>=1 len<=2 ^a                refine the value on top, see operations.go
 //	mark/a                       add a mark to the value on top, see marks.go
 
 // failed is the result of an operation that makes go-cty panic.
@@ -143,8 +144,16 @@ func (m *machine) step(word string) {
 			return
 		}
 		if text, ok := strings.CutPrefix(word, "n:"); ok {
-			push(cty.MustParseNumberVal(text))
+			push(own(cty.MustParseNumberVal(text)))
 			return
+		}
+		if strings.ContainsAny(word[:1], "<>l^") && !strings.HasSuffix(word, ">") {
+			v := pop(&m.values, 1)[0]
+			if b, ok := refineWord(v.Refine(), word); ok {
+				push(b.NewValue())
+				return
+			}
+			panic("unknown word " + word)
 		}
 		if mark, ok := strings.CutPrefix(word, "mark/"); ok {
 			push(pop(&m.values, 1)[0].Mark(mark))
@@ -238,9 +247,9 @@ func programFor(v cty.Value) string {
 	case v.IsNull():
 		return programForType(t) + " null"
 	case !v.IsKnown() && v.Range().DefinitelyNotNull():
-		return programForType(t) + " notnull"
+		return programForType(t) + " notnull" + refinementWords(v)
 	case !v.IsKnown():
-		return programForType(t) + " unknown"
+		return programForType(t) + " unknown" + refinementWords(v)
 	case t == cty.String:
 		return stringWord(v.AsString())
 	case t == cty.Number:
@@ -379,13 +388,7 @@ func containers(path string) error {
 
 	equal := func(a, b string) {
 		va, vb := valueOf(a), valueOf(b)
-		// Go visits attributes and map elements in a random order, and that can
-		// change the result. The row lists each result that Go gives.
-		seen := map[string]bool{}
-		for range 200 {
-			seen[programFor(va.Equals(vb))] = true
-		}
-		line("equal", a, b, strings.Join(slices.Sorted(maps.Keys(seen)), "|"), strconv.FormatBool(va.RawEquals(vb)))
+		line("equal", a, b, equalResults(va, vb), strconv.FormatBool(va.RawEquals(vb)))
 	}
 
 	values := []string{

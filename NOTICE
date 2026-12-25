@@ -42,7 +42,7 @@ HCL (github.com/hashicorp/hcl)
   Copyright IBM Corp. 2014, 2026
 
 go-textseg (github.com/apparentlymart/go-textseg)
-  Location: hcl/graphemes.blood, hcl/grapheme_tables.blood
+  Location: cty/graphemes.blood, cty/grapheme_tables.blood
   License:  MIT (the notice for cty, above, with "Copyright (c) 2017 Martin
             Atkins")
   Source:   https://github.com/apparentlymart/go-textseg (v17.0.1)
@@ -88,11 +88,11 @@ Go text packages (golang.org/x/text, unicode/norm)
 
 Unicode Character Database
   Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt,
-            hcl/grapheme_tables.blood, hcl/identifier_tables.blood,
+            cty/grapheme_tables.blood, hcl/identifier_tables.blood,
             hcl/testdata/graphemes.tsv
   License:  Unicode-3.0 (the notice follows)
-  Source:   https://www.unicode.org/Public/15.0.0/ucd/ (cty)
-            https://www.unicode.org/Public/17.0.0/ucd/ (hcl)
+  Source:   https://www.unicode.org/Public/15.0.0/ucd/ (nfc)
+            https://www.unicode.org/Public/17.0.0/ucd/ (the others)
 
   UNICODE LICENSE V3
 

@@ -87,7 +87,7 @@ Each stage adds a test that runs its operations on input with 1,000,000 levels a
 
 ### Text
 
-`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL, and tables of Unicode 17.0.0 to count the characters in a column. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `cty` also has tables of Unicode 17.0.0 for grapheme clusters, the characters that a reader sees. `hcl` uses them to count the characters in a column, and has the identifier tables of Go HCL. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
 
 ### Editing
 

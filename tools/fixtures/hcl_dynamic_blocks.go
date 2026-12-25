@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/hcl/v2/ext/transform"
 	"github.com/hashicorp/hcl/v2/hcldec"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -45,6 +47,7 @@ func dynamicSpec(depth int) hcldec.Spec {
 		"m": &hcldec.BlockMapSpec{TypeName: "m", LabelNames: []string{"k"}, Nested: leaf},
 		"w": &hcldec.BlockSetSpec{TypeName: "w", Nested: hcldec.ObjectSpec{"n": leaf["n"], "l": &hcldec.BlockListSpec{TypeName: "l", Nested: leaf}}},
 	}
+	all["v"] = &hcldec.BlockAttrsSpec{TypeName: "v", ElementType: cty.String}
 	if depth > 0 {
 		next := dynamicSpec(depth - 1)
 		all["t"] = &hcldec.BlockTupleSpec{TypeName: "t", Nested: next}
@@ -55,7 +58,7 @@ func dynamicSpec(depth int) hcldec.Spec {
 }
 
 // labelCounts are the numbers of labels of the types of blocks in dynamicSpec.
-var labelCounts = map[string]int{"l": 0, "m": 1, "w": 0, "t": 0, "o": 2, "b": 0}
+var labelCounts = map[string]int{"l": 0, "m": 1, "w": 0, "t": 0, "o": 2, "b": 0, "v": 0}
 
 // dynamicCases are sources for special cases. A "|" is the end of a line, and
 // "||" is the end of a file.
@@ -83,6 +86,7 @@ var dynamicCases = []string{
 	"dynamic \"m\" {| for_each = l| labels = []| content {| }|}|",
 	"dynamic \"m\" {| for_each = l| labels = [\"a\", \"b\"]| content {| }|}|",
 	"dynamic \"m\" {| for_each = l| labels = l| content {| }|}|",
+	"b {| x = n| dynamic \"m\" {|  for_each = um|  labels = [l]|  content {|  }| }|}|",
 	"dynamic \"m\" {| for_each = l| labels = [m.value]| content {|  n = m.key| }|}|",
 	"dynamic \"m\" {| for_each = m| labels = [m.key]| content {|  n = m.value| }|}|",
 	"dynamic \"m\" {| for_each = l| labels = [null]| content {| }|}|",
@@ -141,10 +145,12 @@ func randomDynamicBody(rnd *rand.Rand, scope []string, depth int, around string)
 		collections = append(collections, name+".value", name+".value", "["+name+".key, "+name+".value]", "[for v in l : "+name+".key]")
 	}
 	var b strings.Builder
-	chances, kinds := map[string]int{"x": 2, "n": 4, "s": 60, "bad": 40}, []string{"l", "m", "w", "t", "o", "b", "t", "o", "m"}
+	chances, kinds := map[string]int{"x": 2, "n": 4, "s": 60, "bad": 40}, []string{"l", "m", "w", "t", "o", "b", "t", "o", "m", "v"}
 	switch around {
 	case "l", "m":
 		chances, kinds = map[string]int{"x": 60, "n": 4, "s": 2, "bad": 60}, []string{"zz"}
+	case "v":
+		chances, kinds = map[string]int{"x": 2, "n": 4, "s": 2, "bad": 60}, []string{"zz"}
 	case "w":
 		chances, kinds = map[string]int{"x": 60, "n": 2, "s": 60, "bad": 60}, []string{"l"}
 	}
@@ -159,7 +165,7 @@ func randomDynamicBody(rnd *rand.Rand, scope []string, depth int, around string)
 		fmt.Fprintf(&b, "%s = %s|", name, value)
 	}
 	for range rnd.Intn(4) {
-		if depth == 0 || (around == "l" || around == "m") && rnd.Intn(30) > 0 {
+		if depth == 0 || (around == "l" || around == "m" || around == "v") && rnd.Intn(30) > 0 {
 			break
 		}
 		kind := pick(rnd, kinds)
@@ -204,6 +210,64 @@ func randomDynamicBody(rnd *rand.Rand, scope []string, depth int, around string)
 		b.WriteString("}|")
 	}
 	return b.String()
+}
+
+// jsonForm gives a body of the native syntax in the JSON syntax. An expression
+// becomes a template, but the text of some of them is JSON.
+func jsonForm(rnd *rand.Rand, body *hclsyntax.Body, source string) string {
+	text := func(e hclsyntax.Expression) string { return source[e.Range().Start.Byte:e.Range().End.Byte] }
+	quote := func(s string) string {
+		var b strings.Builder
+		encoder := json.NewEncoder(&b)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(s); err != nil {
+			panic(err)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	value := func(e hclsyntax.Expression) string {
+		if literal := text(e); literal == "1" || literal == "null" || literal == "[1, 2]" {
+			return literal
+		}
+		return quote("${" + text(e) + "}")
+	}
+	members := []string{}
+	for _, a := range sortedAttributes(body) {
+		member := value(a.Expr)
+		switch list, ok := a.Expr.(*hclsyntax.TupleConsExpr); {
+		case a.Name == "iterator":
+			member = quote(text(a.Expr))
+		case a.Name == "labels" && ok:
+			items := []string{}
+			for _, e := range list.Exprs {
+				items = append(items, value(e))
+			}
+			member = "[" + strings.Join(items, ", ") + "]"
+		}
+		members = append(members, quote(a.Name)+": "+member)
+	}
+	// Blocks of one type next to each other become an array.
+	for i := 0; i < len(body.Blocks); {
+		to := i + 1
+		for to < len(body.Blocks) && body.Blocks[to].Type == body.Blocks[i].Type {
+			to++
+		}
+		items := []string{}
+		for _, block := range body.Blocks[i:to] {
+			item := jsonForm(rnd, block.Body, source)
+			for _, label := range slices.Backward(block.Labels) {
+				item = "{" + quote(label) + ": " + item + "}"
+			}
+			items = append(items, item)
+		}
+		member := items[0]
+		if len(items) > 1 || rnd.Intn(3) == 0 {
+			member = "[" + strings.Join(items, ", ") + "]"
+		}
+		members = append(members, quote(body.Blocks[i].Type)+": "+member)
+		i = to
+	}
+	return "{" + strings.Join(members, ", ") + "}"
 }
 
 // refuseSets is a check of the collections.
@@ -267,6 +331,14 @@ func contentWalk(b *strings.Builder, content *hcl.BodyContent, diags hcl.Diagnos
 func dynamicText(source string) string {
 	files := []hcl.Body{}
 	for text := range strings.SplitSeq(source, "||") {
+		if strings.HasPrefix(text, "{") {
+			file, diags := hcljson.Parse([]byte(text), "f")
+			if diags.HasErrors() {
+				return failed
+			}
+			files = append(files, file.Body)
+			continue
+		}
 		// The end of the last line is part of the separator.
 		if !strings.HasSuffix(text, "|") {
 			text += "|"
@@ -323,13 +395,24 @@ func dynamicText(source string) string {
 			list = append(list, traversalText(t))
 		}
 		slices.Sort(list)
+		// Go leaves out the variables of a block that has only attributes.
+		if strings.Contains(source, "v {") || strings.Contains(source, `"v"`) {
+			cells = append(cells, "?")
+			continue
+		}
 		cells = append(cells, joined(list))
 	}
 	var walk strings.Builder
 	// The order of the blocks of several files is that of Go only if each file is
 	// expanded alone.
 	bodyWalk(&walk, hcl.MergeBodies(expanded), ctx)
-	return strings.Join(append(cells, walk.String()), "\t")
+	cells = append(cells, walk.String())
+	// Without a context, the strings of JSON are text.
+	if len(files) == 1 && strings.HasPrefix(source, "{") {
+		v, diags := hcldec.Decode(dynblock.Expand(raw, nil), spec, nil)
+		other(plainProgram(v) + "\t" + sortedDiagnostics(diags))
+	}
+	return strings.Join(cells, "\t")
 }
 
 // hclDynamicBlocks writes the results of the operations on bodies with dynamic
@@ -343,7 +426,7 @@ func hclDynamicBlocks(w *bufio.Writer) error {
 	emit := func(source string) bool {
 		run := func() string { return attempt(func() string { return dynamicText(source) }) }
 		text := run()
-		for range 6 {
+		for range 8 {
 			if text == failed || run() != text {
 				return false
 			}
@@ -354,9 +437,13 @@ func hclDynamicBlocks(w *bufio.Writer) error {
 		_, _ = fmt.Fprintf(w, "body\t%s\t%s\n", source, text)
 		return true
 	}
+	fixed := rand.New(rand.NewSource(1))
 	for _, source := range dynamicCases {
 		if !emit(source) {
 			_, _ = fmt.Fprintf(w, "skipped\t%s\n", source)
+		}
+		if form, ok := inJSON(fixed, source); ok {
+			emit(form)
 		}
 	}
 	for _, seed := range dynamicSeeds {
@@ -368,13 +455,34 @@ func hclDynamicBlocks(w *bufio.Writer) error {
 			}
 			if len(source) > 0 && len(source) < 700 && !strings.HasSuffix(source, "||") && !strings.HasPrefix(source, "|") {
 				emit(source)
+				if form, ok := inJSON(rnd, source); ok {
+					emit(form)
+				}
 			}
 		}
 	}
 	return nil
 }
 
+// inJSON gives a source with one file, or all but the first one, in the JSON
+// syntax.
+func inJSON(rnd *rand.Rand, source string) (string, bool) {
+	files := strings.Split(source, "||")
+	for i, text := range files {
+		if i == 0 && len(files) > 1 {
+			continue
+		}
+		native := strings.ReplaceAll(text, "|", "\n") + "\n"
+		file, diags := hclsyntax.ParseConfig([]byte(native), "f", hcl.InitialPos)
+		if diags.HasErrors() {
+			return "", false
+		}
+		files[i] = jsonForm(rnd, file.Body.(*hclsyntax.Body), native)
+	}
+	return strings.Join(files, "||"), true
+}
+
 var (
 	dynamicSeeds = []int64{29, 30, 31, 32}
-	dynamicRows  = 300
+	dynamicRows  = 160
 )

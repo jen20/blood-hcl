@@ -25,6 +25,8 @@ pub struct Question {
     /// Whether the body needs [[QuestionAnswer.evaluated]] for all values. If not, it is
     /// there only for a value that is null, unknown, marked or not primitive.
     pub always_describes: bool = false,
+    /// Whether a string of JSON is a template also with [[EvalContext.literal]].
+    pub has_templates: bool = false,
 }
 
 /// The value for a [[Question]].
@@ -66,7 +68,9 @@ priv fn prepare_body<F: Functions, B: AnyBody>(mut r: Reading<F>, mut body: B, s
         answers = Vec.with_capacity(asked.len())
         for q in move asked {
             let shares = q.always_describes && uses_marked_variable<F>(mut r, q.expression)
-            let next = answer<F>(move q, r.context(), r.functions)
+            let around = r.context()
+            if q.has_templates { around.is_literal = false }
+            let next = answer<F>(move q, around, r.functions)
             next.shares_marks = shares || next.shares_marks
             answers.push(move next)
         }
@@ -74,7 +78,7 @@ priv fn prepare_body<F: Functions, B: AnyBody>(mut r: Reading<F>, mut body: B, s
 }
 
 priv fn answer<F: Functions>(move q: Question, ctx: EvalContext, functions: F) -> QuestionAnswer from {} {
-    let Question { expression, always_describes } = move q
+    let Question { expression, always_describes, .. } = move q
     let lost = false
     let result = evaluate_noting<F>(expression.as_view(), ctx, functions, mut lost)
     let budget = DESCRIPTION_BUDGET()

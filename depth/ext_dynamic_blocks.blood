@@ -5,13 +5,17 @@ namespace depth.ext_dynamic_blocks
 /// The ways to write the dynamic blocks around each other.
 priv const KINDS: [str; 9] = ["same", "names", "chain", "unknown", "marked", "static", "mixed", "labels", "errors"]
 
-priv const OTHERS: [str; 15] = [
-    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone",
+/// The kinds that a struct decodes, and those that it refuses.
+priv const STRUCT_KINDS: [str; 8] = ["same", "names", "chain", "static", "mixed", "errors", "unknown", "marked"]
+
+priv const OTHERS: [str; 17] = [
+    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone", "kept_bodies", "partial",
 ]
 
 priv fn all_checks() -> Vec<str> {
     let out: Vec<str> = []
     for kind in KINDS { for what in ["decode", "variables", "transformed", "copied"] { out.push("${kind}_$what") } }
+    for kind in STRUCT_KINDS { for what in ["struct", "json", "jsonvariables", "jsonstruct"] { out.push("${kind}_$what") } }
     for name in OTHERS { out.push(name.clone()) }
     out
 }
@@ -51,6 +55,94 @@ priv fn source_of(kind: str, n: u64) -> Vec<u8> {
     src.push_str(match kind { "names" => if n > 1 { "c = [i0.value, i1.value][0]\n" } else { "c = i0.value\n" }, "errors" => "c = b.other\n", _ => "c = b.value\n" })
     for i in 0..n { src.push_str(if kind == "static" && i + 1 < n || kind == "mixed" && (n - 1 - i) % 2 == 1 { "}\n" } else { "}\n}\n" }) }
     src
+}
+
+priv fn is_static(kind: str, i: u64) -> bool { kind == "static" && i > 0 || kind == "mixed" && i % 2 == 1 }
+
+/// The same blocks in the JSON syntax.
+priv fn json_of(kind: str, n: u64) -> hcl.JsonBody from {} {
+    let src: Vec<u8> = []
+    src.push_str("{")
+    for i in 0..n {
+        if is_static(kind, i) { src.push_str("\"b\": {"); continue }
+        src.push_str("\"dynamic\": {\"b\": {")
+        if kind == "names" { src.push_str("\"iterator\": \"i$i\", ") }
+        src.push_str(match kind {
+            "chain" => if i == 0 { "\"for_each\": [1]" } else { "\"for_each\": [\"$${b.value}\"]" },
+            "unknown" => if i == 0 { "\"for_each\": \"$${u}\"" } else { "\"for_each\": [1]" },
+            "marked" => if i == 0 { "\"for_each\": \"$${s}\"" } else { "\"for_each\": [\"$${b.value}\"]" },
+            _ => "\"for_each\": [1]",
+        })
+        src.push_str(", \"content\": {")
+    }
+    src.push_str(match kind { "names" => "\"c\": \"$${i0.value}\"", "errors" => "\"c\": \"$${b.other}\"", _ => "\"c\": \"$${b.value}\"" })
+    for i in 0..n { src.push_str(if is_static(kind, n - 1 - i) { "}" } else { "}}}" }) }
+    src.push_str("}")
+    hcl.parse_json(src, "f").value
+}
+
+@derive(hcl.Decode)
+priv struct Tree { c: Option<cty.Value>, @hcl.Decode(block, name: "b") all: Vec<Tree> }
+
+/// Decodes blocks in blocks to a struct. Marks and unknown bodies are errors.
+priv fn check_struct<B: hcl.AnyBody + std.Clone>(kind: str, move body: B, n: u64) -> bool {
+    let hcl.DecodedStruct { value, diagnostics, .. } = hcl.decode<Tree, hcl.ext.Expanded<B, hcl.ext.AnyCollection>>(hcl.ext.expand(move body), context())
+    if kind is "errors" | "unknown" | "marked" { return value.is_none() && diagnostics.items.len() > 0 }
+    let root = value ?? { return false }
+    let levels: u64 = 0
+    let last = number(0)
+    let work: Vec<Tree> = [move root]
+    while work.try_pop() is .Some(t) {
+        levels = levels + 1
+        let Tree { c, all } = move t
+        if c is .Some(v) { last = v }
+        for x in move all { work.push(move x) }
+    }
+    levels == n + 1 && last == number(1)
+}
+
+priv fn check_json(kind: str, what: str, n: u64) -> bool {
+    let body = json_of(kind, n)
+    if what == "jsonstruct" { return check_struct<hcl.JsonBody>(kind, move body, n) }
+    let spec = spec_of(n, false)
+    if what == "json" { return is_right(kind, spec.decode(hcl.ext.expand(move body), context())) }
+    hcl.ext.dynamic_variables(move body, spec, .All).len() == (if kind == "unknown" || kind == "marked" { 1 } else { 0 })
+}
+
+@derive(hcl.Decode, Copy)
+priv struct Later { @hcl.Decode(remain) rest: hcl.KeptBody }
+
+@derive(hcl.Decode)
+priv struct Layer { c: Option<cty.Value>, @hcl.Decode(block, name: "b") all: Vec<Later> }
+
+/// Decodes one level at a time, from the body that the level before kept.
+priv fn check_kept(n: u64) -> bool {
+    let ctx = context()
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let waiting: Vec<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>> = [hcl.ext.expand(body_of(source_of("chain", n)))]
+    let last = number(0)
+    let levels: u64 = 0
+    while waiting.try_pop() is .Some(body) {
+        levels = levels + 1
+        let hcl.DecodedStruct { value, kept, .. } = hcl.decode_in<Layer, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>, hcl.NoFunctions>(move body, mut reading)
+        let Layer { c, all } = value ?? { return false }
+        if c is .Some(v) { last = v }
+        for one in all { waiting.push(kept.take(one.rest) ?? { return false }) }
+    }
+    levels == n + 1 && last == number(1)
+}
+
+/// The decodes of a specification in the reading of the caller.
+priv fn check_partial(n: u64) -> bool {
+    let spec = spec_of(n, false)
+    let ctx = context()
+    let actions = hcl.NoActions {}
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let body = hcl.ext.expand(body_of(source_of("chain", n)))
+    let hcl.Outcome { value: hcl.PartialValue { value, rest }, diagnostics } = spec.decode_partial_in(body.clone(), mut reading, mut actions)
+    if diagnostics.items.len() > 0 || value != number(1) { return false }
+    let empty = hcl.Spec.object([]).decode_in(move rest, mut reading, mut actions)
+    empty.diagnostics.items.len() == 0 && is_right("chain", spec.decode_in(move body, mut reading, mut actions))
 }
 
 priv fn body_of(src: [u8]) -> hcl.Body from {} { hcl.parse(src, "f").value }
@@ -203,6 +295,10 @@ priv fn describe(_block: Option<str>, _around: u64) -> Option<hcl.ext.BodyDescri
 
 priv fn check(name: str, n: u64) -> bool {
     let parts = name.split("_")
+    if parts.len() == 2 && parts[1] == "struct" { return check_struct<hcl.Body>(parts[0], body_of(source_of(parts[0], n)), n) }
+    if parts.len() == 2 && parts[1].starts_with("json") { return check_json(parts[0], parts[1], n) }
+    if name == "kept_bodies" { return check_kept(n) }
+    if name == "partial" { return check_partial(n) }
     for kind in KINDS { if parts.len() == 2 && parts[0] == kind { return check_nested(kind, parts[1], n) } }
     if name.starts_with("wide") { return check_wide(name, n) }
     if name == "reading" { return check_reading(n, false) }

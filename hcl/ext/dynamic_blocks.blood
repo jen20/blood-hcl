@@ -51,6 +51,9 @@ priv struct PlaceOfBody {
     hides_labels: bool,
     /// If the body is unknown, the marks for its attributes.
     unknown: Option<cty.Marks>,
+    /// Whether this is a body in another one. As in Go, its `for_each` arguments
+    /// then always have templates in the JSON syntax.
+    is_inner: bool,
 }
 
 /// A check of the collection of each dynamic block, for an application that has
@@ -77,7 +80,7 @@ impl ForEachCheck for AnyCollection { fn check(_c: AnyCollection, _value: cty.Va
 pub fn expand<B: hcl.AnyBody>(move body: B) -> Expanded<B, AnyCollection> { expand_with(move body, AnyCollection {}) }
 
 /// The same as [[expand]], with a check of each collection.
-pub fn expand_with<B: hcl.AnyBody, C: ForEachCheck + std.Clone>(move body: B, move check: C) -> Expanded<B, C> { body_in(move body, move check, PlaceOfBody { scope: .none(), marks: .new(), hides_labels: false, unknown: .None }) }
+pub fn expand_with<B: hcl.AnyBody, C: ForEachCheck + std.Clone>(move body: B, move check: C) -> Expanded<B, C> { body_in(move body, move check, PlaceOfBody { scope: .none(), marks: .new(), hides_labels: false, unknown: .None, is_inner: false }) }
 
 priv fn body_in<B: hcl.AnyBody, C: ForEachCheck + std.Clone>(move body: B, move check: C, move place: PlaceOfBody) -> Expanded<B, C> {
     let missing_item = hcl.AnyBody.missing_item_range<B>(body)
@@ -186,8 +189,8 @@ priv fn take_ready<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(move
         blocks.push(hcl.Block { type_name, labels, body: body_in(move body, check.clone(), own), filename, definition_span, type_span, open_brace_span, close_brace_span })
     }
     // As in Go, the attributes that are left do not get the marks.
-    let PlaceOfBody { scope, hides_labels, unknown, .. } = move place
-    let left: Expanded<B, C> = Expanded { original: move rest, check, missing_item, place: PlaceOfBody { scope, marks: .new(), hides_labels, unknown }, waiting, work: .None, ready: .None }
+    let PlaceOfBody { scope, hides_labels, unknown, is_inner, .. } = move place
+    let left: Expanded<B, C> = Expanded { original: move rest, check, missing_item, place: PlaceOfBody { scope, marks: .new(), hides_labels, unknown, is_inner }, waiting, work: .None, ready: .None }
     hcl.Outcome { value: hcl.Partial { content: hcl.Content { attributes, blocks }, rest: left }, diagnostics }
 }
 
@@ -227,7 +230,7 @@ priv fn start<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Ex
         let (read, collection) = read_dynamic(move block, count)
         if move collection is .Some(e) {
             read.asked = 1
-            questions.push(hcl.Question { expression: iterators.place(b.place.scope, move e, .new()), always_describes: true })
+            questions.push(hcl.Question { expression: iterators.place(b.place.scope, move e, .new()), always_describes: true, has_templates: b.place.is_inner })
         }
         work.items.push(BlockItem.Dynamic(move read))
     }
@@ -472,7 +475,7 @@ priv fn finish<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: E
         match move item {
             .Problem(d) => out.diagnostics.items.push(d),
             // As in Go, a block in the content does not have the marks itself.
-            .Static(block) => out.blocks.push(ReadyBlock { block, place: PlaceOfBody { scope: place.scope, marks: .new(), hides_labels: false, unknown: place.unknown.clone() } }),
+            .Static(block) => out.blocks.push(ReadyBlock { block, place: PlaceOfBody { scope: place.scope, marks: .new(), hides_labels: false, unknown: place.unknown.clone(), is_inner: true } }),
             .Dynamic(d) => add_blocks(move d, place, mut out),
         }
     }
@@ -510,7 +513,7 @@ priv fn add_blocks<B: std.Clone>(move d: DynamicBlock<B>, place: PlaceOfBody, mu
             type_name: type_name.clone(), labels: own, body: move inner, filename: header.filename.clone(), definition_span: header.definition_span,
             type_span, open_brace_span: header.open_brace_span, close_brace_span: header.close_brace_span,
         }
-        out.blocks.push(ReadyBlock { block, place: PlaceOfBody { scope, marks: marks.clone(), hides_labels, unknown: unknown.clone() } })
+        out.blocks.push(ReadyBlock { block, place: PlaceOfBody { scope, marks: marks.clone(), hides_labels, unknown: unknown.clone(), is_inner: true } })
     }
 }
 

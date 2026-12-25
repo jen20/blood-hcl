@@ -46,10 +46,10 @@ pub enum IteratorSecrecy {
 }
 
 /// A place in a body: the variables that extensions added there.
-@derive(Copy, Eq)
 ///
 /// It is of use only with the table that gave it. With another one, expressions in
 /// it give an error.
+@derive(Copy, Eq)
 pub struct IteratorScope { priv id: u64, priv check: u64 }
 
 /// The place without such variables.

@@ -62,7 +62,7 @@ impl AnyBody for Body {
         let diagnostics = Diagnostics.new()
         let taken: Vec<bool> = Vec.filled(b.attributes.len(), false)
         for a in schema.attributes {
-            if b.names.lookup_str(a.name) is .Some(i) {
+            if attribute_index(b, a.name) is .Some(i) {
                 if !std.mem.replace(mut taken[i], true) { continue }
             }
             if a.required { diagnostics.items.push(missing_attribute(a.name, b.missing_item_range())) }

@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and MessagePack encoding of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -83,7 +83,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Conversions
 
-- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. Go uses a random order, so if two attributes have a problem, the error can be about each of them.
+- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error, or the text of `Type.mismatch`, is always about the first name. Go uses a random order, so its error can be about each of them.
 - If the unification of types makes a list from tuples or a map from objects, the conversion of a tuple or object goes through that list or map. Go calculates the list or map, but then converts the original value again. This can fail or panic if one of the types contains the dynamic type.
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
@@ -102,6 +102,19 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A capsule holds the name of its type and a number, which is the place of the data in a table of the caller. In Go, it holds a pointer to the data.
 - Two capsule types with the same name are equal. In Go, each call of `cty.Capsule` makes a different type.
 - A capsule type has no operations of its own. Two capsules of one type are equal if their numbers are, and a capsule converts to no other type. The [design](docs/design.md) says what a caller can do instead.
+
+### JSON
+
+- There is no limit on the nesting of JSON. Go accepts 10,000 levels.
+- For JSON that is not valid, the text of the error can differ from Go, and so can the choice of the error if the text has more than one problem. The end of the text always gives "unexpected end of JSON input".
+- If the elements of a list, map or set of the dynamic type have different types, the JSON gives an error with the path of the collection. Go panics.
+- A tuple with too few elements gives an error with the path of the tuple. Go gives the path of the value around the tuple, and panics if there is none.
+- In the path of an error, the key of an element of a set is an unknown value of the dynamic type. In Go, it is the element when Go writes JSON, and has the type of the elements when Go reads it. For nested sets, this would need memory for the square of the depth.
+- A value from JSON never has a type with optional attributes. In Go, a null value can have one.
+- The JSON of a type with an optional attribute that is not one of its attributes gives an error. Go panics.
+- The empty tuple type is always `["tuple",[]]`. Go writes `["tuple",null]` if the type was made from a nil slice.
+- A capsule has no JSON, because its data is in a table of the caller. A capsule value gives an error with its path, and so does JSON other than null for a capsule type. Go writes and reads the data itself. Use `Value.transform` to replace the capsules first.
+- For a capsule type in the type of an object or tuple, the error is "type not allowed" and the name of the type. In Go, it also has the names of Go functions in front.
 
 ### MessagePack
 
@@ -129,6 +142,14 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The attributes of a body are in the order of the source, and so are the errors about them. Go keeps attributes in a map, so their order is random.
 - A merged body that is made from one body is the same as that body. In Go, the error for a missing required attribute then has no source range.
 - A merged body without bodies has no place for a missing item. Go gives a range in a file with the name `<empty>`.
+
+### Expressions
+
+- A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. If the diagnostics of one evaluation together have more than about 1,000,000 names and steps, the last ones have no variables. Go evaluates all the variables again for each message, which can take time for the square of the source.
+- If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
+- If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
+- `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
 ## License
 

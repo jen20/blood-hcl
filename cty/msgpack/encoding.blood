@@ -102,7 +102,7 @@ priv fn wire_length(n: u64) -> u32 fails { Problem } {
 /// Writes the start of a value of the dynamic type: an array with the type and the
 /// value.
 priv fn write_type(mut w: msgpack.Writer, ty: cty.Type) fails { Problem } {
-    let json = ty.to_json()
+    let json = ty.to_json() catch { e => fail problem(e.message) }
     w.write_array_len(2)
     w.write_bin(json) ?? { fail problem(TOO_LONG) }
 }

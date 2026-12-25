@@ -1,45 +1,91 @@
 /// The parser of expressions.
+///
+/// It is one loop, [[parse_nodes]], over a [[ParseState]]. A construct with an
+/// expression in it adds a [[Pending]] to a `Vec` and starts that expression.
+/// Thus nested source does not use the stack. A new construct is a new case of
+/// `Pending`, which its term adds in [[parse_term]], and [[finish]] ends it.
 namespace hcl
 
-/// A construct that waits for the expression in it. A nested construct adds
-/// one of these to a `Vec`, and does not use the stack.
+/// A construct that waits for something in it.
 @derive(Copy)
 priv enum Pending {
+    /// An expression waits for its operands. This is below all the others of
+    /// the expression. `start` is its first token, and `before` is the number of
+    /// diagnostics before it.
+    Expression { start: Span, before: u64 },
+    /// `-` or `!`, which waits for its operand.
+    Unary { op: UnaryOperator, symbol: Span },
+    /// A left operand and an operator, which wait for the right operand.
+    Binary { left: u64, op: BinaryOperator, before: u64 },
+    /// A condition and `?`, which wait for the first result.
+    FirstResult { condition: u64, start: Span, before: u64 },
+    /// All up to `:`, which waits for the second result.
+    SecondResult { condition: u64, yes: u64, start: Span, before: u64 },
     /// An opening parenthesis, and the number of diagnostics before it.
     Parentheses { open: Token, before: u64 },
+    /// A value and an opening bracket, which wait for the key.
+    Key { of: StepsOf, open: Span, before: u64 },
 }
 
-/// What the parser finds at the start of an expression.
+/// What the parser does next.
 @derive(Copy)
-priv enum Term {
-    /// The index of a finished node.
-    Done { node: u64 },
-    /// A construct that has another expression in it.
-    Open { pending: Pending },
+priv enum ParseState {
+    /// Reads a term.
+    Start,
+    /// Reads the steps after a finished term, such as `.a` or `[0]`.
+    Term { node: u64 },
+    /// Gives an operand, with its steps, to the operator that waits for it.
+    Operand { node: u64 },
+    /// Gives a whole expression to the construct that waits for it.
+    Whole { node: u64 },
 }
 
 /// Parses an expression, and takes its nodes from the parser.
 priv fn read_expression(mut p: Parser) -> Expression from {} {
+    p.expression_from = p.diagnostics.items.len()
     let root = parse_nodes(mut p)
-    Expression { filename: p.filename.clone(), nodes: std.mem.take(mut p.nodes), root }
+    let errors: Vec<Diagnostic> = []
+    if std.mem.replace(mut p.syntax_errors, false) { for i in p.expression_from..p.diagnostics.items.len() { errors.push(p.diagnostics.items[i].clone()) } }
+    Expression { filename: p.filename.clone(), nodes: take_nodes(mut p), root, errors }
+}
+
+/// Takes the nodes of the current expression. A small expression gets a list
+/// without spare space, because a file can have many of them.
+priv fn take_nodes(mut p: Parser) -> Vec<Node> from {} {
+    let n = p.nodes.len()
+    if n > 64 { return std.mem.take(mut p.nodes) }
+    let out = Vec.with_capacity<Node>(n)
+    for node in move std.mem.take(mut p.nodes) { out.push(node) }
+    out
 }
 
 /// Parses an expression, and gives the index of its node.
 priv fn parse_nodes(mut p: Parser) -> u64 {
     let waiting: Vec<Pending> = []
+    let state = start_expression(p, mut waiting)
     while true {
-        let node = match parse_term(mut p) {
-            .Open { pending } => {
-                waiting.push(pending)
-                continue
+        state = match state {
+            .Start => parse_term(mut p, mut waiting),
+            .Term { node } => parse_steps(mut p, mut waiting, new_steps(p, node)),
+            .Operand { node } => finish_operand(mut p, mut waiting, node),
+            .Whole { node } => {
+                let .Some(pending) = waiting.try_pop() else { return node }
+                finish(mut p, mut waiting, pending, node)
             },
-            .Done { node } => node,
         }
-        while (try waiting.pop()) is .Ok(pending) { node = finish(mut p, pending, node) }
-        return node
     }
     0
 }
+
+/// Starts an expression in the construct on top of `waiting`.
+priv fn start_expression(p: Parser, mut waiting: Vec<Pending>) -> ParseState {
+    waiting.push(Pending.Expression { start: peek(p).span, before: p.diagnostics.items.len() })
+    .Start
+}
+
+/// Whether the part of the source after the first `before` diagnostics has an
+/// error, and the place after it is not a good one to go on.
+priv fn is_lost(p: Parser, before: u64) -> bool { p.recovery && p.diagnostics.items.len() > before }
 
 /// Adds a node, and gives its index.
 priv fn add_node(mut p: Parser, span: Span, move kind: NodeKind) -> u64 {
@@ -47,17 +93,23 @@ priv fn add_node(mut p: Parser, span: Span, move kind: NodeKind) -> u64 {
     p.nodes.len() - 1
 }
 
-priv fn add_literal(mut p: Parser, span: Span, move v: cty.Value) -> Term { .Done { node: add_node(mut p, span, .Literal(move v)) } }
+priv fn add_literal(mut p: Parser, span: Span, move v: cty.Value) -> ParseState { .Term { node: add_node(mut p, span, .Literal(move v)) } }
 
 /// Parses an expression without operators, or the start of one that has another
 /// expression in it.
-priv fn parse_term(mut p: Parser) -> Term {
+priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
     let start = peek(p)
     match start.kind {
         .OParen => {
             let _ = read(mut p)
             p.newlines.push(false)
-            return .Open { pending: .Parentheses { open: start, before: p.diagnostics.items.len() } }
+            waiting.push(Pending.Parentheses { open: start, before: p.diagnostics.items.len() })
+            return start_expression(p, mut waiting)
+        },
+        .Minus | .Bang => {
+            let _ = read(mut p)
+            waiting.push(Pending.Unary { op: if start.kind == .Bang { .Not } else { .Negate }, symbol: start.span })
+            return .Start
         },
         .NumberLit => {
             let _ = read(mut p)
@@ -65,14 +117,11 @@ priv fn parse_term(mut p: Parser) -> Term {
         },
         .Ident => {
             let _ = read(mut p)
-            if !(peek(p).kind is .OParen | .DoubleColon) {
-                let name = text_of(p, start)
-                if name == "true" || name == "false" { return add_literal(mut p, start.span, cty.Value.bool(name == "true")) }
-                if name == "null" { return add_literal(mut p, start.span, cty.Value.null(.Dynamic)) }
-            }
+            if !(peek(p).kind is .OParen | .DoubleColon) { return name_term(mut p, start) }
             unsupported(mut p, start.span)
         },
-        .OQuote | .OHeredoc | .Minus | .Bang | .OBrack | .OBrace => unsupported(mut p, start.span),
+        .OQuote | .OHeredoc => unsupported(mut p, start.span),
+        .OBrack | .OBrace => unsupported(mut p, start.span),
         .EOF => if !p.recovery { report(mut p, "Missing expression", "The source ends where an expression must start.", start.span) },
         _ => if !p.recovery { report(mut p, "Invalid expression", "An expression cannot start with this.", start.span) },
     }
@@ -82,31 +131,48 @@ priv fn parse_term(mut p: Parser) -> Term {
 }
 
 priv fn unsupported(mut p: Parser, span: Span) {
-    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser can read only numbers, true, false, null and parentheses.", span) }
+    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read strings, collections and function calls.", span) }
 }
 
-/// Finishes a construct with the expression in it, and gives the index of the
-/// node.
-priv fn finish(mut p: Parser, pending: Pending, inner: u64) -> u64 {
+/// The node for a name: a keyword or a variable.
+priv fn name_term(mut p: Parser, t: Token) -> ParseState {
+    let name = text_of(p, t)
+    if name == "true" || name == "false" { return add_literal(mut p, t.span, cty.Value.bool(name == "true")) }
+    if name == "null" { return add_literal(mut p, t.span, cty.Value.null(.Dynamic)) }
+    .Term { node: add_node(mut p, t.span, .Variable { name: move name, name_span: t.span, steps: [] }) }
+}
+
+/// Finishes a construct with the expression in it.
+priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner: u64) -> ParseState {
     match pending {
-        .Parentheses { open, before } => {
-            if p.diagnostics.items.len() > before {
-                // Go on after the closing parenthesis, where an expression can
-                // continue.
-                recover(mut p, .CParen)
-                let _ = p.newlines.pop() ?? true
-                return inner
-            }
-            let close = peek(p)
-            if close.kind != .CParen {
-                report_in(mut p, "Unbalanced parentheses", "A closing parenthesis must end the expression.", close.span, .Some(open.span.to(close.span)))
-                p.recovery = true
-            }
-            let _ = read(mut p)
-            let _ = p.newlines.pop() ?? true
-            add_node(mut p, open.span.to(close.span), .Parentheses { inner })
+        .Parentheses { open, before } => finish_parentheses(mut p, open, before, inner),
+        .Key { of, open, before } => finish_key(mut p, mut waiting, of, open, before, inner),
+        .FirstResult { condition, start, before } => finish_first_result(mut p, mut waiting, condition, start, before, inner),
+        .SecondResult { condition, yes, start, before } => {
+            if is_lost(p, before) { return .Whole { node: condition } }
+            let span = start.to(p.nodes[inner].span)
+            .Whole { node: add_node(mut p, span, .Conditional { condition, yes, no: inner }) }
         },
+        // These wait for an operand, so finish_operand ends them.
+        .Expression { .. } | .Unary { .. } | .Binary { .. } => .Whole { node: inner },
     }
+}
+
+priv fn finish_parentheses(mut p: Parser, open: Token, before: u64, inner: u64) -> ParseState {
+    if p.diagnostics.items.len() > before {
+        // Go on after the closing parenthesis, where an expression can continue.
+        recover(mut p, .CParen)
+        let _ = p.newlines.pop() ?? true
+        return .Term { node: inner }
+    }
+    let close = peek(p)
+    if close.kind != .CParen {
+        report_in(mut p, "Unbalanced parentheses", "A closing parenthesis must end the expression.", close.span, .Some(open.span.to(close.span)))
+        p.recovery = true
+    }
+    let _ = read(mut p)
+    let _ = p.newlines.pop() ?? true
+    .Term { node: add_node(mut p, open.span.to(close.span), .Parentheses { inner }) }
 }
 
 /// The value of a number, or an unknown number with an error.

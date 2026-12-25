@@ -15,7 +15,7 @@ priv fn show_tree(move root: Body) -> str fails { cty.Error, cty.TooManyDigits }
         rows.push("body ${show_range(body.range())} ${show_range(body.end_range())}")
         for a in body.attributes() {
             let ranges = [a.range(), a.name_range(), a.equals_range(), a.expression().range()]
-            rows.push("attribute ${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value().value)?}")
+            rows.push("attribute ${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value(EvalContext.new()).value)?}")
         }
         let Body { blocks, .. } = move body
         for b in move blocks {
@@ -40,7 +40,7 @@ test "blocks, labels, ranges and diagnostics agree with Go" {
             assert "${f[1]} ${show_tree(move tree)?}" == "${f[1]} ${f[3]}"
             rows = rows + 1
         }
-        assert rows == 1881
+        assert rows == 1998
     }
 }
 
@@ -68,6 +68,6 @@ test "the blocks, the attribute and the expression at each byte agree with Go" {
             assert "${f[2]} ${std.text.join(list, ";")}" == "${f[2]} ${f[3]}"
             rows = rows + 1
         }
-        assert rows == 370
+        assert rows == 394
     }
 }

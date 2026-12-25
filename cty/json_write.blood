@@ -1,0 +1,131 @@
+/// Values as JSON.
+namespace cty
+
+/// A value that a loop writes.
+@derive(Copy)
+priv struct OpenJsonValue {
+    value: ValueView,
+    /// The type that the reader will know, or none if that is the dynamic type.
+    want: Option<view Type>,
+    /// The place of the first value in this one that is not written.
+    next: u64,
+}
+
+/// The value as JSON, as go-cty writes it. [[Value.from_json]] reads it again if
+/// it gets the same type.
+///
+/// JSON has fewer types than cty, so the reader must know the type. If `ty` is
+/// the dynamic type, or has it in a part, the JSON for that part is an object
+/// with the value and its type. Use [[Value.type_of]] for JSON without types, such
+/// as [[Value.from_untyped_json]] reads.
+///
+/// A value that does not have the type converts to it first. The value must be
+/// known and have no marks at any depth. An infinity has no JSON, and neither has a
+/// capsule: replace it first, for example with [[Value.transform]]. The path of
+/// the error is the one of the first part with a problem. In it, the key of an element
+/// of a set is unknown.
+pub fn Value.to_json(v: Value, ty: Type) -> str fails { PathError } {
+    if conforms(v.ty, ty) { return written_json(v.as_view(), ty)? }
+    let converted = v.clone().convert(ty)?
+    written_json(converted.as_view(), ty)?
+}
+
+priv fn written_json(move v: ValueView, ty: Type) -> str fails { PathError } {
+    let out = ""
+    let open: Vec<OpenJsonValue> = []
+    // The number of steps to the value that is written with its type, if there is
+    // one. A value in it has its type already, so this does not repeat in it.
+    let typed: Option<u64> = .None
+    let own_type = ""
+    let at = OpenJsonValue { value: v, want: view_type(ty), next: 0 }
+    while true {
+        if at.value.is_marked() { fail json_problem(open, typed, "value has marks, so it cannot be serialized as JSON") }
+        if !at.value.is_known() { fail json_problem(open, typed, "value is not known") }
+        if at.want.is_none() && at.value.ty.is_some() {
+            // As in Go, a type without JSON is the first problem of the value.
+            if at.value.ty is .Some(own) { own_type = own.to_json() catch { e => fail json_problem(open, typed, "failed to serialize type: $e") } }
+            typed = .Some(open.len())
+            out.push("{\"value\":")
+            at.want = at.value.ty
+        }
+        write_json_start(mut out, at.value) catch { e => fail json_problem(open, typed, e.message) }
+        open.push(at)
+        while open.len() > 0 {
+            let last = open.len() - 1
+            let done = open[last]
+            if done.next < child_count(done.value) { break }
+            write_json_end(mut out, done.value)
+            if typed == .Some(last) {
+                out.push(",\"type\":")
+                out.push(own_type)
+                out.push("}")
+                typed = .None
+            }
+            let _ = open.try_pop()
+        }
+        if open.len() == 0 { return out }
+        let last = open.len() - 1
+        let i = open[last].next
+        open[last].next = i + 1
+        let around = open[last]
+        if i > 0 { out.push(",") }
+        write_json_name(mut out, around.value, i)
+        at = OpenJsonValue { value: child_at(around.value, i), want: match around.want { .Some(t) => type_at(t, i), .None => .None }, next: 0 }
+    }
+    out
+}
+
+/// The error about the value that the loop is at.
+///
+/// The key of a step into a set is an unknown value, as in [[Value.from_json]]. In
+/// Go it is the element, which needs memory for the square of the number of nested
+/// sets here.
+priv fn json_problem(open: [OpenJsonValue], typed: Option<u64>, message: str) -> PathError {
+    // As in Go, the path stops at the value that is written with its type.
+    let n = typed ?? open.len()
+    let steps = Vec.with_capacity<PathStep>(n)
+    for i in 0..n {
+        let v = open[i]
+        let step = trail_step(v.value, v.next - 1)
+        steps.push(if step.kind is .Member { PathStep.Index(Value.unknown(.Dynamic)) } else { owned_step(step, v.value) })
+    }
+    PathError { path: Path { steps: move steps }, message: if typed.is_some() { "failed to serialize value: $message" } else { message.clone() } }
+}
+
+/// Writes a value without parts, or the start of one that can have some.
+priv fn write_json_start(mut out: str, v: ValueView) fails { JsonError } {
+    let .Stored(d) = v.data else { out.push("null"); return }
+    match d {
+        .Str(s) => write_json_string(mut out, s),
+        .Num(n) => {
+            if n.is_infinite() { fail JsonError { message: "cannot serialize infinity as JSON" } }
+            out.push(n.to_text() ?? { fail JsonError { message: "the number has too many digits" } })
+        },
+        .Boolean(b) => out.push(if b { "true" } else { "false" }),
+        .Items(_) => out.push(if v.ty is .Some(.Object { .. }) { "{" } else { "[" }),
+        .Entries { .. } => out.push("{"),
+        .Members { .. } => out.push("["),
+        .Capsule(_) => {
+            let .Some(ty) = v.ty else { return }
+            fail JsonError { message: "cannot JSON-serialize ${ty.name()}" }
+        },
+        _ => out.push("null"),
+    }
+}
+
+priv fn write_json_end(mut out: str, v: ValueView) {
+    let .Stored(d) = v.data else { return }
+    match d {
+        .Items(_) => out.push(if v.ty is .Some(.Object { .. }) { "}" } else { "]" }),
+        .Entries { .. } => out.push("}"),
+        .Members { .. } => out.push("]"),
+        _ => (),
+    }
+}
+
+/// Writes the name of an element of a map or of an attribute.
+priv fn write_json_name(mut out: str, v: ValueView, i: u64) {
+    // Blood 0.0.22 copies the names if one pattern goes through the option too.
+    if v.ty is .Some(ty) { if ty is .Object { names, .. } { write_json_string(mut out, names[i]); out.push(":"); return } }
+    if v.data is .Stored(d) { if d is .Entries { keys, .. } { write_json_string(mut out, keys[i]); out.push(":") } }
+}

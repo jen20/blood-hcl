@@ -57,7 +57,7 @@ priv fn long_value(kind: str, n: u64) -> cty.Value fails { cty.ElementsError } {
 priv fn result_of(f: [str]) -> str fails { std.Malformed, std.Overflow, cty.JsonError, cty.PathError, cty.NotANumber, cty.ElementsError, cty.RefineError } {
     if f[0] == "encode" { return encoded_text(decode(unhex(f[1])?, .Dynamic)?, cty.Type.from_json(f[2])?) }
     if f[0] == "decode" { return decoded_text(unhex(f[1])?, cty.Type.from_json(f[2])?) }
-    if f[0] == "implied" { return match try implied_type(unhex(f[1])?) { .Ok(t) => t.to_json(), .Err(_) => "error" } }
+    if f[0] == "implied" { return match try implied_type(unhex(f[1])?) { .Ok(t) => t.to_json() ?? "error", .Err(_) => "error" } }
     if f[0] == "number" { return encoded_text(cty.Value.number(cty.Number.parse(f[1])?), .Number) }
     if f[0] == "prefix" {
         let text = std.text.from_utf8(unhex(f[1])?)?
@@ -201,4 +201,11 @@ test "a capsule can only be null or unknown" {
     assert e.message == "capsule types not supported for msgpack encoding"
     assert e.path == cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0)))
     assert message_of("01", ty)? == " a value of a capsule type cannot be read"
+}
+
+test "a type with a capsule in it has no JSON for a dynamic value" {
+    let v = cty.Value.null(.List(.Capsule("widget")))
+    let .Err(e) = try encode(cty.Value.tuple([move v]), .Tuple([.Dynamic])) else { assert false; return }
+    assert e.message == "type not allowed: widget"
+    assert e.path == cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0)))
 }

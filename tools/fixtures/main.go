@@ -54,6 +54,7 @@ func main() {
 		"containers.tsv":     containers,
 		"conversions.tsv":    conversions,
 		"functions.tsv":      functions,
+		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
 		"msgpack.tsv":        messagePack,
 		"numbers.tsv":        numbers,

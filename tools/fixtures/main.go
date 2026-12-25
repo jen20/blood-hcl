@@ -13,11 +13,13 @@
 // the directory ../../hcl/testdata.
 //
 // With the flag -edits SEED it writes only the random changes of files, with that
-// seed, for the directory ../../hcl/write/testdata.
+// seed, for the directory ../../hcl/write/testdata. The flag -literals SEED does the
+// same for the random values and structs.
 package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -36,13 +38,23 @@ func main() {
 	syntax := flag.Bool("hcl", false, "write the tables and the results of HCL")
 	only := flag.String("only", "", "write only the file with this name, such as numbers.tsv")
 	edits := flag.Int64("edits", 0, "write only the random changes of files, with this seed")
+	literals := flag.Int64("literals", 0, "write only the random values and structs, with this seed")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		log.Fatal("usage: fixtures [-nfc | -hcl | -edits SEED | -only NAME] DIR")
+		log.Fatal("usage: fixtures [-nfc | -hcl | -edits SEED | -literals SEED | -only NAME] DIR")
 	}
 	dir := flag.Arg(0)
 	if *edits != 0 {
 		if err := writeFile(filepath.Join(dir, "edits.tsv"), hclEdits(*edits, 1500)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *literals != 0 {
+		if err := errors.Join(
+			writeFile(filepath.Join(dir, "values.tsv"), hclValues(*literals, 1500)),
+			writeFile(filepath.Join(dir, "encodings.tsv"), hclEncodings(*literals, 60)),
+		); err != nil {
 			log.Fatal(err)
 		}
 		return

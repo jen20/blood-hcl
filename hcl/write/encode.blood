@@ -1,0 +1,96 @@
+/// Structs of the caller as attributes and blocks.
+namespace hcl.write
+
+/// A new file with the attributes and blocks of a struct with
+/// `@derive(hcl.Decode)`.
+///
+/// ```blood
+/// let file = hcl.write.File.from_struct<Config>(config)?
+/// let src = file.to_formatted_bytes()
+/// ```
+///
+/// [[hcl.Decode]] says what each field writes. The labels of the struct itself
+/// have no place in a file. To write them, use [[File.append_struct]].
+///
+/// The layout is that of Go: a blank line comes before the blocks of each field
+/// that has some, and before an attribute that comes directly after a block.
+pub fn File.from_struct<T: hcl.Decode + std.Storable>(x: T) -> File from {} fails { hcl.EncodeError } {
+    let all = hcl.encode<T>(x)?
+    let texts = literals_of(all)?
+    let f = File.new()
+    // The file has its body and the names are good, so there is no `EditError`.
+    let _ = try write_struct(mut f, f.body(), all, move texts)
+    f
+}
+
+/// Replaces the contents of a body with the attributes and blocks of a struct.
+/// See [[File.from_struct]]. The labels of the struct write nothing.
+///
+/// If this fails, the body does not change.
+pub fn File.set_contents<T: hcl.Decode + std.Storable>(mut f: File, id: BodyId, x: T) fails { hcl.EncodeError, EditError } {
+    let _ = live(f.tree, id)?
+    let all = hcl.encode<T>(x)?
+    let texts = literals_of(all)?
+    write_struct(mut f, id, all, move texts)?
+}
+
+/// Adds a block with the labels, attributes and blocks of a struct at the end of
+/// the body. See [[File.from_struct]].
+///
+/// If this fails, the file does not change.
+pub fn File.append_struct<T: hcl.Decode + std.Storable>(mut f: File, id: BodyId, type_name: str, x: T) -> BlockId fails { hcl.EncodeError, EditError } {
+    let _ = live(f.tree, id)?
+    let all = hcl.encode<T>(x)?
+    let texts = literals_of(all)?
+    let block = f.append_block(id, type_name, all.bodies[0].labels)?
+    write_struct(mut f, f.block_body(block)?, all, move texts)?
+    block
+}
+
+/// The tokens of each attribute, in the order of the bodies. It also checks the
+/// names, so the write after this cannot fail in the middle.
+priv fn literals_of(all: hcl.EncodedStruct) -> Vec<Vec<Token>> from {} fails { hcl.EncodeError } {
+    let out: Vec<Vec<Token>> = []
+    for i in 0..all.bodies.len() {
+        for item in all.bodies[i].items {
+            match item {
+                .Attribute { name, value } => {
+                    if (try check_name(name)) is .Err(_) { fail all.error(i, name, .InvalidName) }
+                    out.push(literal_tokens(value) catch { error => fail all.error(i, name, .Value { error }) })
+                },
+                .Blocks { type_name, count, .. } => if count > 0 && (try check_name(type_name)) is .Err(_) { fail all.error(i, type_name, .InvalidName) },
+            }
+        }
+    }
+    out
+}
+
+priv fn write_struct(mut f: File, id: BodyId, all: hcl.EncodedStruct, move texts: Vec<Vec<Token>>) fails { EditError } {
+    f.clear(id)?
+    // A body comes before the bodies in it, so its place in the file is known.
+    let places: Vec<BodyId> = Vec.filled(all.bodies.len(), id)
+    let text: u64 = 0
+    for i in 0..all.bodies.len() {
+        let body = places[i]
+        let after_block = false
+        for item in all.bodies[i].items {
+            match item {
+                .Attribute { name, .. } => {
+                    if after_block { f.append_newline(body)? }
+                    after_block = false
+                    let _ = f.set_attribute(body, name, NewExpression.from_tokens(Tokens { items: std.mem.take(mut texts[text]) }))?
+                    text = text + 1
+                },
+                .Blocks { type_name, first, count } => {
+                    // As in Go, a field without blocks also ends the group of blocks.
+                    after_block = count > 0
+                    if count > 0 { f.append_newline(body)? }
+                    for at in first..first + count {
+                        let block = f.append_block(body, type_name, all.bodies[at].labels)?
+                        places[at] = f.block_body(block)?
+                    }
+                },
+            }
+        }
+    }
+}

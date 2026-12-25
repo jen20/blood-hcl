@@ -54,6 +54,8 @@ pub enum EditError {
     /// The source cannot express this traversal: it has a splat, or a key that is
     /// not a known string or number.
     NoSyntax,
+    /// `...` needs an argument before it.
+    NoArgument,
 }
 
 impl std.Show for EditError {
@@ -66,6 +68,7 @@ impl std.Show for EditError {
             .InsideItself => out.push("a block cannot be in itself"),
             .DifferentLengths => out.push("the prefix and its replacement must have the same number of names"),
             .NoSyntax => out.push("the traversal has a step that is not a name, a string or a number"),
+            .NoArgument => out.push("a call without arguments has no last argument to expand"),
         }
     }
 }

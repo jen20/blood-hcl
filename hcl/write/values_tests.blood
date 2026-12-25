@@ -1,0 +1,172 @@
+/// The rows of hcl/write/testdata/values.tsv, which
+/// tools/fixtures/hclwrite_values.go describes.
+namespace hcl.write
+
+/// Reads the source of a value back, and converts it to the type that it had.
+priv fn read_literal(src: [u8], ty: cty.Type) -> cty.Value fails { hcl.Diagnostics, cty.PathError } {
+    let found = hcl.parse_expression(src, "", .initial()).get()?.value(.new()).get()?
+    (move found).convert(ty)?
+}
+
+/// Whether the value comes back from its source, also as a part of a file.
+priv fn reads_back(v: cty.Value) -> bool fails { hcl.Diagnostics, cty.PathError, EditError } {
+    if read_literal(Tokens.from_value(v)?.to_bytes(), v.type_of())? != v { return false }
+    let file = File.new()
+    let block = file.append_block(file.body(), "b", [])?
+    let _ = file.set_attribute(file.block_body(block)?, "a", NewExpression.from_value(v)?)?
+    for bytes in [file.to_bytes(), file.to_formatted_bytes()] {
+        let again = File.parse(bytes, "")?
+        let a = again.attributes(again.block_body(again.blocks(again.body())?[0])?)?[0]
+        if read_literal(again.expression_tokens(again.expression(a)?)?.to_bytes(), v.type_of())? != v { return false }
+    }
+    file.to_bytes() == file.to_formatted_bytes()
+}
+
+test "the source of a value agrees with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/values.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] != "sound" && f[0] != "wrong" { continue }
+            rows = rows + 1
+            let v = cty.Value.from_json(bytes_of(f[1]), .Dynamic)?
+            let src = Tokens.from_value(v)?.to_bytes()
+            // Go writes some keys without the necessary quotes.
+            if f[0] == "wrong" { wrong = wrong + 1; assert src != read_hex(f[2])? } else {
+                assert "$line\n${std.text.from_utf8_lossy(src)}" == "$line\n${std.text.from_utf8_lossy(read_hex(f[2])?)}"
+            }
+            assert "$line ${reads_back(v)?}" == "$line true"
+        }
+        assert rows > 1600
+        assert wrong > 20
+    }
+}
+
+test "expressions from their parts agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/values.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] == "sound" || f[0] == "wrong" { continue }
+            rows = rows + 1
+            let last = f.len() - 1
+            let first = read_hex(f[1])?.to_str()?
+            let parts: Vec<Tokens> = []
+            let start: u64 = if f[0] is "call" | "expand" { 2 } else { 1 }
+            for i in start..last { parts.push(Tokens.lex(read_hex(f[i])?)) }
+            let made = match f[0] {
+                "tuple" => Tokens.tuple(move parts),
+                "object" => {
+                    let items: Vec<ItemTokens> = []
+                    while parts.len() > 0 {
+                        let value = parts.pop()?
+                        items.push(ItemTokens { key: parts.pop()?, value })
+                    }
+                    items.reverse()
+                    Tokens.object(move items)
+                },
+                "call" => Tokens.call(first, move parts)?,
+                "expand" => Tokens.call_expanding(first, move parts)?,
+                "traversal" => Tokens.from_traversal(traversal(first)?)?,
+                "steps" => Tokens.from_steps(traversal(first)?.steps)?,
+                _ => fail std.NotFound {},
+            }
+            assert "$line\n$made" == "$line\n${std.text.from_utf8_lossy(read_hex(f[last])?)}"
+        }
+        assert rows > 350
+    }
+}
+
+priv fn refusal(v: cty.Value) -> Option<cty.PathError> from {} { match try Tokens.from_value(v) { .Ok(_) => .None, .Err(e) => .Some(move e) } }
+
+test "a value that has no source" {
+    let unknown = cty.Value.unknown(.String)
+    let secret = cty.Value.string("hunter2").with_mark("secret")
+    let number = cty.Value.number(cty.Number.parse("1e600000000")?)
+    let infinity = cty.Value.number(cty.Number.infinity(true))
+    let wide = cty.Value.number(cty.Number.parse_integer("1${"0".repeat(150)}1", 16)?)
+    let bad: Vec<(cty.Value, str)> = [
+        (wide, "the number has more digits than a number in a source can have"),
+        (unknown, "an unknown value cannot be written as source"),
+        (secret, "a value with marks cannot be written as source"),
+        (cty.Value.null(.String).with_mark("secret"), "a value with marks cannot be written as source"),
+        (cty.Value.list_of(.String, [])?.with_mark("secret"), "a value with marks cannot be written as source"),
+        (infinity, "an infinity cannot be written as source"),
+        (number, "the number has too many digits"),
+        (cty.Value.capsule("file", 1), "a capsule cannot be written as source"),
+    ]
+    for pair in bad {
+        let (v, message) = pair
+        assert refusal(v) == .Some(cty.PathError { path: .new(), message: message.clone() })
+        let object = cty.Value.object([("a", cty.Value.number(.zero())), ("b c", v.clone())])
+        let all = cty.Value.tuple([cty.Value.bool(true), cty.Value.map([("k", object)])?])
+        let path = cty.Path.new().index(cty.Value.number(.from_u64(1))).index(cty.Value.string("k")).attribute("b c")
+        assert refusal(all) == .Some(cty.PathError { path, message: message.clone() })
+        assert (try NewExpression.from_value(all)) is .Err(_)
+    }
+    // The element itself would be its own key.
+    let set = cty.Value.set([cty.Value.unknown(.Bool)])?
+    assert refusal(set) == .Some(cty.PathError { path: cty.Path.new().index(cty.Value.unknown(.Dynamic)), message: "an unknown value cannot be written as source" })
+    // A caller can decide to write a value that had marks.
+    let list = cty.Value.list([cty.Value.string("x").with_mark("secret")])?
+    let (plain, _) = list.unmark_deep()
+    assert "${Tokens.from_value(plain)?}" == "[\"x\"]"
+}
+
+test "bytes that are not valid UTF-8" {
+    let v = cty.Value.string_from_bytes(b"a\xFFb\xE2\x82")
+    assert "${Tokens.from_value(v)?}" == "\"a\u{FFFD}b\u{FFFD}\u{FFFD}\""
+    assert reads_back(v)?
+}
+
+test "names that the source cannot have" {
+    for bad in ["", "a b", "1", "a.b", "\u{FEFF}a", "a::"] { assert (try Tokens.identifier(bad)) is .Err(.InvalidName) }
+    for bad in ["", "a b", "a::", "::a", "a:::b"] {
+        assert (try Tokens.call(bad, [])) is .Err(.InvalidName)
+        assert (try Tokens.call_expanding(bad, [Tokens.lex(b"x")])) is .Err(.InvalidName)
+    }
+    assert (try Tokens.call_expanding("f", [])) is .Err(.NoArgument)
+    assert "${Tokens.identifier("a-b")?}" == "a-b"
+}
+
+test "a heredoc in the parts of an expression" {
+    let text = NewExpression.parse(b"<<E\nx\nE\n", "", .initial())?.to_tokens()
+    let one = Tokens.lex(b"1")
+    let same = "<<E\nx\nE\n"
+    assert "${Tokens.tuple([text.clone(), one.clone()])}" == "[<<E\nx\nE\n, 1]"
+    for all in [Tokens.tuple([text.clone(), one.clone(), text.clone()]), Tokens.call("f", [text.clone(), one.clone()])?, Tokens.call_expanding("f", [one.clone(), text.clone()])?, Tokens.object([ItemTokens { key: one.clone(), value: text.clone() }])] {
+        assert "$all".contains(same)
+        assert (try NewExpression.parse(all.to_bytes(), "", .initial())) is .Ok(_)
+    }
+}
+
+@derive(Copy)
+priv struct Random { state: u64 }
+
+/// A number from zero up to `n`.
+@overflow(wrap)
+priv fn next(mut r: Random, n: u64) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    (r.state >> 33) % n
+}
+
+test "numbers that are not from text" {
+    // In Go, the source of the first one has 23 zeros and is another number.
+    for (x, want) in [(1e23f64, "99999999999999991611392"), (-1e22, "-10000000000000000000000"), (1e-7, "0.0000001"), (0.1, "0.1"), (2251799813685249.5, "2251799813685249.5")] {
+        let v = cty.Value.number(cty.Number.from_f64(x) ?? cty.Number.zero())
+        assert "${Tokens.from_value(v)?}" == want
+        assert reads_back(v)?
+    }
+    for seed in [1u64, 2, 3] {
+        let r = Random { state: seed }
+        for _ in 0..300 {
+            // Any bits of a float.
+            let bits = (next(mut r, 1 << 31) << 33) ^ (next(mut r, 1 << 31) << 11) ^ next(mut r, 1 << 31)
+            let n = cty.Number.from_f64(std.f64.from_bits(bits)) ?? { continue }
+            if n.is_infinite() { continue }
+            let third = n.div(cty.Number.from_i64(3))?
+            for x in [n.clone(), third.clone(), third.trunc()] { assert "$bits ${reads_back(cty.Value.number(x.clone()))?}" == "$bits true" }
+        }
+    }
+}

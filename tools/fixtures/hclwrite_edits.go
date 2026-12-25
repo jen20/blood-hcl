@@ -325,8 +325,8 @@ func isSound(f *hclwrite.File, result []byte) bool {
 // with what they return, the source after them, and what is in the tree.
 //
 // The kind is "sound", "wrong" if Go writes a wrong source after one of the
-// changes, and there is then no source, or "cleared" if the last change removes the contents
-// of a body, and there is then no tree.
+// changes, or "cleared" if the last change removes the contents of a body, and
+// there is then no tree. The last source of a "wrong" row can still be right.
 func hclEdits(seed int64, count int) func(w *bufio.Writer) error {
 	return func(w *bufio.Writer) error {
 		rnd := rand.New(rand.NewSource(seed))
@@ -384,9 +384,6 @@ func writeRow(w *bufio.Writer, rnd *rand.Rand, f *hclwrite.File, source string) 
 		if !isSound(f, result) {
 			kind = "wrong"
 		}
-	}
-	if kind == "wrong" {
-		result = nil
 	}
 	// No row can end with a tab.
 	shown := cmp.Or(fmt.Sprintf("%x", tree), "-")

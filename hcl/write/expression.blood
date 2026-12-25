@@ -38,24 +38,7 @@ pub fn NewExpression.parse(src: [u8], filename: str, start: hcl.Pos) -> NewExpre
 /// An expression for a variable and its steps. The place of the traversal in its
 /// file has no effect.
 pub fn NewExpression.from_traversal(from: hcl.Traversal) -> NewExpression from {} fails { EditError } {
-    check_name(from.root)?
-    let items: Vec<Token> = [Token { kind: .Ident, bytes: bytes_of(from.root) }]
-    for s in from.steps {
-        match s {
-            .Attribute { name, .. } => {
-                check_name(name)?
-                items.push(Token { kind: .Dot, bytes: b".".to_vec() })
-                items.push(Token { kind: .Ident, bytes: bytes_of(name) })
-            },
-            .Index { key, .. } => {
-                items.push(Token { kind: .OBrack, bytes: b"[".to_vec() })
-                push_key(mut items, key)?
-                items.push(Token { kind: .CBrack, bytes: b"]".to_vec() })
-            },
-            .Splat { .. } => fail EditError.NoSyntax,
-        }
-    }
-    let e = NewExpression.from_tokens(Tokens { items })
+    let e = NewExpression.from_tokens(Tokens.from_traversal(from)?)
     let end = e.tree.nodes[e.root].to
     e.tree.nodes[e.root].to = 0
     let _ = append(mut e.tree, e.root, .Traversal, 0, end)
@@ -65,18 +48,6 @@ pub fn NewExpression.from_traversal(from: hcl.Traversal) -> NewExpression from {
 priv fn bytes_of(text: str) -> Vec<u8> from {} {
     let bytes: [u8] = text
     bytes.to_vec()
-}
-
-/// Adds the tokens of a key in brackets.
-priv fn push_key(mut out: Vec<Token>, key: cty.Value) fails { EditError } {
-    if (try key.as_str()) is .Ok(text) { push_quoted(mut out, text); return }
-    if (try key.as_number()) is .Err(_) { fail EditError.NoSyntax }
-    let text = key.clone().convert(.String) ?? { fail EditError.NoSyntax }
-    let digits = text.as_str() ?? { fail EditError.NoSyntax }
-    // An infinity has no digits, and the parser reads only literals without a sign
-    // as a key.
-    if !(digits[0..1] >= "0" && digits[0..1] <= "9") { fail EditError.NoSyntax }
-    out.push(Token { kind: .NumberLit, bytes: bytes_of(digits) })
 }
 
 /// The tokens of the expression.

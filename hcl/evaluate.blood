@@ -112,7 +112,7 @@ priv fn summary_at(ctx: EvalContext, t: Traversal, mut budget: u64) -> Option<Va
     let bare = end.unmark(mut marks)
     if !marks.is_empty() { return .Some(.Marked) }
     let summary = summary_of(bare)
-    let text = match summary { .Null(s) => s.len(), .Unknown(s) => s.len(), .Primitive(v) => (v.as_str() ?? "").len(), .Collection { type_name, .. } => type_name.len(), _ => 0 }
+    let text = match summary { .Null(s) => s.len(), .Unknown(s) => s.len(), .Capsule(s) => s.len(), .Primitive(v) => (v.as_str() ?? "").len(), .Collection { type_name, .. } => type_name.len(), _ => 0 }
     budget = budget.saturating_sub(text)
     .Some(summary)
 }
@@ -128,6 +128,7 @@ priv fn summary_of(move v: cty.ValueView) -> ValueSummary from {} {
         return .Object { attributes: names.len(), only }
     }
     if ty is .String | .Number | .Bool { return .Primitive(v.to_value()) }
+    if ty is .Capsule(name) { return .Capsule(name.clone()) }
     .Collection { type_name: ty.name(), elements: v.count() ?? 0 }
 }
 

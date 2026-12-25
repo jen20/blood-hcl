@@ -102,7 +102,7 @@ priv fn element_of(move v: cty.ValueView, key: cty.Value, move unknown: cty.Valu
     let .Some(ty) = bare.known_type() else { return unknown }
     if key.type_of() is .Dynamic { return unknown }
     if ty is .Set(_) { fail invalid_index("The elements of a set have no keys, so an expression can use only all of them together.") }
-    if ty is .String | .Number | .Bool { fail invalid_index("This value has no elements.") }
+    if !(ty is .List(_) | .Tuple(_) | .Map(_) || ty.is_object()) { fail invalid_index("This value has no elements.") }
     let want: cty.Type = if ty is .List(_) | .Tuple(_) { .Number } else { .String }
     let k = key.clone().convert(want) catch { e => fail invalid_index("The key does not fit this value: $e.") }
     if ty.is_object() {

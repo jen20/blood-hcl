@@ -30,6 +30,7 @@ priv fn show_summary(v: ValueSummary) -> str fails { cty.TooManyDigits, cty.Erro
         .Null(ty) => "null $ty",
         .Unknown(ty) => "unknown $ty",
         .Primitive(x) => program_for(x.as_view())?,
+        .Capsule(ty) => "capsule $ty",
         .Object { attributes, .. } => "object $attributes",
         .Collection { type_name, elements } => "$type_name $elements",
     }

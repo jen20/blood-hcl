@@ -24,6 +24,7 @@ priv fn Machine.step(mut m: Machine, word: str) fails { std.Malformed, std.Overf
     if word == "list" { let e = m.pop_type(); m.types.push(cty.Type.List(move e)); return }
     if word == "map" { let e = m.pop_type(); m.types.push(cty.Type.Map(move e)); return }
     if word == "set" { let e = m.pop_type(); m.types.push(cty.Type.Set(move e)); return }
+    if word.starts_with("capsule/") { m.types.push(.Capsule(word[8..].clone())); return }
     if word.starts_with("tuple/") {
         let types = m.pop_types(std.num.parse_u64(word[6..])?)
         m.types.push(cty.Type.Tuple(move types))
@@ -75,6 +76,10 @@ priv fn Machine.value_for(mut m: Machine, word: str) -> cty.Value fails { std.Ma
     if word.starts_with("#") { return cty.Value.set(m.pop_values(std.num.parse_u64(word[1..])?))? }
     if word.starts_with("x:") { return cty.Value.string_from_bytes(bytes_of_hex(word[2..])?) }
     if word.starts_with("mark/") { return (m.values.pop() ?? cty.Value.null(.Dynamic)).with_mark(word[5..]) }
+    if word.starts_with("c:") {
+        let parts = word.split(":")
+        return cty.Value.capsule(parts[1].clone(), std.num.parse_u64(parts[2])?)
+    }
     if word.starts_with("s:") { return cty.Value.string(word[2..].clone()) }
     if word.starts_with("n:") { return cty.Value.number(cty.Number.parse(word[2..])?) }
     let inner = word[1..word.len() - 1].clone()
@@ -120,6 +125,7 @@ priv fn type_word(t: cty.Type) -> str {
     if t is .List(_) { return "list" }
     if t is .Map(_) { return "map" }
     if t is .Set(_) { return "set" }
+    if t is .Capsule(name) { return "capsule/$name" }
     if t is .Tuple(types) { return "tuple/${types.len()}" }
     let .Some(names) = t.attribute_names() else { return t.name() }
     let marked: Vec<str> = []
@@ -154,8 +160,9 @@ priv fn value_word(move v: cty.ValueView) -> (str, bool) fails { cty.TooManyDigi
     if (try v.as_str()) is .Ok(s) { return (string_word(s), false) }
     if (try v.as_number()) is .Ok(n) { return ("n:${n.to_text()?}", false) }
     if (try v.as_bool()) is .Ok(b) { return ("$b", false) }
-    let n = v.count()?
     let .Some(ty) = v.known_type() else { return ("?", false) }
+    if ty is .Capsule(name) { return ("c:$name:${v.as_capsule(name)?}", false) }
+    let n = v.count()?
     let names: Vec<str> = []
     if ty is .Map(_) || ty.is_object() { for i in 0..n { names.push(v.key_at(i)?.as_str()?.to_owned()) } }
     let list = std.text.join(names, ",")

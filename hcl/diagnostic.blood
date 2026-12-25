@@ -51,7 +51,9 @@ pub enum ValueSummary {
     /// An object with this number of attributes. `only` is the name of the
     /// attribute if there is one.
     Object { attributes: u64, only: Option<str> },
-    /// Another value, with the name of its type and the number of its elements.
+    /// A capsule, with the name of its type.
+    Capsule(str),
+    /// A list, map, set or tuple, with the name of its type and the number of its elements.
     Collection { type_name: str, elements: u64 },
 }
 

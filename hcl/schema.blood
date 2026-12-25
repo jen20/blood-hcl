@@ -48,6 +48,15 @@ pub trait AnyBody {
 
     /// The place of an item that is missing, for diagnostics.
     fn missing_item_range(b: Self) -> Option<Range> from {}
+
+    /// Whether nothing is known about the contents of the body. A value that a
+    /// specification makes from several blocks is then unknown, if one of them has
+    /// such a body.
+    fn is_unknown(_b: Self) -> bool from {} { false }
+
+    /// Marks for the value that a specification makes from the body, if it is that
+    /// of a block in a list, tuple, set, map or object of blocks.
+    fn value_marks(_b: Self) -> cty.Marks from {} { cty.Marks.new() }
 }
 
 impl AnyBody for Body {

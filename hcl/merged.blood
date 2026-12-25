@@ -32,6 +32,12 @@ impl<B: AnyBody> AnyBody for Merged<B> {
     }
 
     fn missing_item_range(b: Merged<B>) -> Option<Range> { if b.bodies.len() > 0 { b.bodies[0].missing_item_range() } else { .None } }
+
+    // As in Go, only a body that is made from one other body can be unknown or
+    // have marks. That is always so for the bodies of the blocks.
+    fn is_unknown(b: Merged<B>) -> bool { b.bodies.len() == 1 && b.bodies[0].is_unknown() }
+
+    fn value_marks(b: Merged<B>) -> cty.Marks { if b.bodies.len() == 1 { b.bodies[0].value_marks() } else { cty.Marks.new() } }
 }
 
 /// Reads all the bodies. Only a partial read gives the rest.

@@ -1,0 +1,768 @@
+/// The second part of a decode: it makes a value from the bodies that
+/// [[read_all_bodies]] found.
+namespace hcl
+
+/// The result of a node.
+priv struct Decoded {
+    value: cty.Value,
+    /// A number from [[Problems]].
+    problems: u64,
+    /// Whether there is an error in `problems`.
+    failed: bool,
+    place: Place,
+    /// Whether the type of the value is the implied type of the node. This saves
+    /// making that type again.
+    exact: bool,
+}
+
+/// The source of a value. It is a reference, so that a node can give the place
+/// of a node in it without a copy.
+@derive(Copy)
+priv enum Place {
+    /// A constant has no source.
+    Nowhere,
+    /// The body does not have it.
+    Missing { body: u64 },
+    Attribute { body: u64, index: u64 },
+    Expression { node: u64 },
+    Label { body: u64, index: u64 },
+    Definition { body: u64 },
+}
+
+/// What the steps for one body do. See [[decode_region]].
+@derive(Copy)
+priv enum DecodeStep {
+    Visit(u64),
+    /// Makes the value from those of the nodes in it.
+    Finish(u64),
+    /// Decodes the other specification of a [[SpecNode.Default]] if the value of
+    /// the first one is null.
+    Choose { other: u64 },
+    /// Puts the problems of both together.
+    Replace,
+}
+
+/// The parts of a decode that do not change.
+@derive(Copy)
+priv struct DecodeInput {
+    spec: view Spec,
+    plans: view SpecPlans,
+    bodies: view Vec<ReadBody>,
+    context: view EvalContext,
+}
+
+priv struct DecodeState {
+    problems: Problems,
+    /// The results of the bodies in the current one, by the index of the body.
+    of_bodies: Vec<Option<Decoded>>,
+    /// The results of the nodes for the current body.
+    results: Vec<Decoded>,
+    types: FoundTypes,
+    /// What is left for [[describe_expression]].
+    budget: u64,
+    /// Whether the value of a variable has marks at any depth, by its name. This
+    /// has only the variables that [[uses_marks]] needed.
+    marked_variables: Map<str, bool>,
+}
+
+/// Whether an expression uses a variable with marks at any depth. The name of an
+/// attribute can come from a marked key, and an error about types can name it.
+/// The marks can be gone by then, so the value alone does not tell.
+priv fn uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState) -> bool {
+    for t in e.variables() {
+        if st.marked_variables.lookup(t.root) is .Some(known) {
+            if known { return true }
+            continue
+        }
+        let marked = if in.context.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
+        st.marked_variables.insert(t.root.clone(), marked)
+        if marked { return true }
+    }
+    false
+}
+
+/// Finds the source of a value. It is none for a constant.
+priv fn range_of(in: DecodeInput, p: Place) -> Option<Range> from {} {
+    match p {
+        .Nowhere => .None,
+        .Missing { body } => in.bodies[body].missing_item.clone(),
+        .Attribute { body, index } => .Some(in.bodies[body].attributes[index].expression.range()),
+        .Expression { node } => if in.spec.nodes[node] is .Expression { expression } { .Some(expression.range()) } else { .None },
+        .Label { body, index } => .Some(in.bodies[body].labels[index].span.in_file(in.bodies[body].filename)),
+        .Definition { body } => .Some(definition_of(in.bodies[body])),
+    }
+}
+
+priv fn definition_of(b: ReadBody) -> Range from {} { b.definition.in_file(b.filename) }
+
+/// Decodes all the bodies, and gives the result of the first one.
+priv fn decode_bodies<F: Functions, A: SpecActions>(in: DecodeInput, f: F, mut a: A, move problems: Problems) -> Outcome<cty.Value> from {} {
+    let state = DecodeState { problems, of_bodies: [], results: [], types: no_types(), budget: DESCRIPTION_BUDGET(), marked_variables: .new() }
+    for _ in 0..in.bodies.len() { state.of_bodies.push(.None) }
+    let at = in.bodies.len()
+    // The bodies in a body come after it.
+    while at > 0 {
+        at = at - 1
+        let read = in.bodies[at]
+        // The node around such a body decodes its attributes.
+        if in.plans.plans[read.plan].only_attributes { continue }
+        decode_region<F, A>(in, at, f, mut a, mut state)
+        let found = state.results.pop() ?? no_result(.Missing { body: at })
+        found.problems = join_problems(mut state.problems, read.problems, found.problems)
+        found.failed = found.failed || read.failed
+        state.of_bodies[at] = .Some(move found)
+    }
+    let .Some(whole) = std.mem.replace(mut state.of_bodies[0], .None) else { return Outcome { value: cty.Value.unknown(.Dynamic), diagnostics: .new() } }
+    Outcome { value: whole.value, diagnostics: Diagnostics { items: take_problems(mut state.problems, whole.problems) } }
+}
+
+priv fn no_result(place: Place) -> Decoded { Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place, exact: false } }
+
+/// Decodes one body. The result is then the last one in the list.
+priv fn decode_region<F: Functions, A: SpecActions>(in: DecodeInput, body: u64, f: F, mut a: A, mut st: DecodeState) {
+    let s = in.spec
+    let steps: Vec<DecodeStep> = [DecodeStep.Visit(in.plans.tops[in.bodies[body].plan])]
+    while (try steps.pop()) is .Ok(step) {
+        match step {
+            .Visit(node) => match s.nodes[node] {
+                .Object { parts, .. } | .Tuple { parts } => {
+                    steps.push(DecodeStep.Finish(node))
+                    for i in 0..parts.len() { steps.push(DecodeStep.Visit(parts[parts.len() - 1 - i])) }
+                },
+                .Default { primary, other } => {
+                    steps.push(DecodeStep.Choose { other })
+                    steps.push(DecodeStep.Visit(primary))
+                },
+                .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => {
+                    steps.push(DecodeStep.Finish(node))
+                    steps.push(DecodeStep.Visit(wrapped))
+                },
+                _ => {
+                    let found = decode_node<F, A>(in, body, node, f, mut a, mut st)
+                    st.results.push(move found)
+                },
+            },
+            .Finish(node) => {
+                let found = finish_node<A>(in, body, node, mut a, mut st)
+                st.results.push(move found)
+            },
+            .Choose { other } => {
+                let n = st.results.len()
+                if st.results[n - 1].value.is_null() {
+                    steps.push(DecodeStep.Replace)
+                    steps.push(DecodeStep.Visit(other))
+                }
+            },
+            .Replace => {
+                let second = st.results.pop() ?? { break }
+                let first = st.results.pop() ?? { break }
+                let problems = join_problems(mut st.problems, first.problems, second.problems)
+                st.results.push(Decoded { problems, failed: first.failed || second.failed, place: first.place, exact: false, ..second })
+            },
+        }
+    }
+}
+
+/// The unknown value for a node that has an error.
+priv fn failed_result<A: SpecActions>(in: DecodeInput, node: u64, problems: u64, place: Place, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    Decoded { value: cty.Value.unknown(plain_type<A>(in, node, mut a, mut st)), problems, failed: true, place, exact: true }
+}
+
+/// The implied type of a node, without optional attributes.
+priv fn plain_type<A: SpecActions>(in: DecodeInput, node: u64, mut a: A, mut st: DecodeState) -> cty.Type from {} {
+    implied_type_at<A>(in.spec, node, mut st.types, mut a).without_optional_attributes()
+}
+
+/// Adds an error to a result.
+priv fn reject(mut d: Decoded, mut p: Problems, move error: Diagnostic) {
+    d.problems = add_problem(mut p, d.problems, move error)
+    d.failed = true
+}
+
+/// Decodes a node that has no other nodes for the same body in it.
+priv fn decode_node<F: Functions, A: SpecActions>(in: DecodeInput, body: u64, node: u64, f: F, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let read = in.bodies[body]
+    match in.spec.nodes[node] {
+        .Attribute { name, ty, .. } => {
+            let .Some(i) = read.found[in.plans.places[node]] else {
+                // If the attribute is required, the read of the body gave the error.
+                return Decoded { value: cty.Value.null(ty.without_optional_attributes()), problems: 0, failed: false, place: .Missing { body }, exact: true }
+            }
+            attribute_value<F, A>(in, .Attribute { body, index: i }, read.attributes[i], AttributeUse { ty, name, of_block: false }, f, mut a, mut st)
+        },
+        .Constant { value } => Decoded { value: value.clone(), problems: 0, failed: false, place: .Nowhere, exact: true },
+        .Expression { expression } => {
+            let Outcome { value, diagnostics } = expression.value_with<F>(in.context, f)
+            let failed = diagnostics.has_errors()
+            Decoded { value, problems: add_problems(mut st.problems, 0, move diagnostics), failed, place: .Expression { node }, exact: false }
+        },
+        .Label { index, .. } => {
+            // The body has all the labels, because the schema asks for them. The
+            // plan has a limit for the index, so the sum cannot overflow.
+            let i = in.plans.first_label[read.plan] + index
+            if i >= read.labels.len() { return Decoded { value: cty.Value.unknown(.String), problems: 0, failed: false, place: .Definition { body }, exact: true } }
+            Decoded { value: cty.Value.string(read.labels[i].text), problems: 0, failed: false, place: .Label { body, index: i }, exact: true }
+        },
+        .Block { type_name, required, .. } => decode_block<A>(in, body, node, type_name, required, mut a, mut st),
+        .Sequence { kind, type_name, content, count } => decode_sequence<A>(in, body, node, SequenceUse { kind, type_name, content, count }, mut a, mut st),
+        .Keyed { kind, type_name, content, labels } => decode_keyed<A>(in, body, node, KeyedUse { kind, type_name, content, depth: labels.len() }, mut a, mut st),
+        .BlockAttributes { type_name, element, required } => decode_block_attributes<F, A>(in, body, node, type_name, element, required, f, mut a, mut st),
+        // The others are in [[finish_node]].
+        _ => no_result(.Missing { body }),
+    }
+}
+
+/// How a specification uses an attribute.
+@derive(Copy)
+priv struct AttributeUse {
+    ty: view cty.Type,
+    /// The name of the attribute or, if `of_block` is true, the type of its block.
+    name: view str,
+    of_block: bool,
+}
+
+priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Place, given: Attribute, how: AttributeUse, f: F, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let e = given.expression
+    if how.ty is .Capsule(name) {
+        if A.decode_expression(mut a, name, e, in.context) is .Some(Outcome { value, diagnostics }) {
+            let failed = diagnostics.has_errors()
+            let exact = value.type_of() == how.ty
+            return Decoded { value, problems: add_problems(mut st.problems, 0, move diagnostics), failed, place, exact }
+        }
+    }
+    let Outcome { value, diagnostics } = e.value_with<F>(in.context, f)
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: diagnostics.has_errors(), place, exact: !(how.ty is .Dynamic) }
+    out.problems = add_problems(mut st.problems, 0, move diagnostics)
+    if how.ty is .Dynamic { out.value = move value; return out }
+    let has_marks = value.contains_marks()
+    out.value = value.convert(how.ty) catch {
+        err => {
+            let hides = has_marks || uses_marks(in, e, mut st)
+            let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
+            // Without the reason, this is what the type says.
+            let reason = if hides { "${how.ty.constraint_name()} required" } else { "$err" }
+            let detail = if how.of_block { "Invalid value for attribute of \"${how.name}\" block: $reason." } else { "Inappropriate value for attribute \"${how.name}\": $reason." }
+            let evaluated = describe_expression(e, new_scope(in.context), e.root, mut st.budget)
+            let range = e.range()
+            reject(mut out, mut st.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(range.clone()), context: .Some(given.name_range().to(range)), evaluated: .Some(evaluated) })
+            cty.Value.unknown(how.ty.without_optional_attributes())
+        }
+    }
+    // A part of the dynamic type takes the type of the value.
+    if has_dynamic_type(how.ty) { out.exact = false }
+    out
+}
+
+/// Takes the result of the body of a block.
+priv fn take_body(mut st: DecodeState, body: u64) -> Decoded from {} {
+    match std.mem.replace(mut st.of_bodies[body], .None) { .Some(d) => d, .None => no_result(.Missing { body }) }
+}
+
+/// The errors about the only block of a type. `place` gets the place of a node
+/// without a block.
+priv fn only_block(in: DecodeInput, body: u64, node: u64, type_name: str, required: bool, mut p: Problems) -> (Option<u64>, u64) from {} {
+    let read = in.bodies[body]
+    let r = in.plans.places[node]
+    let all = read.blocks[r]
+    if all.len() == 0 {
+        if !required { return (.None, 0) }
+        return (.None, new_problem(mut p, schema_error("Missing $type_name block", "A block of type \"$type_name\" is required here.", read.missing_item.clone())))
+    }
+    if read.repeated.lookup(r) is .Some(other) {
+        let detail = "Only one block of type \"$type_name\" is allowed. Previous definition was at ${definition_of(in.bodies[all[0]])}."
+        return (.Some(all[0]), new_problem(mut p, schema_error("Duplicate $type_name block", detail, .Some(other))))
+    }
+    (.Some(all[0]), 0)
+}
+
+priv fn decode_block<A: SpecActions>(in: DecodeInput, body: u64, node: u64, type_name: str, required: bool, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let (only, problems) = only_block(in, body, node, type_name, required, mut st.problems)
+    let .Some(child) = only else {
+        return Decoded { value: cty.Value.null(plain_type<A>(in, node, mut a, mut st)), problems, failed: problems != 0, place: .Missing { body }, exact: true }
+    }
+    let found = take_body(mut st, child)
+    found.failed = found.failed || problems != 0
+    found.problems = join_problems(mut st.problems, problems, found.problems)
+    found
+}
+
+/// The parts of a [[SpecNode.Sequence]].
+@derive(Copy)
+priv struct SequenceUse { kind: BlocksKind, type_name: view str, content: u64, count: BlockCount }
+
+priv fn decode_sequence<A: SpecActions>(in: DecodeInput, body: u64, node: u64, how: SequenceUse, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let read = in.bodies[body]
+    let blocks = read.blocks[in.plans.places[node]]
+    let type_name = how.type_name
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place: .Missing { body }, exact: false }
+    let values: Vec<cty.Value> = Vec.with_capacity(blocks.len())
+    let places: Vec<Place> = Vec.with_capacity(blocks.len())
+    let exact = true
+    for child in blocks {
+        let Decoded { value, problems, failed, place, exact: same } = take_body(mut st, child)
+        if places.len() == 0 { out.place = place }
+        out.problems = join_problems(mut st.problems, out.problems, problems)
+        out.failed = out.failed || failed
+        if in.bodies[child].unknown {
+            // As in Go, the blocks after this one do not count.
+            out.value = cty.Value.unknown(plain_type<A>(in, node, mut a, mut st))
+            out.exact = true
+            return out
+        }
+        exact = exact && same
+        values.push(value.with_marks(in.bodies[child].marks.clone()))
+        places.push(place)
+    }
+    let n = values.len()
+    let least = how.count.least
+    if n < least { reject(mut out, mut st.problems, schema_error("Insufficient $type_name blocks", "At least $least \"$type_name\" blocks are required.", read.missing_item.clone())) }
+    else if how.count.most is .Some(most) {
+        if n > most { reject(mut out, mut st.problems, schema_error("Too many $type_name blocks", "No more than $most \"$type_name\" blocks are allowed.", range_of(in, places[most]))) }
+    }
+    if how.kind == .Tuple { out.value = cty.Value.tuple(move values); return out }
+    if n == 0 {
+        out.value = empty_collection(plain_type<A>(in, node, mut a, mut st))
+        out.exact = true
+        return out
+    }
+    let first = values[0].type_of()
+    let same = exact
+    if !same {
+        same = true
+        for i in 1..n { if values[i].type_of() != first { same = false; break } }
+    }
+    match try collect(how.kind, move values, same) {
+        .Ok(v) => { out.value = move v; out.exact = exact },
+        .Err(err) => {
+            let summary = "Unconsistent argument types in $type_name blocks"
+            if first_index(err.path, n) is .Some(i) {
+                // The reason can have a name from a value with marks, so it is not here.
+                reject(mut out, mut st.problems, schema_error(summary, "Block with index $i has inconsistent argument types.", range_of(in, places[i])))
+            } else {
+                reject(mut out, mut st.problems, schema_error(summary, "Corresponding attributes in all blocks of this type must be the same.", range_of(in, places[0])))
+            }
+        },
+    }
+    out
+}
+
+/// Makes a list or set. `same` is whether the values have the same type.
+priv fn collect(kind: BlocksKind, move values: Vec<cty.Value>, same: bool) -> cty.Value from {} fails { cty.PathError } {
+    if !same {
+        let u = cty.Type.unify([v.type_of().to_owned() for v in values], .Unsafe) ?? { fail no_common_type() }
+        // This unifies the types again, but the result has the type of the elements
+        // only once, unlike the results of [[cty.Unified.convert]].
+        if !(u.ty is .Dynamic) { return cty.Value.tuple(move values).convert(if kind == .Set { .Set(.Dynamic) } else { .List(.Dynamic) })? }
+        // As in Go, the elements are then unknown.
+        for i in 0..values.len() { values[i] = u.convert(i, std.mem.replace(mut values[i], cty.Value.null(.Dynamic)))? }
+    }
+    if kind == .Set { cty.Value.set(move values) catch { _ => fail no_common_type() } } else { cty.Value.list(move values) catch { _ => fail no_common_type() } }
+}
+
+priv fn no_common_type() -> cty.PathError { cty.PathError { path: .new(), message: "the values must have the same type" } }
+
+/// The empty collection of a type, or an unknown value for any other type.
+priv fn empty_collection(move ty: cty.Type) -> cty.Value from {} {
+    let made: Option<cty.Value> = match move ty {
+        .List(e) => (try cty.Value.list_of(move e, [])).ok(),
+        .Set(e) => (try cty.Value.set_of(move e, [])).ok(),
+        .Map(e) => (try cty.Value.map_of(move e, [])).ok(),
+        _ => .None,
+    }
+    made ?? cty.Value.unknown(.Dynamic)
+}
+
+/// The index in the first step of a path, if it is less than `n`.
+priv fn first_index(p: cty.Path, n: u64) -> Option<u64> {
+    let steps = p.steps()
+    if steps.len() == 0 { return .None }
+    let .Index(key) = steps[0] else { return .None }
+    let .Ok(number) = (try key.as_number()) else { return .None }
+    let i = number.to_i64() ?? { return .None }
+    if i >= 0 && i.to_u64() < n { .Some(i.to_u64()) } else { .None }
+}
+
+/// The parts of a [[SpecNode.Keyed]].
+@derive(Copy)
+priv struct KeyedUse { kind: KeyedKind, type_name: view str, content: u64, depth: u64 }
+
+/// A map or object in a [[SpecNode.Keyed]], or an element of the last one of
+/// them. It comes after the one that it is in.
+priv struct KeyNode { parent: u64, key: str, value: Option<cty.Value>, elements: Vec<(str, cty.Value)> }
+
+priv fn decode_keyed<A: SpecActions>(in: DecodeInput, body: u64, node: u64, how: KeyedUse, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let blocks = in.bodies[body].blocks[in.plans.places[node]]
+    let type_name = how.type_name
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place: .Missing { body }, exact: false }
+    if blocks.len() > 0 { if st.of_bodies[blocks[0]] is .Some(first) { out.place = first.place } }
+    let tree: Vec<KeyNode> = [KeyNode { parent: 0, key: "", value: .None, elements: [] }]
+    let places: Map<(u64, str), u64> = .new()
+    let exact = how.kind == .Map
+    for child in blocks {
+        let block = in.bodies[child]
+        if block.unknown {
+            // As in Go, the blocks from this one on do not count.
+            out.value = cty.Value.unknown(plain_type<A>(in, node, mut a, mut st))
+            out.exact = true
+            return out
+        }
+        let Decoded { value, problems, failed, exact: same, .. } = take_body(mut st, child)
+        out.problems = join_problems(mut st.problems, out.problems, problems)
+        out.failed = out.failed || failed
+        // The body has all the labels, because the schema asks for them.
+        if block.labels.len() < how.depth { continue }
+        let at: u64 = 0
+        let is_new = false
+        for i in 0..how.depth {
+            let key = (at, block.labels[i].text.clone())
+            if places.lookup(key) is .Some(next) { at = next; is_new = false; continue }
+            places.insert(move key, tree.len())
+            tree.push(KeyNode { parent: at, key: block.labels[i].text.clone(), value: .None, elements: [] })
+            at = tree.len() - 1
+            is_new = true
+        }
+        if !is_new {
+            // The labels can come from a value with marks.
+            let labels = if block.marks.is_empty() { "" } else { " with the same labels" }
+            if block.marks.is_empty() { for l in block.labels { labels.push(" ${cty.quoted(l.text)}") } }
+            let detail = "A block for $type_name$labels was already defined. The $type_name labels must be unique."
+            reject(mut out, mut st.problems, schema_error("Duplicate $type_name block", detail, .Some(definition_of(block))))
+            continue
+        }
+        exact = exact && same
+        tree[at].value = .Some(value.with_marks(block.marks.clone()))
+    }
+    if tree.len() == 1 {
+        if how.kind == .Object { out.value = cty.Value.object([]); return out }
+        out.value = empty_collection(plain_type<A>(in, node, mut a, mut st))
+        out.exact = true
+        return out
+    }
+    while (try tree.pop()) is .Ok(next) {
+        let KeyNode { parent, key, value, elements } = move next
+        let whole = if value is .Some(v) { v } else {
+            // The labels of two blocks can differ and still be the same key,
+            // because a key is in NFC. The last block counts.
+            elements.reverse()
+            if how.kind == .Object { cty.Value.object(move elements) } else {
+                cty.Value.map(move elements) catch {
+                    cty.ElementsError.Empty | cty.ElementsError.Mixed { .. } => {
+                        let detail = "Corresponding attributes in all blocks of this type must be the same."
+                        reject(mut out, mut st.problems, schema_error("Unconsistent argument types in $type_name blocks", detail, range_of(in, out.place)))
+                        return out
+                    }
+                }
+            }
+        }
+        if tree.len() == 0 { out.value = move whole; break }
+        push_exact(mut tree[parent].elements, (key, whole))
+    }
+    out.exact = exact
+    out
+}
+
+priv fn decode_block_attributes<F: Functions, A: SpecActions>(in: DecodeInput, body: u64, node: u64, type_name: str, element: cty.Type, required: bool, f: F, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let (only, problems) = only_block(in, body, node, type_name, required, mut st.problems)
+    let whole = cty.Type.Map(element.without_optional_attributes())
+    let .Some(child) = only else { return Decoded { value: cty.Value.null(move whole), problems, failed: problems != 0, place: .Missing { body }, exact: true } }
+    let read = in.bodies[child]
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: join_problems(mut st.problems, problems, read.problems), failed: problems != 0 || read.failed, place: .Definition { body: child }, exact: true }
+    let n = read.attributes.len()
+    if n == 0 { out.value = empty_collection(move whole); return out }
+    let values: Vec<(str, cty.Value)> = Vec.with_capacity(n)
+    for i in 0..n {
+        let given = read.attributes[i]
+        let found = attribute_value<F, A>(in, .Attribute { body: child, index: i }, given, AttributeUse { ty: element, name: type_name, of_block: true }, f, mut a, mut st)
+        out.problems = join_problems(mut st.problems, out.problems, found.problems)
+        out.failed = out.failed || found.failed
+        out.exact = out.exact && found.exact
+        values.push((given.name.clone(), move found.value))
+    }
+    out.value = cty.Value.map(move values) catch {
+        cty.ElementsError.Empty | cty.ElementsError.Mixed { .. } => {
+            let detail = "The attributes of the \"$type_name\" block must have values of the same type."
+            reject(mut out, mut st.problems, schema_error("Invalid attribute values", detail, .Some(definition_of(read))))
+            out.exact = true
+            cty.Value.unknown(move whole)
+        }
+    }
+    out
+}
+
+/// Makes the result of a node from the results of the nodes in it.
+priv fn finish_node<A: SpecActions>(in: DecodeInput, body: u64, node: u64, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let missing = Place.Missing { body }
+    match in.spec.nodes[node] {
+        .Object { names, .. } => {
+            let (whole, values) = join_parts(mut st, names.len(), missing)
+            let pairs: Vec<(str, cty.Value)> = Vec.with_capacity(names.len())
+            let i: u64 = 0
+            for v in move values {
+                pairs.push((names[i].clone(), move v))
+                i = i + 1
+            }
+            Decoded { value: cty.Value.object(move pairs), ..whole }
+        },
+        .Tuple { parts } => {
+            let (whole, values) = join_parts(mut st, parts.len(), missing)
+            Decoded { value: cty.Value.tuple(move values), ..whole }
+        },
+        .Evaluate { expression, variable, .. } => {
+            let inner = st.results.pop() ?? no_result(missing)
+            if inner.failed { return fail_around<A>(in, node, inner, false, mut a, mut st) }
+            let Outcome { value, diagnostics } = A.evaluate(mut a, expression, variable, move inner.value)
+            let failed = diagnostics.has_errors()
+            Decoded { value, problems: add_problems(mut st.problems, inner.problems, move diagnostics), failed, place: inner.place, exact: false }
+        },
+        .Call { function, .. } => {
+            let inner = st.results.pop() ?? no_result(missing)
+            if inner.failed { return fail_around<A>(in, node, inner, false, mut a, mut st) }
+            let place = inner.place
+            let problems = inner.problems
+            let value = A.call(mut a, function, move inner.value) catch {
+                err => {
+                    let error = schema_error("Transform function failed", "Decoder transform returned an error: $err.", range_of(in, place))
+                    return failed_result<A>(in, node, add_problem(mut st.problems, problems, move error), place, mut a, mut st)
+                }
+            }
+            Decoded { value, problems, failed: false, place, exact: false }
+        },
+        .Refine { rules, .. } => {
+            let inner = st.results.pop() ?? no_result(missing)
+            if inner.failed { return fail_around<A>(in, node, inner, true, mut a, mut st) }
+            let place = inner.place
+            let problems = inner.problems
+            let exact = inner.exact
+            let value = with_rules(move inner.value, rules) catch {
+                err => {
+                    let why = match err { .WrongType => "it has another type", .Null => "it is null", .Contradiction => "it does not agree with them" }
+                    let error = schema_error("Invalid refinement", "The value does not have the limits that the application gives for it: $why.", range_of(in, place))
+                    return failed_result<A>(in, node, add_problem(mut st.problems, problems, move error), place, mut a, mut st)
+                }
+            }
+            Decoded { value, problems, failed: false, place, exact }
+        },
+        .Validate { rule, .. } => {
+            let inner = st.results.pop() ?? no_result(missing)
+            if inner.failed { return fail_around<A>(in, node, inner, true, mut a, mut st) }
+            let Diagnostics { items } = A.validate(mut a, rule, inner.value)
+            for d in move items {
+                if d.subject.is_none() { d.subject = range_of(in, inner.place) }
+                if d.severity == .Error { inner.failed = true }
+                inner.problems = add_problem(mut st.problems, inner.problems, move d)
+            }
+            inner
+        },
+        // The others are in [[decode_node]].
+        _ => no_result(missing),
+    }
+}
+
+/// The result of a node around one that has an error. `same_type` is whether both
+/// have the same implied type.
+///
+/// If the type of the value is known to be right, it stays. So errors in many
+/// nodes around each other do not make the type each time.
+priv fn fail_around<A: SpecActions>(in: DecodeInput, node: u64, move inner: Decoded, same_type: bool, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let Decoded { value, problems, place, exact, .. } = move inner
+    if same_type && exact { return Decoded { value: cty.Value.unknown(value.into_type()), problems, failed: true, place, exact } }
+    failed_result<A>(in, node, problems, place, mut a, mut st)
+}
+
+/// Takes the last `n` results. The first one has their problems, and the value
+/// of it has no meaning.
+priv fn join_parts(mut st: DecodeState, n: u64, place: Place) -> (Decoded, Vec<cty.Value>) from {} {
+    let whole = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place, exact: true }
+    let values: Vec<cty.Value> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let Decoded { value, problems, failed, exact, .. } = st.results.pop() ?? no_result(place)
+        whole.problems = join_problems(mut st.problems, problems, whole.problems)
+        whole.failed = whole.failed || failed
+        whole.exact = whole.exact && exact
+        values.push(move value)
+    }
+    values.reverse()
+    (whole, values)
+}
+
+priv fn with_rules(move v: cty.Value, rules: [SpecRefinement]) -> cty.Value from {} fails { cty.RefineError } {
+    let r = v.refine()
+    for rule in rules {
+        r = match rule {
+            .NotNull => r.not_null()?,
+            .Null => r.null()?,
+            .NumberRange { from, to } => r.number_range(from.clone(), to.clone())?,
+            .LengthRange { min, max } => r.length_range(min, max)?,
+            .Prefix(text) => r.prefix(text)?,
+            .FullPrefix(text) => r.full_prefix(text)?,
+        }
+    }
+    r.finish()
+}
+
+/// The result of a partial decode.
+pub struct PartialValue<B> {
+    pub value: cty.Value,
+    /// The parts of the body that the specification does not name.
+    pub rest: B,
+}
+
+/// The error for a specification that is not valid.
+priv fn invalid_spec(err: SpecError, move place: Option<Range>) -> Outcome<cty.Value> from {} {
+    let error = schema_error("Invalid specification", "The application has a wrong description of this body: $err.", move place)
+    Outcome { value: cty.Value.unknown(.Dynamic), diagnostics: Diagnostics { items: [move error] } }
+}
+
+/// The plans for a decode, if the specification is valid.
+priv fn valid_plans<A: SpecActions>(v: SpecView, mut a: A) -> SpecPlans from {} fails { SpecError } {
+    let plans = plan_spec(v)?
+    check_maps<A>(v.of, v.node, mut no_types(), mut a)?
+    plans
+}
+
+/// Decodes a body, as [[Spec.decode_with]] does.
+pub fn SpecView.decode_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<cty.Value> from {} {
+    let plans = valid_plans<A>(v, mut actions) catch { err => { return invalid_spec(err, AnyBody.missing_item_range<B>(body)) } }
+    let problems = Problems { items: [], shared: 0 }
+    let bodies = read_all_bodies<B>(plans.plans, move body, mut problems)
+    decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: ctx }, functions, mut actions, move problems)
+}
+
+/// Decodes a body, as [[Spec.decode_partial_with]] does.
+pub fn SpecView.decode_partial_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
+    let plans = valid_plans<A>(v, mut actions) catch {
+        err => {
+            let Outcome { value, diagnostics } = invalid_spec(err, AnyBody.missing_item_range<B>(body))
+            return Outcome { value: PartialValue { value, rest: move body }, diagnostics }
+        }
+    }
+    let problems = Problems { items: [], shared: 0 }
+    let (bodies, rest) = read_part_of_body<B>(plans.plans, move body, mut problems)
+    let Outcome { value, diagnostics } = decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: ctx }, functions, mut actions, move problems)
+    Outcome { value: PartialValue { value, rest: move rest }, diagnostics }
+}
+
+/// Decodes a body to one value.
+///
+/// If there are errors, the result still has a value. Parts of it can be
+/// unknown, with the type that the specification gives. If the specification is
+/// not valid, the value is unknown. See [[Spec.check]].
+///
+/// The body can be of any kind. The decoder makes a copy of the body of a block
+/// only if two specifications read it.
+pub fn Spec.decode<B: AnyBody + std.Clone>(s: Spec, move body: B, ctx: EvalContext) -> Outcome<cty.Value> from {} {
+    s.as_view().decode_with<B, NoFunctions, NoActions>(move body, ctx, NoFunctions {}, mut NoActions {})
+}
+
+/// The same as [[Spec.decode]], but the expressions of the body can call
+/// functions, and the specification can use [[SpecActions]].
+pub fn Spec.decode_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(s: Spec, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<cty.Value> from {} {
+    s.as_view().decode_with<B, F, A>(move body, ctx, functions, mut actions)
+}
+
+/// The same as [[Spec.decode]], but the body can also have attributes and blocks
+/// that the specification does not name. The result has them. The bodies of the
+/// blocks cannot have such parts.
+pub fn Spec.decode_partial<B: AnyBody + std.Clone>(s: Spec, move body: B, ctx: EvalContext) -> Outcome<PartialValue<B>> from { body } {
+    s.as_view().decode_partial_with<B, NoFunctions, NoActions>(move body, ctx, NoFunctions {}, mut NoActions {})
+}
+
+/// See [[Spec.decode_partial]] and [[Spec.decode_with]].
+pub fn Spec.decode_partial_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(s: Spec, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
+    s.as_view().decode_partial_with<B, F, A>(move body, ctx, functions, mut actions)
+}
+
+/// The source of the value that the specification gives for the body, for a
+/// diagnostic about that value.
+///
+/// This helps most for a specification of one attribute or block. For an object
+/// or a tuple, it is the place where a missing attribute belongs. For several
+/// blocks, it is that of the first one. It is none for a constant, and if the
+/// specification is not valid.
+pub fn SpecView.source_range<B: AnyBody + std.Clone>(move v: SpecView, move body: B) -> Option<Range> from {} {
+    let plans = (try plan_spec(v)).ok() ?? { return .None }
+    let problems = Problems { items: [], shared: 0 }
+    let context = EvalContext.new()
+    let bodies = read_part_of_body<B>(plans.plans, move body, mut problems).0
+    let in = DecodeInput { spec: v.of, plans, bodies, context }
+    range_of(in, place_of_node(in, 0, v.node))
+}
+
+/// See [[SpecView.source_range]].
+pub fn Spec.source_range<B: AnyBody + std.Clone>(s: Spec, move body: B) -> Option<Range> from {} { s.as_view().source_range<B>(move body) }
+
+priv fn place_of_node(in: DecodeInput, first_body: u64, first_node: u64) -> Place {
+    let body = first_body
+    let node = first_node
+    while true {
+        let read = in.bodies[body]
+        match in.spec.nodes[node] {
+            .Object { .. } | .Tuple { .. } => return .Missing { body },
+            .Constant { .. } => return .Nowhere,
+            .Expression { .. } => return .Expression { node },
+            .Attribute { .. } => return if read.found[in.plans.places[node]] is .Some(index) { .Attribute { body, index } } else { .Missing { body } },
+            .Label { index, .. } => {
+                let i = in.plans.first_label[read.plan] + index
+                return if i < read.labels.len() { .Label { body, index: i } } else { .Definition { body } }
+            },
+            .Default { primary, .. } => node = primary,
+            .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => node = wrapped,
+            .BlockAttributes { .. } => {
+                let blocks = read.blocks[in.plans.places[node]]
+                return if blocks.len() > 0 { .Definition { body: blocks[0] } } else { .Missing { body } }
+            },
+            .Block { content, .. } | .Sequence { content, .. } | .Keyed { content, .. } => {
+                let blocks = read.blocks[in.plans.places[node]]
+                if blocks.len() == 0 { return .Missing { body } }
+                body = blocks[0]
+                node = content
+            },
+        }
+    }
+    .Nowhere
+}
+
+/// A node, and the body that it decodes.
+@derive(Copy)
+priv struct NodeInBody { body: u64, node: u64 }
+
+/// The variables that the specification needs for this body, with the steps
+/// after each one, in the order of the specification. A caller can use this to
+/// find what it must evaluate first. The variables of [[Spec.evaluate]] are not
+/// here.
+///
+/// If the body does not fit the specification, some of them can be missing.
+pub fn SpecView.variables<B: AnyBody + std.Clone>(move v: SpecView, move body: B) -> Vec<Traversal> from {} {
+    let plans = (try plan_spec(v)).ok() ?? { return [] }
+    let problems = Problems { items: [], shared: 0 }
+    let bodies = read_part_of_body<B>(plans.plans, move body, mut problems).0
+    let s = v.of
+    let out: Vec<Traversal> = []
+    let work: Vec<NodeInBody> = [NodeInBody { body: 0, node: v.node }]
+    while (try work.pop()) is .Ok(NodeInBody { body: at, node }) {
+        let read = bodies[at]
+        match s.nodes[node] {
+            .Object { parts, .. } | .Tuple { parts } => for i in 0..parts.len() { work.push(NodeInBody { body: at, node: parts[parts.len() - 1 - i] }) },
+            .Constant { .. } | .Label { .. } => (),
+            .Expression { expression } => for t in expression.variables() { out.push(t.clone()) },
+            .Attribute { .. } => if read.found[plans.places[node]] is .Some(i) { for t in move read.attributes[i].expression.variables() { out.push(move t) } },
+            .Default { primary, other } => {
+                work.push(NodeInBody { body: at, node: other })
+                work.push(NodeInBody { body: at, node: primary })
+            },
+            .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => work.push(NodeInBody { body: at, node: wrapped }),
+            .BlockAttributes { .. } => for child in read.blocks[plans.places[node]] {
+                // The attributes are in the order of the source.
+                if !bodies[child].failed { for one in bodies[child].attributes { for t in move one.expression.variables() { out.push(move t) } } }
+            },
+            .Block { content, .. } | .Sequence { content, .. } | .Keyed { content, .. } => {
+                let blocks = read.blocks[plans.places[node]]
+                for i in 0..blocks.len() { work.push(NodeInBody { body: blocks[blocks.len() - 1 - i], node: content }) }
+            },
+        }
+    }
+    out
+}
+
+/// See [[SpecView.variables]].
+pub fn Spec.variables<B: AnyBody + std.Clone>(s: Spec, move body: B) -> Vec<Traversal> from {} { s.as_view().variables<B>(move body) }

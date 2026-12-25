@@ -140,6 +140,17 @@ A borrowed value is only a reference, so it cannot hold marks that come from bot
 
 There are two ways to decode: `@derive(hcl.Decode)` for structs, and specifications that a program builds at run time. Both use one decoder.
 
+The decoder works on any `AnyBody`, and has two parts:
+
+1. `read_all_bodies` reads a body and all the bodies in it. A `BodyPlan` gives the schema for one body, and names the plans for the blocks in it by their index. So the plan of a struct that contains itself can name itself. The result is a flat list, where a body comes before the bodies in it. This part does not know what a specification is, and `@derive(hcl.Decode)` uses it too.
+2. A loop from the last body to the first one makes the values. So the results of the blocks are ready before the body that contains them.
+
+A specification is a flat table of nodes, as an expression is. A node names the nodes in it by their index. A function that puts one specification into another adds a node to the same table. If several specifications become one, the largest table stays where it is, so deep nesting costs no more than flat text.
+
+A value of Blood cannot keep a function. So a specification has the names of functions, and the trait `SpecActions` runs them.
+
+A body can say that its contents are unknown, or give marks for its value. These are methods of `AnyBody` with a default. In Go, they are the interfaces `UnknownBody` and `MarkedBody`. The dynamic blocks need them.
+
 ### Diagnostics
 
 Parsing and evaluation return a value together with diagnostics (errors and warnings about the configuration). A `.get()` call fails with the diagnostics if there is an error. Errors and source ranges match Go. The text of a message does not have to match.

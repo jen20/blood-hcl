@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. A program can build a specification at run time, and decode a body with it. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -212,6 +212,23 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
 - A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
 - `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
+
+### Specifications
+
+- `Spec` is one type with a function for each kind of specification. In Go, each kind is a type of the package `hcldec`.
+- A specification has names in the place of Go functions. A caller gives the names a meaning with the trait `SpecActions`: the function of `Spec.call`, the rule of `Spec.validate`, and the context of `Spec.evaluate`. `Spec.refine` takes a list of limits. A caller can also decode the expression of an attribute with a capsule type in its own way, as with the package `customdecode` of Go.
+- A decode with a specification that is not valid gives the error "Invalid specification". Go panics, or gives a wrong result. `Spec.check` finds the same error without a body. Such a specification has a map or object of blocks without labels, a map of blocks with a part of the dynamic type, a label that is not in a block, or a label index of 1,000,000 or more. It is also an error if two parts read the blocks of one type with different numbers of labels.
+- Two parts can need the same required attribute. In Go, the attribute then gives the error "Missing required argument" also if it is there.
+- A map of blocks with several labels has its implied type also if there are no blocks. In Go, the empty map then has only one level.
+- The source range of a label in a map or an object of blocks is that of the label. Go gives the range of another label.
+- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks. Go shows all of these.
+- A constant has no source range. Go gives a range in a file with the name `<unknown>`.
+- The type of a value never has optional attributes. In Go, the type of an empty list, map or set of blocks keeps them.
+- A value that does not agree with the limits of `Spec.refine` gives an error. Go panics.
+- The attributes of a block in `Spec.block_attributes`, or the blocks of a map, that have values of different types give an error. Go panics.
+- The order of diagnostics is that of the specification and of the source. In Go, it is random for the parts of an object and for the attributes of a block.
+- If two parts read blocks of the same type, each one decodes the blocks, as in Go. The decoder copies the bodies of these blocks. If this occurs at each level of a deep specification, the time is quadratic.
+- `Spec.evaluate` copies the value for each use of its variable, but Go shares it. So many of them around each other are slow if each one makes a larger value. `Spec.call` makes no copy.
 
 ### Syntax tree
 

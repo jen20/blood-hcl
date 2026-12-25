@@ -166,7 +166,7 @@ priv fn read_root(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
     if !v.is_known() || v.is_null() || !v.is_definitely_not_null() { return false }
     if !w.is_known() || w.is_null() || !w.is_definitely_not_null() { return false }
     let .Some(known) = w.known_type() else { return false }
-    known == v.type_of()
+    known == v.type_of() && v.clone().into_type() == v.type_of()
 }
 
 /// Makes a null and an unknown value of a deep type, and reads them.

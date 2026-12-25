@@ -27,7 +27,7 @@ var expressionVariables = map[string]string{
 	"o": "n:1 n:5 n:6 [2] s:v <a> s:zero <a,list,o,zero>", "oe": "<>", "o1": "n:1 <0>", "o2": "n:1 s:x <a,b>", "o3": "n:1 true (1) <a,b>", "o4": "s:x s:y <a,b>",
 	"mn": "n:2 mark/x", "mt": "true mark/y", "mf": "false mark/z", "mnul": "bool null mark/x", "mu": "bool unknown mark/w", "mun": "number unknown mark/w >=0", "mi": "n:0 mark/k", "mka": "s:a mark/k",
 	"ml": "n:1 mark/x n:2 [2] mark/y", "mo": "n:1 mark/x s:v <a,b> mark/y", "mm1": "s:v mark/x {a} mark/y", "deep": "n:1 mark/x n:2 [2]", "mul": "number list unknown mark/w", "md": "dynamic unknown mark/w",
-	"é": "s:accent", "door": "c:door:7", "doors": "c:door:7 c:door:8 [2]", "und": "capsule/door unknown", "nested": "s:end <c> <b> <a>",
+	"é": "s:accent", "door": "c:door:7", "doors": "c:door:7 c:door:8 [2]", "und": "capsule/door unknown", "opt": "string number object/a,b? unknown", "optl": "string number object/a,b? list unknown", "dyn": "dynamic list unknown", "nested": "s:end <c> <b> <a>",
 }
 
 // evaluationContext gives a context with a parent and a grandparent. It hides
@@ -197,6 +197,7 @@ func hclExpressions(w *bufio.Writer) error {
 		"low < 6", "low < 5", "low < 1", "low <= 5", "low > 0", "low >= 1", "far > low", "high < low", "un < 1", "u < 1", "nuln < 1", "1 < nuln", "un < nuln", "s < 1", "two < 3", "mn < 3", "mun < 0", "l < 1",
 		"n == 2", "n == two", "n != two", "nul == nul", "nul == nuln", "nul == 1", "l == l", "l == le", "l != ls", "u == 1", "u == u", "u == nul", "un == 1", "low == 9", "low == nuln", "us == nul", "deep == deep", "deep == l", "mn == mn", "ml != l", "o == o", "o2 == o4", "nope == nope", "nope == 1", "null == null", "true == true", "tu == te",
 		"door[0]", "door[s]", "door.a", "door[us]", "door[nul]", "door[u]", "und[0]", "und.a", "doors[0]", "doors[1] == door", "doors[0] == door", "door + 1", "!door", "t ? door : 1", "t ? door : und", "ub ? door : und", "ub ? door : door", "door ? 1 : 2", "l[door]", "m[door]", "o[door]", "door == n",
+		"t ? opt : opt", "ub ? opt : opt", "t ? opt : null", "t ? null : opt", "ub ? null : opt", "ub ? optl : optl", "f ? optl : optl", "t ? dyn : dyn", "ub ? dyn : dyn", "nul ? opt : null", "l ? null : opt", "t ? null : mo", "ub ? mo : null", "f ? mo : null", "nul ? tu : null",
 	}
 	rnd := rand.New(rand.NewSource(10))
 	for range 1300 {

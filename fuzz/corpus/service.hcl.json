@@ -1,0 +1,21 @@
+{
+  "//": "The same kinds of blocks as in service.hcl.",
+  "name": "shop",
+  "version": 3,
+  "zones": ["a", "b", "c"],
+  "limits": {"cpu": 0.5, "memory": 512, "${s}": null},
+  "service": {
+    "web": {
+      "public": {
+        "image": "registry.example.com/web:${n}",
+        "replicas": "${b ? 3 : 1}",
+        "environment": {"GREETING": "Gr\u00fc\u00dfe, ${o.a}! \ud83d\udc4b\ud83c\udffd", "names": "${join(\",\", l[*])}"},
+        "check": [{"http": {"path": "/health", "interval": "10s", "timeout": -1.5e-2}}, {"tcp": {"port": 80}}],
+        "startup": "%{ for x in l ~}\necho ${x}\n%{ endfor ~}"
+      }
+    },
+    "worker": {"all": [{"replicas": 1, "secret": "key-${secret}"}, {"replicas": true, "plan": "$${text}"}]}
+  },
+  "function": {"greet": {"params": ["who", "greeting"], "variadic_param": "rest", "result": "${greeting}, ${who}"}},
+  "resource": {"network": {"main": {"dynamic": {"rule": {"for_each": [22, 80], "content": {"port": "${rule.value}"}}}}}}
+}

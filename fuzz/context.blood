@@ -1,0 +1,95 @@
+/// The variables and functions of the evaluations, and checks of their results.
+namespace fuzz
+
+/// The contents of the variable `secret`, which has a mark. No text may have it.
+priv const SECRET: str = "h1dden-c0ntents"
+
+/// All functions of the standard library, and those that take expressions.
+pub fn functions() -> hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>> { hcl.ext.WithFunctions { functions: [("try", .Try), ("can", .Can), ("convert", .Convert)], inner: hcl.OnValues { set: cty.stdlib.Stdlib {} } } }
+
+priv fn int(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn text(s: str) -> cty.Value { cty.Value.string(s) }
+
+priv fn sample_variables() -> Map<str, cty.Value> fails { cty.ElementsError } {
+    let list = cty.Value.list([text("a"), text("b")])?
+    let known: Vec<(str, cty.Value)> = [
+        ("s", text("text")), ("n", int(42)), ("b", cty.Value.bool(true)), ("m", cty.Value.map([("k", int(1)), ("k2", int(2))])?), ("u", cty.Value.unknown(.String)), ("d", cty.Value.unknown(.Dynamic)),
+        ("z", cty.Value.null(.String)), ("e", cty.Value.tuple([])), ("us", cty.Value.unknown(.List(.String))), ("secret", text(SECRET).with_mark("sensitive")),
+        ("o", cty.Value.object([("a", text("x")), ("b", cty.Value.tuple([int(1), cty.Value.bool(false)])), ("k", text(SECRET).with_mark("sensitive"))])),
+        ("deep", cty.Value.tuple([cty.Value.tuple([cty.Value.object([("a", list.clone())])]), cty.Value.tuple([])])), ("l", move list),
+    ]
+    let all: Map<str, cty.Value> = Map.new()
+    for one in move known { all.insert(one.0, one.1) }
+    all
+}
+
+pub fn variables() -> Map<str, cty.Value> { sample_variables() ?? Map.new() }
+
+/// The text of the diagnostics, as a user of the library sees it, or a problem.
+/// It must never have the contents of the secret.
+pub fn problem_in_text(all: hcl.Diagnostics, files: hcl.DiagnosticWriter) -> Option<str> from {} {
+    let shown = files.text(all)
+    if shown.contains(SECRET) || "$all".contains(SECRET) { return .Some("a diagnostic shows the secret") }
+    if all.items.len() > 0 && shown.is_empty() { return .Some("a diagnostic has no text") }
+    .None
+}
+
+/// Whether the value has no more than `limit` parts.
+priv fn is_small(v: cty.Value, limit: u64) -> bool {
+    let n: u64 = 0
+    v.walk { _, _ =>
+        n = n + 1
+        if n > limit { cty.WalkNext.Stop } else { cty.WalkNext.Enter }
+    }
+    n <= limit
+}
+
+/// Writes a value in each form, and reads it again.
+///
+/// As in Go, a large whole number from a float has only its fewest digits in JSON and
+/// MessagePack, and a negative zero in MessagePack has no sign. So a value can come back
+/// as another one, but that one must stay the same.
+pub fn problem_in_value(v: cty.Value) -> Option<str> from {} {
+    if !is_small(v, 2000) { return .None }
+    let (bare, _) = v.clone().unmark_deep()
+    let ty = bare.type_of().clone()
+    // As in Go, the null for a missing attribute of a map can have a type with
+    // optional attributes. The decoders never give such a type.
+    if ty != ty.without_optional_attributes() { return .None }
+    // A capsule or an infinity can have no such form.
+    if (try cty.msgpack.encode(bare, ty)) is .Ok(bytes) {
+        let again = cty.msgpack.decode(bytes, ty) ?? { return .Some("the MessagePack of a value does not decode") }
+        if again != bare {
+            let more = cty.msgpack.encode(again, ty) ?? { return .Some("a value from MessagePack has no MessagePack") }
+            if (try cty.msgpack.decode(more, ty)) != .Ok(again) { return .Some("the MessagePack of a value gives another value") }
+        }
+    }
+    if !bare.is_wholly_known() { return .None }
+    if (try bare.to_json(ty)) is .Ok(json) {
+        let again = cty.Value.from_json(std.bytes.of_str(json), ty) ?? { return .Some("the JSON of a value does not decode") }
+        if again != bare && (again.to_json(ty) ?? "") != json { return .Some("the JSON of a value gives another value") }
+    }
+    problem_in_source_of(bare)
+}
+
+/// Writes a value as source and evaluates it.
+priv fn problem_in_source_of(v: cty.Value) -> Option<str> from {} {
+    let tokens: Option<hcl.write.Tokens> = try hcl.write.Tokens.from_value(v)
+    let .Some(all) = tokens else { return .None }
+    let source = all.to_bytes()
+    let hcl.Outcome { value: e, diagnostics } = hcl.parse_expression(source, "value.hcl", .initial())
+    if diagnostics.has_errors() { return .Some("the source of a value has a syntax error") }
+    let got = e.value(.new()).get() ?? { return .Some("the source of a value has an error") }
+    let ty = v.type_of().clone()
+    let again = got.convert(ty) ?? { return .Some("the source of a value has another type") }
+    if again == v { .None } else { .Some("the source of a value gives another value") }
+}
+
+/// Evaluates an expression, and checks the result and the diagnostics.
+pub fn problem_in_evaluation<F: hcl.Functions>(e: hcl.Expression, functions: F, files: hcl.DiagnosticWriter) -> Option<str> from {} {
+    let ctx = hcl.EvalContext.of(variables())
+    let hcl.Outcome { value, diagnostics } = e.value_with<F>(ctx, functions)
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    problem_in_value(value)
+}

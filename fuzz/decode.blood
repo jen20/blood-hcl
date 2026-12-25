@@ -1,0 +1,209 @@
+/// Checks of the decoders of bodies: specifications and structs.
+namespace fuzz
+
+/// Functions and rules for the specifications. They look at the values, but give no
+/// text of them.
+@derive(Copy)
+priv struct Actions { unused: u8 = 0 }
+
+impl hcl.SpecActions for Actions {
+    fn call(mut _a: Actions, name: str, move v: cty.Value) -> cty.Value fails { cty.CallError } {
+        if name == "fail" { fail cty.CallError.failed("the function does not want this value") }
+        let args: Vec<cty.Value> = [move v]
+        cty.Value.tuple(move args)
+    }
+    fn call_type(mut _a: Actions, _name: str, move ty: cty.Type) -> cty.Type fails { cty.CallError } {
+        let types: Vec<cty.Type> = [move ty]
+        cty.Type.Tuple(move types)
+    }
+    fn validate(mut _a: Actions, name: str, v: cty.Value) -> hcl.Diagnostics {
+        if name == "accept" || v.is_wholly_known() { return .new() }
+        hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Warning, summary: "Unknown", detail: "The value is not known.", subject: .None, context: .None }] }
+    }
+}
+
+priv fn some_type(mut t: std.Tape) -> cty.Type {
+    match t.pick(9) {
+        0 | 1 => .String,
+        2 => .Number,
+        3 => .Bool,
+        4 => .List(.String),
+        5 => .Map(.Number),
+        6 => .Set(.Dynamic),
+        7 => cty.Type.object_with_optional([("cpu", .Number), ("memory", .String)], ["cpu"]) ?? .Dynamic,
+        _ => .Dynamic,
+    }
+}
+
+priv fn some_count(mut t: std.Tape) -> hcl.BlockCount { hcl.BlockCount { least: if t.pick(4) == 0 { t.pick(3) } else { 0 }, most: if t.pick(4) == 0 { .Some(t.pick(3)) } else { .None } } }
+
+/// A specification without others in it.
+priv fn some_leaf(mut t: std.Tape) -> hcl.Spec {
+    let name = some_name(mut t)
+    let ty = some_type(mut t)
+    match t.pick(8) {
+        0 => hcl.Spec.required_attribute(name, move ty),
+        1 => hcl.Spec.constant(cty.Value.null(move ty)),
+        2 => hcl.Spec.label(t.pick(3), name),
+        3 => hcl.Spec.block_attributes(name, move ty),
+        4 => hcl.Spec.expression(hcl.parse_expression(b"[s, n, nope]", "spec.hcl", .initial()).value.clone()),
+        _ => hcl.Spec.attribute(name, move ty),
+    }
+}
+
+/// Puts a specification into another one.
+priv fn around(mut t: std.Tape, move s: hcl.Spec) -> hcl.Spec {
+    let name = some_name(mut t)
+    match t.pick(16) {
+        0 => hcl.Spec.block(name, move s),
+        1 => hcl.Spec.required_block(name, move s),
+        2 => hcl.Spec.block_list(name, some_count(mut t), move s),
+        3 => hcl.Spec.block_tuple(name, some_count(mut t), move s),
+        4 => hcl.Spec.block_set(name, some_count(mut t), move s),
+        5 => hcl.Spec.block_map(name, ["one", "two"][0..t.pick(3)], move s),
+        6 => hcl.Spec.block_object(name, ["one", "two"][0..t.pick(3)], move s),
+        // As in Go, both must have the same type.
+        7 => {
+            let ty = s.implied_type_with<Actions>(mut Actions {})
+            hcl.Spec.or_default(move s, hcl.Spec.constant(cty.Value.null(move ty)))
+        },
+        8 => hcl.Spec.evaluate(move s, hcl.parse_expression(b"[it, it == null, nope]", "spec.hcl", .initial()).value.clone(), if t.bool() { "it" } else { "nope" }),
+        9 => hcl.Spec.call(move s, if t.pick(4) == 0 { "fail" } else { "wrap" }),
+        10 => hcl.Spec.refine(move s, [if t.bool() { .NotNull } else { .LengthRange { min: t.pick(3), max: .Some(t.pick(4)) } }]),
+        11 => hcl.Spec.validate(move s, if t.bool() { "accept" } else { "known" }),
+        12 => hcl.Spec.tuple([move s, some_leaf(mut t)]),
+        _ => hcl.Spec.object([(some_name(mut t), move s), (some_name(mut t), some_leaf(mut t)), (name.clone(), some_leaf(mut t))]),
+    }
+}
+
+priv fn some_spec(mut t: std.Tape) -> hcl.Spec {
+    let s = some_leaf(mut t)
+    for _ in 0..t.pick(12) { s = around(mut t, move s) }
+    s
+}
+
+/// Decodes a body with a specification.
+priv fn problem_in_spec<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move body: B, files: hcl.DiagnosticWriter) -> Option<str> from {} {
+    let spec = some_spec(mut t)
+    let ctx = hcl.EvalContext.of(variables())
+    let _ = spec.implied_schema()
+    let _ = spec.variables<B>(body.clone())
+    let _ = spec.source_range<B>(body.clone())
+    let is_valid = (try spec.check_with<Actions>(mut Actions {})) is .Ok(_)
+    let want = spec.implied_type_with<Actions>(mut Actions {})
+    let partial = spec.decode_partial<B>(body.clone(), ctx)
+    if problem_in_text(partial.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let hcl.Outcome { value, diagnostics } = spec.decode_with(move body, ctx, functions(), mut Actions {})
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if diagnostics.has_errors() { return .None }
+    if !is_valid { return .Some("a specification that is not valid gives no error") }
+    if value.type_of().conformance_errors(want).len() > 0 { return .Some("the value does not have the type of the specification: ${value.type_of().conformance_errors(want)[0]} (${value.type_of()} and $want)") }
+    problem_in_value(value)
+}
+
+pub fn check_specs(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.hcl", hcl.SourceFile.new(source))
+    let hcl.Outcome { value: body, .. } = hcl.parse(source, "main.hcl")
+    problem_in_spec<hcl.Body>(mut t, move body, files)
+}
+
+pub fn check_json_specs(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.json", hcl.SourceFile.new(source))
+    let hcl.Outcome { value: body, .. } = hcl.parse_json(source, "main.json")
+    problem_in_spec<hcl.JsonBody>(mut t, move body, files)
+}
+
+@derive(cty.Convertible)
+priv struct Limits { cpu: Option<f64>, memory: Option<i64>, text: Option<str>, tags: Map<str, str> = Map.new() }
+
+@derive(hcl.Decode)
+priv struct Check {
+    @hcl.Decode(label) kind: str,
+    @hcl.Decode(type_range) place: Option<hcl.Range>,
+    port: Option<u16>,
+    @hcl.Decode(remain) others: Map<str, cty.Value>,
+}
+
+@derive(hcl.Decode)
+priv struct Service {
+    @hcl.Decode(label) name: str,
+    @hcl.Decode(label) kind: str,
+    image: Option<str>,
+    replicas: i8 = 1,
+    command: Vec<str> = [],
+    environment: Option<Map<str, str>>,
+    ports: Option<Vec<u16>>,
+    @hcl.Decode(block, name: "check") checks: Vec<Check>,
+    @hcl.Decode(remain) rest: Map<str, cty.Value>,
+}
+
+/// A field of each type that an attribute can have.
+@derive(hcl.Decode)
+priv struct Kinds {
+    a: Option<str>,
+    b: Option<cty.Value>,
+    c: Vec<Vec<str>> = [],
+    d: Map<str, Vec<str>> = Map.new(),
+    name: Option<Vec<Map<str, str>>>,
+    version: Option<Map<str, cty.Value>>,
+    zones: Option<Vec<cty.Value>>,
+    limits: Option<Map<str, cty.Number>>,
+    image: Option<bool>,
+    environment: Option<Vec<Limits>>,
+    startup: Map<str, Limits> = Map.new(),
+    x: Option<f32>,
+    value: Option<u64>,
+    content: Option<cty.Number>,
+}
+
+/// The files in `fuzz/corpus`, as far as they have these.
+@derive(hcl.Decode)
+priv struct Config {
+    name: str = "none",
+    version: Option<cty.Number>,
+    zones: Vec<str> = [],
+    limits: Option<Limits>,
+    @hcl.Decode(block) service: Vec<Service>,
+    @hcl.Decode(remain) rest: Map<str, cty.Value>,
+}
+
+/// A struct that contains itself, and takes all that it does not know.
+@derive(hcl.Decode)
+priv struct Tree {
+    a: Option<cty.Value>,
+    @hcl.Decode(attribute_range: "a") a_range: Option<hcl.Range>,
+    @hcl.Decode(block) b: Vec<Tree>,
+    @hcl.Decode(block) nested: Option<Box<Tree>>,
+    @hcl.Decode(remain) rest: hcl.KeptBody,
+}
+
+@derive(hcl.Decode)
+priv struct Loose { a: Option<hcl.Expression>, b: Option<hcl.Attribute>, @hcl.Decode(body) all: hcl.KeptBody, @hcl.Decode(remain) rest: Vec<hcl.Attribute> }
+
+/// Decodes a file to a struct, and writes the struct as source again.
+priv fn problem_in_struct<T: hcl.Decode + std.Storable>(source: [u8], filename: str, writes: bool) -> Option<str> from {} {
+    let ctx = hcl.EvalContext.of(variables())
+    let hcl.file.DecodedFile { value, diagnostics, source: shown, .. } = hcl.file.decode_with<T, hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>>>(source, filename, ctx, functions())
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    if shown is .Some(file) { files.add(filename, file.clone()) }
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let .Some(x) = value else { return if diagnostics.has_errors() { .None } else { .Some("there is no struct and no error") } }
+    if diagnostics.has_errors() { return .Some("there is a struct and an error") }
+    if !writes { return .None }
+    // A value such as an unknown one has no source.
+    let file = hcl.write.File.from_struct<T>(x) ?? { return .None }
+    let written = file.to_bytes()
+    let again = hcl.file.decode<T>(written, "main.hcl", .new()).get() ?? { return .Some("the source of a struct does not decode") }
+    let second = hcl.write.File.from_struct<T>(again) ?? { return .Some("the struct from its own source has no source") }
+    if second.to_bytes() == written { .None } else { .Some("the source of a struct gives another struct") }
+}
+
+/// Decodes a file to several structs. The extension selects the syntax.
+pub fn check_structs(source: [u8], filename: str) -> Option<str> from {} {
+    if problem_in_struct<Config>(source, filename, true) is .Some(problem) { return .Some(problem) }
+    if problem_in_struct<Kinds>(source, filename, true) is .Some(problem) { return .Some(problem) }
+    if problem_in_struct<Tree>(source, filename, false) is .Some(problem) { return .Some(problem) }
+    problem_in_struct<Loose>(source, filename, false)
+}

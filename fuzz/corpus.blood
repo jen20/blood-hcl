@@ -1,0 +1,249 @@
+/// The texts that the changes start from: the files in `fuzz/corpus`, the test
+/// suite of the specification, the sources in the result files of the Go tests,
+/// and short texts for what these do not reach.
+namespace fuzz
+
+priv const SUITE: str = "hcl/testdata/specsuite/tests"
+
+priv fn suite_files() -> Vec<str> {
+    [
+        "comments/hash_comment", "comments/multiline_comment", "comments/slash_comment", "empty", "expressions/heredoc", "expressions/operators", "expressions/primitive_literals",
+        "structure/attributes/expected", "structure/attributes/singleline_bad", "structure/attributes/unexpected", "structure/blocks/single_empty_oneline", "structure/blocks/single_expected",
+        "structure/blocks/single_oneline", "structure/blocks/single_oneline_invalid", "structure/blocks/single_unclosed",
+    ]
+}
+
+priv fn bytes_of(texts: [str]) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    for text in texts { all.push(std.bytes.of_str(text)) }
+    all
+}
+
+priv fn repeated(text: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push_str(text) }
+    out
+}
+
+/// A start with `n` levels that never end, or that end after `middle`.
+priv fn nested(start: str, open: str, n: u64) -> Vec<u8> {
+    let out = std.bytes.of_str(start)
+    out.append_copy(repeated(open, n))
+    out
+}
+
+priv fn read_hex(digits: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let half: u64 = 16
+    for c in std.bytes.of_str(digits) {
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return [] }
+        if half == 16 { half = digit.to_u64() } else {
+            out.push((half * 16 + digit.to_u64()).to_u8())
+            half = 16
+        }
+    }
+    out
+}
+
+/// Adds the sources in the rows of a file with results of Go. A source is in
+/// hexadecimal digits. The first column that has enough of them counts.
+priv fn add_rows(mut all: Vec<Vec<u8>>, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    for line in text.lines() {
+        for column in line.split("\t") {
+            let source = read_hex(column)
+            if source.len() >= 8 {
+                all.push(source)
+                break
+            }
+        }
+    }
+}
+
+/// The files in the native syntax.
+pub fn native_files() -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<Vec<u8>> = [std.sys.Fs.read("fuzz/corpus/service.hcl")?, std.sys.Fs.read("fuzz/corpus/module.hcl")?]
+    for name in suite_files() { for kind in ["hcl", "hcldec", "t"] { all.push(std.sys.Fs.read("$SUITE/$name.$kind")?) } }
+    all
+}
+
+/// Which texts a corpus has.
+@derive(Copy, Eq)
+pub enum Size {
+    /// The files and the short texts.
+    Small,
+    /// Also many sources of the tests that compare with Go. They need more time
+    /// to read.
+    Large,
+}
+
+pub fn native_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rows: Vec<Vec<u8>> = []
+    let seeds = native_files()?
+    for text in move bytes_of(NATIVE) { seeds.push(move text) }
+    for (start, open, n) in [
+        ("a = ", "[", 1500u64), ("a = ", "(", 1500), ("a = ", "{a=", 1000), ("a = \"", "$${\"", 1000), ("a = ", "-", 3000), ("a = ", "!", 3000), ("a = ", "b ? ", 1000), ("a = 1", " + 1", 1000),
+        ("a = x", ".a[0]", 800), ("", "b {\n", 1000), ("a = \"", "%{if true}", 400), ("a = ", "[for x in l : ", 300), ("a = ", "f(", 1500), ("a = l", "[*]", 1300),
+    ] { seeds.push(nested(start, open, n)) }
+    if size == .Large { for name in ["attributes", "blocks", "schemas", "tokens", "tree"] { add_rows(mut rows, "hcl/testdata/$name.tsv")? } }
+    if size == .Large { for name in ["edits", "layouts"] { add_rows(mut rows, "hcl/write/testdata/$name.tsv")? } }
+    Corpus { seeds, rows, words: bytes_of(NATIVE_WORDS) }
+}
+
+/// The right side of each attribute in the files, and more expressions.
+pub fn expression_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rows: Vec<Vec<u8>> = []
+    let seeds: Vec<Vec<u8>> = []
+    for file in native_files()? {
+        for a in expressions_in(file) { seeds.push(a.clone()) }
+    }
+    for text in move bytes_of(EXPRESSIONS) { seeds.push(move text) }
+    if size == .Large {
+        for name in ["calls", "collections", "expressions", "loops", "mixed", "template_calls"] { add_rows(mut rows, "hcl/testdata/$name.tsv")? }
+        for name in ["functions", "type_expressions"] { add_rows(mut rows, "hcl/ext/testdata/$name.tsv")? }
+    }
+    Corpus { seeds, rows, words: bytes_of(NATIVE_WORDS) }
+}
+
+/// The sources of all attributes, also those in blocks.
+priv fn expressions_in(file: [u8]) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    let body = hcl.parse(file, "").value
+    hcl.SyntaxNode.Body(body).walk { event =>
+        if event is .Enter(.Attribute(a)) {
+            let range = a.expression().range()
+            all.push(file[range.start.byte..range.end.byte].to_vec())
+        }
+        cty.WalkNext.Enter
+    }
+    all
+}
+
+pub fn template_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rows: Vec<Vec<u8>> = []
+    let seeds = native_files()?
+    for text in move bytes_of(TEMPLATES) { seeds.push(move text) }
+    if size == .Large { for name in ["templates", "mixed", "template_calls"] { add_rows(mut rows, "hcl/testdata/$name.tsv")? } }
+    Corpus { seeds, rows, words: bytes_of(NATIVE_WORDS) }
+}
+
+pub fn json_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rows: Vec<Vec<u8>> = []
+    let seeds: Vec<Vec<u8>> = [std.sys.Fs.read("fuzz/corpus/service.hcl.json")?, std.sys.Fs.read("$SUITE/empty.hcl.json")?]
+    for text in move bytes_of(JSON) { seeds.push(move text) }
+    for (start, open, n) in [("", "[", 600u64), ("", "{\"a\":", 800), ("{\"a\": ", "[", 600)] { seeds.push(nested(start, open, n)) }
+    if size == .Large { for name in ["json", "json_bodies", "json_texts"] { add_rows(mut rows, "hcl/testdata/$name.tsv")? } }
+    Corpus { seeds, rows, words: bytes_of(JSON_WORDS) }
+}
+
+pub fn cty_json_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let Corpus { seeds, rows, words } = json_corpus(size)?
+    for text in move bytes_of(CTY_JSON) { seeds.push(move text) }
+    Corpus { seeds, rows, words }
+}
+
+pub fn msgpack_corpus() -> Corpus fails { cty.PathError, cty.ElementsError, cty.RefineError } {
+    let number = cty.Value.number(cty.Number.from_i64(-300))
+    let values: Vec<cty.Value> = [
+        cty.Value.string("text"), move number, cty.Value.bool(true), cty.Value.null(.String), cty.Value.unknown(.String), cty.Value.unknown(.Dynamic),
+        cty.Value.tuple([cty.Value.string("a"), cty.Value.bool(false)]), cty.Value.object([("a", cty.Value.string("x")), ("b", cty.Value.tuple([cty.Value.null(.Dynamic)]))]),
+        cty.Value.list([cty.Value.string("a"), cty.Value.string("b")])?, cty.Value.set([cty.Value.bool(true), cty.Value.bool(false)])?, cty.Value.map([("k", cty.Value.string("v"))])?,
+        cty.Value.unknown(.String).refine().not_null()?.prefix("pre")?.finish(), cty.Value.unknown(.List(.String)).refine().length_range(2, .Some(9))?.finish(),
+    ]
+    let seeds: Vec<Vec<u8>> = [[145, 145, 145, 145, 192], [221, 255, 255, 255, 255], [223, 255, 255, 255, 255], [203, 127, 240, 0, 0, 0, 0, 0, 0], [199, 3, 12, 129, 1, 194]]
+    for v in values {
+        seeds.push(cty.msgpack.encode(v, v.type_of())?)
+        seeds.push(cty.msgpack.encode(v, .Dynamic)?)
+    }
+    for n in [145u8, 129, 146] { seeds.push(Vec.filled(4000, n)) }
+    // The first bytes of arrays, maps, texts, numbers and extensions of each size.
+    let words: Vec<Vec<u8>> = [
+        [144], [145], [146], [128], [129], [161, 97], [192], [194], [195], [196, 1], [199, 0, 0], [199, 1, 12], [201, 0, 0, 0, 1, 12], [202, 127, 128, 0, 0], [203, 255, 240, 0, 0, 0, 0, 0, 0],
+        [204, 255], [207, 255, 255, 255, 255, 255, 255, 255, 255], [211, 128, 0, 0, 0, 0, 0, 0, 0], [212, 0, 0], [217, 255], [218, 255, 255], [219, 255, 255, 255, 255], [220, 0, 2],
+        [221, 255, 255, 255, 255], [222, 0, 1], [223, 255, 255, 255, 255], [129, 1, 194], [129, 2, 161, 97], [130, 3, 146, 1, 194, 4, 146, 5, 195], [130, 5, 2, 6, 2], [217, 8, 34, 115, 116, 114, 105, 110, 103, 34],
+    ]
+    Corpus { seeds, words }
+}
+
+/// Texts that functions of the standard library parse: CSV, patterns, formats,
+/// dates and numbers.
+pub fn text_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rows: Vec<Vec<u8>> = []
+    let seeds = bytes_of(TEXTS)
+    if size == .Large { for name in ["regex", "format", "encodings", "dates"] { add_rows(mut rows, "cty/stdlib/testdata/$name.tsv")? } }
+    Corpus { seeds, rows, words: bytes_of(TEXT_WORDS) }
+}
+
+priv const NATIVE: [str; 16] = [
+    "a = 1\nb = \"x\"\nc = [1, 2]\nd = { k = v }\n",
+    "block \"label\" {\n  nested {\n    x = s\n  }\n}\n",
+    "a = <<EOT\nhello $${s}\nEOT\nb = <<-EOT\n    indented\n  EOT\n",
+    "a = [for i, v in l : \"$${i}=$${v}\" if v != \"b\"]\nb = {for k, v in m : k => v...}\n",
+    "a = o.b[*]\nb = l.*.x\nc = o[\"a\"]\nd = n > 1 ? s : z\n",
+    "a = \"%{ for x in l }$${x}%{ endfor }%{ if b }yes%{ else }no%{ endif }\"\n",
+    "a = format(\"%5.2f|%-3s|%q\", n, s, s)\nb = jsondecode(\"{\\\"a\\\":[1,2]}\")\n",
+    "a = setproduct(l, l)\nb = flatten([l, [l]])\nc = merge(o, m)\nd = secret\n",
+    "a = -n\nb = !b\nc = n % 0\nd = n / 0\ne = 1e999 - 1e999\n",
+    "a = \"\\u00e9\\U0001F600\\n\\t\\\\\"\n# comment\n// comment\n/* comment */\n",
+    "a = \"$${\"$${\"$${s}\"}\"}\"\nb = u + 1\nc = d.x\nd = z.x\n",
+    "a = try(nope, can(o.x), convert(l, set(any)))\nb = own(1)\n",
+    "function \"own\" {\n  params = [a]\n  result = a == 0 ? 0 : own(a - 1)\n}\nvalue = own(3)\n",
+    "service \"a\" \"b\" { port = 80 }\nservice { x = 1 }\nname = \"n\"\ntags = [\"t\"]\n",
+    "\u{feff}a = 1\r\nb {\r\n}\r\n",
+    "a = l[0].*.b[*].c[\"k\"][n].0.1\n",
+]
+
+priv const EXPRESSIONS: [str; 40] = [
+    "1 + 2 * 3", "s", "l[0]", "m.k", "o.b[1]", "[for v in l : upper(v)]", "{a = 1, \"b\" = 2}", "n > 1 ? \"big\" : \"small\"", "format(\"%d\", n)", "length(l)", "secret", "u", "d[*].x", "l[*]",
+    "foo.bar[0].baz", "range(3)", "jsonencode(o)", "(((1)))", "<<EOT\nx\nEOT\n", "-1e308 * 10", "\"a\" == \"a\"", "coalesce(z, s)", "lookup(m, \"k\", 0)",
+    "list(string)", "map(set(number))", "object({ a = string, b = optional(list(number), [1]) })", "tuple([bool, any])", "optional(object({ a = optional(number, 1) }), {})",
+    "convert({ a = [1, \"2\"] }, object({ a = list(string) }))", "[for x in deep : [for y in x : [x, y]]]", "{ for i, x in deep : i => x... }", "try(nope, l[9], deep[*][0].a)", "can(u + 1)",
+    "regexall(\"(a|b)+\", s)", "csvdecode(\"a,b\\n1,2\\n\")", "setsubtract(l, [\"a\"])", "deep[*][*].a[0]", "1 == 1 && !(2 <= 3) || nope", "cty::own(1)", "1e600000000 + 1",
+]
+
+priv const TEMPLATES: [str; 12] = [
+    "hello $${s}", "%{ for x in l }$${x},%{ endfor }", "%{ if b }yes%{ else }no%{ endif }", "$${~ s ~}", "$$$${literal} %%{literal}", "$${upper(s)} $${n + 1}",
+    "%{ for k, v in m }$${k}=$${v}%{ endfor }", "%{ for x in deep }%{ for y in x ~}\n  $${jsonencode(y)}\n%{ endfor }%{ endfor }", "$${o}", "a\r\n%{ if u != s ~}\r\n b\n%{~ endif }", "$${secret}%{ if secret == s }x%{ endif }",
+    "$${[for x in l : \"%{ if x == \"a\" }$${x}%{ endif }\"]}",
+]
+
+priv const JSON: [str; 8] = [
+    "{\"a\": 1, \"b\": \"x\", \"c\": [1, 2], \"d\": {\"k\": \"v\"}}",
+    "{\"block\": {\"label\": {\"x\": \"$${s}\"}}}",
+    "{\"a\": \"%{ for x in l }$${x}%{ endfor }\", \"//\": \"comment\"}",
+    "{\"a\": [{\"b\": null}, true, false, -1.5e3]}",
+    "{\"a\": \"\u{e9}\u{1f600}\"}",
+    "[{\"service\": [{\"a\": {\"b\": {\"port\": 80}}}]}, {\"name\": \"n\", \"tags\": [\"t\"]}]",
+    "{\"function\": {\"own\": {\"params\": [\"a\"], \"result\": \"$${a + 1}\"}}, \"value\": \"$${own(1)}\"}",
+    "{\"$${s}\": {\"$${n}\": \"$${secret}\"}, \"own\": \"own(1)\", \"keep\": \"var.a[0]\"}",
+]
+
+priv const CTY_JSON: [str; 14] = [
+    "\"string\"", "[\"list\",\"number\"]", "[\"object\",{\"a\":\"string\",\"b\":[\"list\",\"bool\"]}]", "[\"tuple\",[\"string\",\"dynamic\"]]", "[\"map\",[\"set\",\"number\"]]", "\"dynamic\"",
+    "{\"value\":\"x\",\"type\":\"string\"}", "{\"value\":[1,2],\"type\":[\"list\",\"number\"]}", "[\"a\", 1, true, null, {\"b\": []}]", "1e400", "-0", "\"\\u0000\"",
+    "[\"object\",{\"a\":\"string\",\"b\":\"bool\"},[\"b\"]]", "{\"a\":\"x\",\"b\":[1,2.5,1e-7]}",
+]
+
+priv const NATIVE_WORDS: [str; 82] = [
+    "$${", "%{", "}", "{", "[", "]", "(", ")", "\"", "\n", "\r\n", "<<EOT\n", "<<-EOT\n", "\nEOT\n", "EOT", "for ", " in ", " : ", " => ", "...", "[*]", ".*", " if ", "%{ if ", "%{ endif }",
+    "%{ for x in ", "%{ endfor }", "~}", "$${~", "? ", "::", "&&", "||", "!", "==", "!=", "<=", "-", "/*", "*/", "#", "//", "\\u", "\\U", "\\", "$$$${", "%%{", "1e999", "0x", "= ", ",", "null",
+    "true", "false", "s", "n", "l", "m", "o", "u", "d", "z", "secret", "deep", "format(", "range(", "jsondecode(", "setproduct(", "try(", "optional(", "object({", "list(", "any", "\u{301}", "\u{200B}", "\t", "\u{1F600}",
+    "18446744073709551616", "-1", ".0", "\u{feff}", "function \"own\" {\n",
+]
+
+priv const JSON_WORDS: [str; 42] = [
+    "{", "}", "[", "]", "\"", ":", ",", "null", "true", "false", "1e999", "-0", "\\u0000", "\\ud800", "$${", "%{", "//", "#", "\"value\"", "\"type\"", "\"object\"", "\"list\"", "\"map\"", "\"set\"", "\"tuple\"",
+    "\"dynamic\"", "\"string\"", "\"number\"", "\"bool\"", "\"service\":", "\"name\":", "\"\":", "\\", "\\udc00", "1e600000000", "0.1", "\n", "\u{301}", "\u{600}", "[[", "{}", "[]",
+]
+
+priv const TEXTS: [str; 30] = [
+    "a,b\n1,2\n\"x, y\",\"q\"\"\"\n", "id,name\r\n1,\u{e9}\r\n", "\"a\nb\",c\n,\n", "^(a|b)+(?P<n>[^c]{2,3})\\d*?$$", "(?i:x)[[:alpha:]\\p{Greek}\\-z]|\\bend\\Q.*\\E", "((a*)*|b?)+c{0,10}", "\\x{10FFFF}\\101\\pL",
+    "%5.2f|%-3s|%q|%#v|%%", "%[2]*[1]d %+08.3e %x %X %o %b %t %v", "%s", "YYYY-MM-DD'T'hh:mm:ssZZZZZ", "EEE, DD MMM YYYY HH 'o''clock' AA", "2024-02-29T12:30:45Z", "0001-01-01T00:00:00.123+23:59",
+    "1h15m30.918273645s", "-9223372036854775808ns", "1.5h", "123456789012345678901234567890", "-7f", "1e308", "0.1e-400", "1e600000000", "\u{301}a\u{1F469}\u{200D}\u{1F33E}", "  x  ", "", "a", "[a-z&&[b]]", "x{1000}", "(?:(?:a{2}){3}){4}",
+    "\u{1E9B}\u{323}\u{fb01}\u{130}",
+]
+
+priv const TEXT_WORDS: [str; 54] = [
+    ",", "\"", "\"\"", "\n", "\r\n", "(", ")", "(?:", "(?P<x>", "[", "]", "[^", "|", "*", "+", "?", "{2,}", "{1,1000}", "\\", "\\p{Lu}", "\\Q", "\\E", "\\b", "(?s-i)", "%", "%d", "%[1]", "%*", "%.", "%9999", "'", "''", "YYYY",
+    "ZZZ", "hh", "-", "T", "Z", ":", "+14:00", ".999999999", "h", "ms", "\u{b5}s", "ns", "e", "1e2147483648", "0x", "99999999999999999999", "0", "\u{301}", "\u{1F1E6}", " ", "\t",
+]

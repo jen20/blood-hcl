@@ -1,0 +1,226 @@
+/// Checks of the parsers of configurations, expressions, templates and types.
+///
+/// Each check gives the problem that it finds, or none. A trap ends the program.
+namespace fuzz
+
+/// Where the source starts. One in eight starts at a very large position.
+priv fn start_position(mut t: std.Tape) -> hcl.Pos {
+    if t.pick(8) > 0 { return .initial() }
+    let far = 18446744073709551615 - t.pick(64)
+    hcl.Pos { line: far, column: far, byte: far }
+}
+
+/// Reads an expression in all the ways that need no evaluation.
+priv fn read_parts(e: hcl.ExpressionView) {
+    let _ = e.range()
+    let _ = e.start_range()
+    let _ = e.variables()
+    let _ = try e.as_traversal()
+    let _ = try e.as_relative_traversal()
+    let _ = try e.as_traversal_pattern()
+    let _ = e.keyword()
+    let _ = e.literal()
+    let _ = e.is_json()
+    let _ = e.loop_names()
+    for one in e.elements() ?? { [] } { let _ = one.start_range() }
+    for one in e.pairs() ?? { [] } { let _ = one.key.keyword() }
+    let call = e.as_call() ?? { return }
+    for one in call.arguments { let _ = one.range() }
+}
+
+/// The number of parts of an expression that a check reads. Each part can read all
+/// the parts in it, so this keeps deep sources fast.
+priv const MAX_PARTS: u64 = 60
+
+/// Reads the parts of a tree, whose source has this length.
+priv fn problem_in_tree(root: hcl.SyntaxNode, length: u64, from: hcl.Pos) -> Option<str> from {} {
+    let is_near = from.byte == 0
+    let outside: u64 = 0
+    let parts: u64 = 0
+    let depth: u64 = 0
+    root.walk { event =>
+        match event {
+            .Enter(node) => {
+                depth = depth + 1
+                let range = node.range()
+                if is_near && (range.start.byte > range.end.byte || range.end.byte > length) { outside = outside + 1 }
+                if node is .Expression(e) {
+                    if parts < MAX_PARTS { read_parts(e) }
+                    parts = parts + 1
+                }
+            },
+            .Leave(_) => depth = depth - 1,
+        }
+        cty.WalkNext.Enter
+    }
+    if outside > 0 { return .Some("a part is outside its source") }
+    if depth != 0 { return .Some("the walk does not leave each part") }
+    .None
+}
+
+/// A copy of an expression has the same value and the same places.
+priv fn problem_in_copy(e: hcl.Expression) -> Option<str> from {} {
+    let copy = e.as_view().to_expression()
+    if copy.range() != e.range() { return .Some("a copy of an expression has another place") }
+    let ctx = hcl.EvalContext.of(variables())
+    let (first, second) = (e.value(ctx), copy.value(ctx))
+    if first.value != second.value || "${first.diagnostics}" != "${second.diagnostics}" { return .Some("a copy of an expression has another result") }
+    .None
+}
+
+/// A set of names for the reads with a schema.
+priv fn some_schema(mut t: std.Tape) -> hcl.BodySchema {
+    let attributes: Vec<hcl.AttributeSchema> = []
+    for _ in 0..t.pick(5) { attributes.push(hcl.AttributeSchema { name: some_name(mut t), required: t.bool() }) }
+    let blocks: Vec<hcl.BlockSchema> = []
+    for _ in 0..t.pick(5) {
+        let label_names: Vec<str> = []
+        for i in 0..t.pick(4) { label_names.push("label$i") }
+        blocks.push(hcl.BlockSchema { type_name: some_name(mut t), label_names })
+    }
+    hcl.BodySchema { attributes, blocks }
+}
+
+priv const NAMES: [str; 24] = [
+    "a", "b", "c", "d", "name", "version", "zones", "limits", "service", "check", "image", "replicas", "environment", "startup", "function", "variable", "resource", "output", "block", "nested", "x", "value", "content",
+    "nope",
+]
+
+pub fn some_name(mut t: std.Tape) -> str { NAMES[t.pick(NAMES.len())].clone() }
+
+/// Reads a body of any syntax in all the ways that a body has, and evaluates all of
+/// its attributes.
+pub fn problem_in_body<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move body: B, files: hcl.DiagnosticWriter) -> Option<str> from {} {
+    let ctx = hcl.EvalContext.of(variables())
+    let schema = some_schema(mut t)
+    let copy: B = body.clone()
+    let hcl.Outcome { value: partial, diagnostics } = hcl.AnyBody.partial_content<B>(move copy, schema)
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let hcl.Partial { rest, .. } = move partial
+    let strict = hcl.AnyBody.content<B>(move rest, some_schema(mut t))
+    if problem_in_text(strict.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let two: Vec<B> = [body.clone(), body.clone()]
+    let merged = hcl.AnyBody.content<hcl.Merged<B>>(hcl.Merged.new<B>(move two), schema)
+    if problem_in_text(merged.diagnostics, files) is .Some(problem) { return .Some(problem) }
+
+    let hcl.Outcome { value: declared, diagnostics: declaring } = hcl.ext.declared_functions<B>(body.clone(), "function")
+    if problem_in_text(declaring, files) is .Some(problem) { return .Some(problem) }
+    let all = hcl.AnyBody.just_attributes<B>(move body)
+    if problem_in_text(all.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    for a in all.value { if problem_in_evaluation(a.expression(), declared.functions.with(functions(), .Some(ctx)), files) is .Some(problem) { return .Some(problem) } }
+    .None
+}
+
+pub fn check_native(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let from = start_position(mut t)
+    let hcl.Outcome { value: body, diagnostics } = hcl.parse_at(source, "main.hcl", from)
+    let files = hcl.DiagnosticWriter.new(if t.bool() { .Some(t.pick(100)) } else { .None }, t.bool())
+    files.add("main.hcl", hcl.SourceFile.new(source).with_blocks(body))
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if problem_in_tree(.Body(body), source.len(), from) is .Some(problem) { return .Some(problem) }
+    let at = t.pick(source.len() + 2)
+    if body.block_at(at) is .Some(block) { let _ = block.header(); let _ = block.range() }
+    let _ = body.innermost_block_at(at)
+    if body.attribute_at(at) is .Some(a) { let _ = a.name_range(); let _ = a.equals_range() }
+    if body.expression_at(at) is .Some(e) {
+        if problem_in_evaluation(e, functions(), files) is .Some(problem) { return .Some(problem) }
+        if problem_in_copy(e) is .Some(problem) { return .Some(problem) }
+    }
+    problem_in_body<hcl.Body>(mut t, move body, files)
+}
+
+pub fn check_json(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let from = start_position(mut t)
+    let hcl.Outcome { value: body, diagnostics } = hcl.parse_json_at(source, "main.hcl.json", from)
+    let files = hcl.DiagnosticWriter.new(.Some(78), t.bool())
+    files.add("main.hcl.json", hcl.SourceFile.new(source).with_json(body.clone()))
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let _ = body.context_at(t.pick(source.len() + 2))
+    let hcl.Outcome { value: e, diagnostics: more } = hcl.parse_json_expression(source, "main.hcl.json", from)
+    if problem_in_text(more, files) is .Some(problem) { return .Some(problem) }
+    // As in Go, a template in a string has the places of the text without escapes, and a
+    // bad byte is longer in that text. So only valid UTF-8 has all parts inside.
+    let limit = if (try std.text.from_utf8_slice(source)) is .Ok(_) { source.len() } else { source.len() * 3 }
+    if problem_in_tree(.Expression(e.as_view()), limit, from) is .Some(problem) { return .Some(problem) }
+    if problem_in_evaluation(e, functions(), files) is .Some(problem) { return .Some(problem) }
+    let _ = e.value(.literal())
+    problem_in_body<hcl.JsonBody>(mut t, move body, files)
+}
+
+pub fn check_expression(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let from = start_position(mut t)
+    let hcl.Outcome { value: e, diagnostics } = hcl.parse_expression(source, "main.hcl", from)
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.hcl", hcl.SourceFile.new(source))
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if problem_in_tree(.Expression(e.as_view()), source.len(), from) is .Some(problem) { return .Some(problem) }
+    if problem_in_copy(e) is .Some(problem) { return .Some(problem) }
+    for one in hcl.lex(source, "main.hcl", from).value { let _ = one.decoded(source, "main.hcl") }
+    let ctx = hcl.EvalContext.of(variables())
+    if hcl.parse_traversal(source, "main.hcl", from).value is .Some(path) {
+        let _ = path.range()
+        if problem_in_text(path.value(ctx).diagnostics, files) is .Some(problem) { return .Some(problem) }
+    }
+    let _ = hcl.parse_traversal_pattern(source, "main.hcl", from)
+    problem_in_evaluation(e, functions(), files)
+}
+
+pub fn check_template(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let from = start_position(mut t)
+    let hcl.Outcome { value: e, diagnostics } = hcl.parse_template(source, "main.hcl", from)
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.hcl", hcl.SourceFile.new(source))
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if problem_in_tree(.Expression(e.as_view()), source.len(), from) is .Some(problem) { return .Some(problem) }
+    let _ = hcl.lex_template(source, "main.hcl", from)
+    if problem_in_copy(e) is .Some(problem) { return .Some(problem) }
+    problem_in_evaluation(e, functions(), files)
+}
+
+/// Reads a source as a type expression, writes the type, and applies its defaults.
+pub fn check_types(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let hcl.Outcome { value: e, .. } = hcl.parse_expression(source, "main.hcl", .initial())
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.hcl", hcl.SourceFile.new(source))
+    let exact = hcl.ext.exact_type(e.as_view())
+    let loose = hcl.ext.type_constraint(e.as_view())
+    let hcl.Outcome { value: built, diagnostics } = hcl.ext.type_constraint_with_defaults(e.as_view())
+    if problem_in_text(exact.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if problem_in_text(loose.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let is_bad = diagnostics.has_errors()
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if !exact.diagnostics.has_errors() && (is_bad || exact.value != built.ty) { return .Some("the functions for types do not agree") }
+    if is_bad { return .None }
+
+    let json = built.ty.to_json() ?? { return .Some("a type has no JSON") }
+    if (cty.Type.from_json(std.bytes.of_str(json)) ?? { return .Some("the JSON of a type does not decode") }) != built.ty { return .Some("the JSON of a type gives another type") }
+    let bare = built.ty.without_optional_attributes()
+    let hcl.Outcome { value: written, .. } = hcl.parse_expression(std.bytes.of_str(hcl.ext.type_text(built.ty)), "type.hcl", .initial())
+    let again = hcl.ext.type_constraint(written.as_view())
+    if again.diagnostics.has_errors() || again.value != bare { return .Some("the text of a type gives another type") }
+
+    for value in some_values(mut t) {
+        let whole = if built.defaults is .Some(d) { d.apply(value.clone()) } else { value.clone() }
+        let converted = whole.convert(built.ty) ?? { continue }
+        if converted.type_of().conformance_errors(bare).len() > 0 { return .Some("a converted value does not have the type") }
+        if problem_in_value(converted) is .Some(problem) { return .Some(problem) }
+    }
+    .None
+}
+
+/// Some of the variables, and objects and lists of them.
+pub fn some_values(mut t: std.Tape) -> Vec<cty.Value> {
+    let known = variables()
+    let all: Vec<cty.Value> = []
+    for _ in 0..4 {
+        let first = known.values_view()[t.pick(known.len())].clone()
+        let second = known.values_view()[t.pick(known.len())].clone()
+        all.push(match t.pick(4) {
+            0 => first,
+            1 => cty.Value.tuple([move first, move second]),
+            2 => cty.Value.object([("a", move first), ("name", move second)]),
+            _ => cty.Value.tuple([cty.Value.object([("a", move first)]), cty.Value.object([("b", move second)])]),
+        })
+    }
+    all
+}

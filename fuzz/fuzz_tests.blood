@@ -1,0 +1,42 @@
+/// Gives some hundred changed copies of the real files to each target. `fuzz/run.sh`
+/// runs many more.
+namespace fuzz
+
+/// Runs the property of a target. A failure shows the token to run the case again.
+priv fn assert_target(target: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let corpus = corpus_for(target, .Small)?
+    verify.property(seed: 31, trials: 300, name: target.clone()) { mut t =>
+        let source = changed(mut t, corpus)
+        let problem = check(target, mut t, source)
+        if problem is .Some(text) { t.show("problem", text) }
+        problem.is_none()
+    }
+}
+
+test "changed copies of real files: configurations" { provide { std.sys.Host } { assert_target("native")? } }
+
+test "changed copies of real files: JSON configurations" { provide { std.sys.Host } { assert_target("json")? } }
+
+test "changed copies of real files: expressions" { provide { std.sys.Host } { assert_target("expression")? } }
+
+test "changed copies of real files: templates" { provide { std.sys.Host } { assert_target("template")? } }
+
+test "changed copies of real files: type expressions" { provide { std.sys.Host } { assert_target("types")? } }
+
+test "changed copies of real files: JSON of types and values" { provide { std.sys.Host } { assert_target("cty_json")? } }
+
+test "changed copies of real files: MessagePack" { provide { std.sys.Host } { assert_target("msgpack")? } }
+
+test "changed copies of real files: functions of the standard library" { provide { std.sys.Host } { assert_target("functions")? } }
+
+test "changed copies of real files: the formatter" { provide { std.sys.Host } { assert_target("format")? } }
+
+test "changed copies of real files: the editor" { provide { std.sys.Host } { assert_target("edit")? } }
+
+test "changed copies of real files: specifications" { provide { std.sys.Host } { assert_target("specs")? } }
+
+test "changed copies of real files: specifications for JSON" { provide { std.sys.Host } { assert_target("json_specs")? } }
+
+test "changed copies of real files: structs" { provide { std.sys.Host } { assert_target("structs")? } }
+
+test "changed copies of real files: structs from JSON" { provide { std.sys.Host } { assert_target("json_structs")? } }

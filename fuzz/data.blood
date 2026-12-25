@@ -1,0 +1,109 @@
+/// Checks of the decoders of values and types, and of the functions that parse text.
+namespace fuzz
+
+/// The types that the decoders decode as.
+priv fn wanted_types() -> Vec<cty.Type> {
+    let object = cty.Type.object([("a", .String), ("b", .List(.Number))])
+    [.Dynamic, .String, .Number, .Bool, .List(.String), .Set(.Number), .Map(.Dynamic), .Tuple([.String, .Dynamic]), .List(.List(.Dynamic)), .Set(.Dynamic), .Set(.Set(.Bool)), .Map(object.clone()), move object]
+}
+
+/// A decoded value must have the type that the caller asked for.
+priv fn problem_in_decoded(v: cty.Value, want: cty.Type) -> Option<str> from {} {
+    if v.type_of().conformance_errors(want).len() > 0 { return .Some("a decoded value does not have its type") }
+    problem_in_value(v)
+}
+
+pub fn check_cty_json(source: [u8]) -> Option<str> from {} {
+    if (try cty.Type.from_json(source)) is .Ok(ty) {
+        let written = ty.to_json() ?? { return .Some("a type from JSON has no JSON") }
+        if (cty.Type.from_json(std.bytes.of_str(written)) ?? { return .Some("the JSON of a type does not decode") }) != ty { return .Some("the JSON of a type gives another type") }
+    }
+    if (try cty.Value.from_untyped_json(source)) is .Ok(v) { if problem_in_value(v) is .Some(problem) { return .Some(problem) } }
+    if (try cty.Type.implied_by_json(source)) is .Ok(ty) {
+        if (try cty.Value.from_json(source, ty)) is .Ok(v) { if problem_in_decoded(v, ty) is .Some(problem) { return .Some(problem) } }
+    }
+    for ty in wanted_types() { if (try cty.Value.from_json(source, ty)) is .Ok(v) { if problem_in_decoded(v, ty) is .Some(problem) { return .Some(problem) } } }
+    let _ = try cty.read_json_string(source)
+    let _ = try cty.Number.parse_json(source)
+    .None
+}
+
+pub fn check_msgpack(source: [u8]) -> Option<str> from {} {
+    if (try cty.msgpack.implied_type(source)) is .Ok(ty) {
+        if (try cty.msgpack.decode(source, ty)) is .Ok(v) { if problem_in_decoded(v, ty) is .Some(problem) { return .Some(problem) } }
+    }
+    for ty in wanted_types() { if (try cty.msgpack.decode(source, ty)) is .Ok(v) { if problem_in_decoded(v, ty) is .Some(problem) { return .Some(problem) } } }
+    .None
+}
+
+/// Numbers that are the limits of something.
+priv const NUMBERS: [str; 16] = ["0", "1", "-1", "2", "3", "0.5", "-2.5", "1e3", "64", "1024", "18446744073709551615", "-9223372036854775808", "1e400", "1e-400", "1e600000000", "-1e2147483647"]
+
+/// A value for an argument: the text, a number, or something of these.
+priv fn some_argument(mut t: std.Tape, source: str) -> cty.Value {
+    let number = cty.Value.number(cty.Number.parse(NUMBERS[t.pick(NUMBERS.len())]) ?? cty.Number.zero())
+    let known = variables()
+    let other = known.values_view()[t.pick(known.len())].clone()
+    let whole = text(source)
+    match t.pick(12) {
+        0 | 1 | 2 => whole,
+        3 | 4 => text(TEXTS[t.pick(TEXTS.len())]),
+        5 | 6 => number,
+        7 => cty.Value.tuple([move whole, text(""), text("a"), text("b")]),
+        8 => cty.Value.tuple([move number, int(3), int(-1)]),
+        9 => cty.Value.object([("a", move whole), ("k", move number), ("b", move other)]),
+        10 => cty.Value.tuple([cty.Value.object([("a", move whole)]), move other, cty.Value.tuple([move number])]),
+        _ => other,
+    }
+}
+
+/// A value for a parameter with this type, if one of some values converts to it.
+priv fn argument_for(mut t: std.Tape, ty: cty.Type, source: str) -> cty.Value {
+    let v = some_argument(mut t, source)
+    for _ in 0..8 {
+        if (try v.convert(ty)) is .Ok(converted) { return converted.clone() }
+        v = some_argument(mut t, source)
+    }
+    v
+}
+
+/// Gives the text to a function of the standard library, with other arguments.
+pub fn check_functions(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let given = std.text.from_utf8_lossy(source)
+    if problem_in_number(mut t, given) is .Some(problem) { return .Some(problem) }
+    let set = cty.stdlib.Stdlib {}
+    let names = cty.function_names<cty.stdlib.Stdlib>(set)
+    let name = names[t.pick(names.len())].clone()
+    let rules = cty.find_signature<cty.stdlib.Stdlib>(set, name) ?? { return .Some("a function has no signature") }
+    let args: Vec<cty.Value> = []
+    for p in rules.parameters { args.push(argument_for(mut t, p.ty, given)) }
+    if rules.variadic is .Some(p) { for _ in 0..t.pick(4) { args.push(argument_for(mut t, p.ty, given)) } }
+    if t.pick(32) == 0 { args.push(some_argument(mut t, given)) }
+
+    let types: Vec<cty.Value> = []
+    for v in args { types.push(cty.Value.unknown(v.type_of().to_owned())) }
+    let early = try cty.call_type_named<cty.stdlib.Stdlib>(set, name, move types)
+    let v: cty.Value = match try cty.call_named<cty.stdlib.Stdlib>(set, name, move args) {
+        .Ok(.Some(v)) => v.clone(),
+        .Ok(.None) => return .Some("$name is not in its set"),
+        .Err(e) => return if e is .WrongResult { .. } | .WrongRefinement(_) { .Some("$name has a bug: $e") } else { .None },
+    }
+    // The type from the types of the arguments alone must agree with the result.
+    if early is .Ok(.Some(ty)) { if v.type_of().conformance_errors(ty).len() > 0 { return .Some("$name gives another type for unknown arguments") } }
+    problem_in_value(v)
+}
+
+/// A number from the text must come back from its own text.
+priv fn problem_in_number(mut t: std.Tape, source: str) -> Option<str> from {} {
+    let _ = cty.normalize(source)
+    let _ = try cty.Number.parse_integer(source, t.uint_span(2, 62))
+    let n = cty.Number.parse(source) ?? { return .None }
+    let _ = n.floor()
+    let _ = n.ceil()
+    let _ = n.to_f64()
+    let _ = n.to_short_text()
+    let _ = try n.format(if t.bool() { .Exponent } else { .General }, .Some(t.pick(40)))
+    let written = n.to_text() ?? { return .None }
+    let again = cty.Number.parse(written) ?? { return .Some("the text of a number is not a number") }
+    if again == n { .None } else { .Some("the text of a number gives another number") }
+}

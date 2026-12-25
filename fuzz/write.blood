@@ -1,0 +1,124 @@
+/// Checks of the formatter and the editor.
+namespace fuzz
+
+/// Whether both have the same tokens, with any spaces between them.
+priv fn has_same_tokens(a: hcl.write.Tokens, b: hcl.write.Tokens) -> bool {
+    if a.items.len() != b.items.len() { return false }
+    for i in 0..a.items.len() { if a.items[i].kind != b.items[i].kind || a.items[i].bytes != b.items[i].bytes { return false } }
+    true
+}
+
+priv fn is_valid(source: [u8]) -> bool { !hcl.parse(source, "main.hcl").diagnostics.has_errors() }
+
+pub fn check_format(source: [u8]) -> Option<str> from {} {
+    let once = hcl.write.format(source)
+    if !is_valid(source) { return .None }
+    if !is_valid(once) { return .Some("the formatted source has a syntax error") }
+    if !has_same_tokens(hcl.write.Tokens.lex(source), hcl.write.Tokens.lex(once)) { return .Some("the formatted source has other tokens") }
+    if hcl.write.format(once) != once { return .Some("a second format changes the source") }
+    .None
+}
+
+/// All parts of a file that an edit can use.
+priv struct Parts {
+    bodies: Vec<hcl.write.BodyId>,
+    blocks: Vec<hcl.write.BlockId>,
+    attributes: Vec<hcl.write.AttributeId>,
+}
+
+priv fn parts_of(f: hcl.write.File) -> Parts fails { hcl.write.EditError } {
+    let all = Parts { bodies: [f.body()], blocks: [], attributes: [] }
+    let at: u64 = 0
+    while at < all.bodies.len() {
+        let body = all.bodies[at]
+        for a in f.attributes(body)? { all.attributes.push(a) }
+        for block in f.blocks(body)? {
+            all.blocks.push(block)
+            all.bodies.push(f.block_body(block)?)
+        }
+        at = at + 1
+    }
+    all
+}
+
+/// Reads all parts of an expression.
+priv fn read_expression(f: hcl.write.File, root: hcl.write.ExpressionId) fails { hcl.write.EditError } {
+    let work: Vec<hcl.write.ExpressionId> = [root]
+    let left: u64 = MAX_PARTS
+    while left > 0 && work.try_pop() is .Some(e) {
+        left = left - 1
+        let _ = f.kind(e)?
+        let _ = f.expression_tokens(e)?
+        for v in f.variables(e)? { let _ = f.variable_name(v)?; let _ = f.traversal_tokens(v)? }
+        for one in f.items(e) ?? { [] } { let _ = f.item_name(one)?; work.push(f.item_key(one)?); work.push(f.item_value(one)?) }
+        for one in f.parts(e)? { work.push(one) }
+    }
+}
+
+priv const EXPRESSIONS_TO_WRITE: [str; 9] = ["1", "var.image", "[1, 2]", "{ a = 1 }", "<<EOT\nx\nEOT\n", "\"a$${b}\"", "f(x, y...)", "[for x in l : x]", "a ? b : c"]
+
+priv fn some_expression(mut t: std.Tape) -> hcl.write.NewExpression from {} {
+    let source = std.bytes.of_str(EXPRESSIONS_TO_WRITE[t.pick(EXPRESSIONS_TO_WRITE.len())])
+    hcl.write.NewExpression.parse(source, "new.hcl", .initial()) ?? hcl.write.NewExpression.from_tokens(hcl.write.Tokens { items: [] })
+}
+
+priv const LABELS: [str; 6] = ["web", "", "a b", "$${x}", "\"\n\\", "\u{e9}"]
+
+/// Makes one change. The IDs can be those of removed parts.
+priv fn edit(mut t: std.Tape, mut f: hcl.write.File, all: Parts) fails { hcl.write.EditError } {
+    let body = all.bodies[t.pick(all.bodies.len())]
+    let labels: Vec<str> = []
+    for _ in 0..t.pick(3) { labels.push(LABELS[t.pick(LABELS.len())].clone()) }
+    let what = t.pick(16)
+    if what < 5 && all.blocks.len() > 0 {
+        let block = all.blocks[t.pick(all.blocks.len())]
+        match what {
+            0 => f.remove_block(block)?,
+            1 => f.move_block(block, body)?,
+            2 => f.set_labels(block, labels)?,
+            3 => f.set_block_type(block, some_name(mut t))?,
+            _ => { let _ = f.remove_newline_before(block)? },
+        }
+        return
+    }
+    if what < 9 && all.attributes.len() > 0 {
+        let a = all.attributes[t.pick(all.attributes.len())]
+        match what {
+            5 => f.remove_attribute(a)?,
+            6 => f.rename_attribute(a, some_name(mut t))?,
+            7 => { let _ = f.set_expression(a, some_expression(mut t))? },
+            _ => {
+                let e = f.expression(a)?
+                f.rename_variables(e, ["x"], ["y"])?
+                let _ = f.set_item(e, "for", some_expression(mut t))?
+            },
+        }
+        return
+    }
+    match what {
+        9 => if t.pick(4) == 0 { f.clear(body)? },
+        10 => f.append_newline(body)?,
+        11 | 12 => { let _ = f.append_block(body, some_name(mut t), labels)? },
+        _ => { let _ = f.set_attribute(body, some_name(mut t), some_expression(mut t))? },
+    }
+}
+
+/// Edits a file. The result must have no syntax error, and must have the parts that
+/// the file says it has.
+pub fn check_edit(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let _ = try hcl.write.NewExpression.parse(source, "main.hcl", .initial())
+    let f = hcl.write.File.parse(source, "main.hcl") ?? { return .None }
+    if f.to_bytes() != source { return .Some("the file does not keep the source") }
+    // As in Go, the formatter makes spaces from a file that is only a byte order mark.
+    if source.len() > 8 && f.to_formatted_bytes() != hcl.write.format(source) { return .Some("the file has another layout than the formatter") }
+    let all = parts_of(f) ?? { return .Some("a part of a new file is removed") }
+    for a in all.attributes { read_expression(f, f.expression(a) ?? { return .Some("an attribute has no expression") }) ?? { return .Some("a part of an expression is removed") } }
+    for block in all.blocks { let _ = try f.labels(block) }
+    for _ in 0..t.pick(10) { let _ = try edit(mut t, mut f, all) }
+    for bytes in [f.to_bytes(), f.to_formatted_bytes()] {
+        let again = hcl.write.File.parse(bytes, "main.hcl") ?? { return .Some("the edited file has a syntax error") }
+        let (want, got) = (parts_of(f) ?? { return .None }, parts_of(again) ?? { return .None })
+        if want.attributes.len() != got.attributes.len() || want.blocks.len() != got.blocks.len() { return .Some("the edited file has other parts") }
+    }
+    .None
+}

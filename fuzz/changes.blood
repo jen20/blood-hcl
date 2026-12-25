@@ -1,0 +1,87 @@
+/// Changes texts at random.
+namespace fuzz
+
+/// The texts that one parser gets.
+pub struct Corpus {
+    /// The texts that the changes start from. There is at least one.
+    pub seeds: Vec<Vec<u8>>,
+    /// Short texts from the tests that compare with Go. If there are any, half of
+    /// the cases start from one of them.
+    pub rows: Vec<Vec<u8>> = [],
+    /// Texts that have a meaning for the parser. A change can insert one.
+    pub words: Vec<Vec<u8>>,
+}
+
+/// The longest text that a change makes, so that each case is fast.
+priv const MAX_LENGTH: u64 = 4096
+
+/// Bytes that are not valid UTF-8 or stop in the middle of a character, and a zero.
+priv fn bad_bytes(n: u64) -> Vec<u8> {
+    match n {
+        0 => [255],
+        1 => [196],
+        2 => [226, 130],
+        3 => [237, 160, 128],
+        _ => [0],
+    }
+}
+
+priv fn some_text(mut t: std.Tape, c: Corpus) -> [u8] from { c } {
+    if c.rows.len() > 0 && t.bool() { c.rows[t.pick(c.rows.len())] } else { c.seeds[t.pick(c.seeds.len())] }
+}
+
+/// A text of the corpus with no more than 8 changes. All choices come from the
+/// tape, so the same tape gives the same text. One text in 16 has no change.
+pub fn changed(mut t: std.Tape, c: Corpus) -> Vec<u8> {
+    let text = some_text(mut t, c).to_vec()
+    let changes = if t.pick(16) == 0 { 0 } else { t.uint_span(1, 8) }
+    for _ in 0..changes { change(mut t, c, mut text) }
+    text.truncate(MAX_LENGTH)
+    text
+}
+
+/// Puts the bytes at a place in the text.
+priv fn insert(mut text: Vec<u8>, at: u64, bytes: [u8]) {
+    let end = text[at..].to_vec()
+    text.truncate(at)
+    text.push_bytes(bytes)
+    text.append_copy(end)
+}
+
+priv fn remove(mut text: Vec<u8>, from: u64, count: u64) {
+    let end = text[std.num.min(text.len(), from + count)..].to_vec()
+    text.truncate(from)
+    text.append_copy(end)
+}
+
+/// A part of the bytes that is not longer than `longest`.
+priv fn part(mut t: std.Tape, bytes: [u8], longest: u64) -> Vec<u8> {
+    if bytes.is_empty() { return [] }
+    let from = t.pick(bytes.len())
+    bytes[from..std.num.min(bytes.len(), from + t.uint_span(1, longest))].to_vec()
+}
+
+priv fn change(mut t: std.Tape, c: Corpus, mut text: Vec<u8>) {
+    let at = t.pick(text.len() + 1)
+    match t.pick(9) {
+        0 => {
+            let byte = if t.bool() { t.uint_span(32, 126) } else { t.pick(256) }
+            insert(mut text, at, [byte.to_u8()])
+        },
+        1 => if at < text.len() { text[at] = t.pick(256).to_u8() },
+        2 => remove(mut text, at, t.uint_span(1, 16)),
+        3 => {
+            let copy = part(mut t, text, 64)
+            insert(mut text, at, copy)
+        },
+        4 => {
+            let whole = some_text(mut t, c).to_vec()
+            let other = part(mut t, whole, 128)
+            insert(mut text, at, other)
+        },
+        // A cut at the end finds more than one at the start, which leaves nothing.
+        5 => if at > text.len() / 2 { text.truncate(at) },
+        6 => insert(mut text, at, bad_bytes(t.pick(5))),
+        _ => if c.words.len() > 0 { insert(mut text, at, c.words[t.pick(c.words.len())]) },
+    }
+}

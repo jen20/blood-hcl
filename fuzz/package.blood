@@ -1,0 +1,6 @@
+/// Changes real files at random, and gives them to every parser and decoder.
+Package {
+    name: "fuzz", caps: [.Env, .Fs, .Stdio], test_caps: [.Fs], deps: [
+        Dep { name: "cty" }, Dep { name: "cty.msgpack" }, Dep { name: "cty.stdlib" }, Dep { name: "hcl" }, Dep { name: "hcl.ext" }, Dep { name: "hcl.file", caps: [.Fs] }, Dep { name: "hcl.write" },
+    ], test_deps: [Dep { name: "verify", source: .Blood }]
+}

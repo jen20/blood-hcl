@@ -16,7 +16,7 @@ priv fn show_steps(steps: [TraversalStep]) -> str fails { cty.TooManyDigits, cty
     text["@${show_span(no_span())} ".len()..].clone()
 }
 
-priv fn show_expression_node(e: ExpressionNode) -> str fails { cty.TooManyDigits, cty.Error } {
+priv fn show_expression_node(e: ExpressionView) -> str fails { cty.TooManyDigits, cty.Error } {
     match e.kind() {
         .Literal => {
             let v = e.literal() ?? cty.Value.unknown(.Dynamic)
@@ -32,6 +32,15 @@ priv fn show_expression_node(e: ExpressionNode) -> str fails { cty.TooManyDigits
         .Unary { op, symbol, .. } => "unary $op ${show_span(symbol)}",
         .Binary { op, .. } => "binary $op",
         .Conditional { .. } => "conditional",
+        .Tuple => "tuple",
+        .Object => "object",
+        .ObjectKey { wrapped, is_name } => if is_name { "key ${wrapped.keyword() ?? ""}" } else { "key " },
+        .For { group, .. } => {
+            let names = e.loop_names() ?? LoopNames { key: .None, value: "" }
+            "for ${names.key ?? ""} ${names.value} $group"
+        },
+        .Splat { marker, .. } => "splat ${show_span(marker)}",
+        .Item => "item",
         .SyntaxError { errors } => "error ${errors.len()}",
     }
 }
@@ -53,7 +62,7 @@ test "a walk visits the same nodes as in Go" {
             assert "${f[0]} ${got.replace("BinaryOperator.", "").replace("UnaryOperator.", "")}" == "${f[0]} ${f[1]}"
             rows = rows + 1
         }
-        assert rows == 1443
+        assert rows == 2312
     }
 }
 
@@ -76,7 +85,7 @@ test "a walk skips nodes and stops" {
 
 test "a caller reads an expression node by node" {
     let e = parsed("-(a.b) + (c ? 1 : d[e])")?
-    let .Binary { op, left, right } = e.node().kind() else { fail cty.Error.Null }
+    let .Binary { op, left, right } = e.as_view().kind() else { fail cty.Error.Null }
     assert op == .Add
     assert "${left.range()}" == "main.hcl:1,1-7"
     assert left.kind() is .Unary { op: .Negate, .. }
@@ -85,4 +94,17 @@ test "a caller reads an expression node by node" {
     assert yes.literal() == .Some(cty.Value.number(cty.Number.from_i64(1)))
     assert no.literal().is_none()
     assert SyntaxNode.Expression(no).children().len() == 2
+}
+
+test "a caller reads the parts of collections" {
+    let e = parsed("{ for k, v in [a, b] : k => v.* if true }")?
+    let .For { collection, key, condition, value, .. } = e.as_view().kind() else { fail cty.Error.Null }
+    assert (e.as_view().loop_names() ?? { fail cty.Error.Null }).key == .Some("k")
+    assert collection.elements()?.len() == 2
+    assert key.is_some() && condition.is_some()
+    assert value.kind() is .Splat { only_attributes: true, .. }
+    let o = parsed("{ a = 1, (b) = 2 }")?
+    let pairs = o.as_view().pairs()?
+    assert pairs[0].key.kind() is .ObjectKey { is_name: true, .. }
+    assert pairs[1].key.kind() is .ObjectKey { is_name: false, .. }
 }

@@ -31,10 +31,10 @@ func (w *treeWalker) Exit(node hclsyntax.Node) hcl.Diagnostics {
 }
 
 // nodeName gives a name and the parts that are not nodes. It is empty for the
-// lists of attributes and of blocks, which are nodes only in Go.
+// lists of attributes and of blocks and for the scope of a loop, which are nodes only in Go.
 func nodeName(node hclsyntax.Node) string {
 	switch n := node.(type) {
-	case hclsyntax.Attributes, hclsyntax.Blocks:
+	case hclsyntax.Attributes, hclsyntax.Blocks, hclsyntax.ChildScope:
 		return ""
 	case *hclsyntax.Body:
 		return "body"
@@ -58,6 +58,23 @@ func nodeName(node hclsyntax.Node) string {
 		return "binary " + operatorName(n.Op)
 	case *hclsyntax.ConditionalExpr:
 		return "conditional"
+	case *hclsyntax.TupleConsExpr:
+		return "tuple"
+	case *hclsyntax.ObjectConsExpr:
+		return "object"
+	case *hclsyntax.ObjectConsKeyExpr:
+		// This is the rule of the walk in Go for a key that is only a name.
+		name := ""
+		if !n.ForceNonLiteral {
+			name = hcl.ExprAsKeyword(n.Wrapped)
+		}
+		return "key " + name
+	case *hclsyntax.ForExpr:
+		return fmt.Sprintf("for %s %s %t", n.KeyVar, n.ValVar, n.Group)
+	case *hclsyntax.SplatExpr:
+		return "splat " + span(n.MarkerRange)
+	case *hclsyntax.AnonSymbolExpr:
+		return "item"
 	case *hclsyntax.ExprSyntaxError:
 		return "error " + strconv.Itoa(len(n.ParseDiags))
 	default:
@@ -84,6 +101,9 @@ func hclTree(w *bufio.Writer) error {
 	}
 	for range 900 {
 		sources = append(sources, "b \"l\" {\n y = "+randomExpression(rnd, names, 1+rnd.Intn(4))+"\n}\nz = "+randomExpression(rnd, names, 2)+"\n")
+	}
+	for range 900 {
+		sources = append(sources, "a = "+randomCollection(rnd, names, 1+rnd.Intn(4))+"\n")
 	}
 	sources = append(sources, "a = (b).c[0].d", "a = (b)[c].d.e[f]", "a = -(b.c[d])[0]", "a = b[", "a = (1 +", "a = b.\n", "a = )", "a = t ? 1 :")
 	for _, source := range sources {

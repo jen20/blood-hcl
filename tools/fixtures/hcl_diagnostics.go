@@ -25,9 +25,9 @@ var shownVariables = map[string]string{
 	"mn": "n:2 mark/x", "ms": "s:secret mark/x", "mu": "number unknown mark/x", "ml": "n:1 mark/x n:2 [2]", "mo": "n:1 s:secret mark/y <a,b>", "door": "c:door:7", "doors": "c:door:7 [1]",
 }
 
-// validText replaces each byte that is not a part of valid UTF-8, because the
+// withoutInvalidBytes replaces each byte that is not a part of valid UTF-8, because the
 // text of blood-hcl is always valid.
-func validText(s string) string { return string([]rune(s)) }
+func withoutInvalidBytes(s string) string { return string([]rune(s)) }
 
 // diagnosticText gives the text for diagnostics. The result is false if Go
 // puts a color in the middle of a character. The README lists this difference.
@@ -37,7 +37,7 @@ func diagnosticText(diags hcl.Diagnostics, files map[string]*hcl.File, width uin
 	_ = hcl.NewDiagnosticTextWriter(&out, files, width, color).WriteDiagnostics(diags)
 	text := out.String()
 	plain := strings.NewReplacer("\x1b[1;4m", "", "\x1b[0m", "")
-	return validText(text), validText(plain.Replace(text)) == plain.Replace(validText(text))
+	return withoutInvalidBytes(text), withoutInvalidBytes(plain.Replace(text)) == plain.Replace(withoutInvalidBytes(text))
 }
 
 // sameMessages replaces the messages, because those of blood-hcl can differ.

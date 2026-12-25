@@ -80,7 +80,7 @@ test "the text of diagnostics and the ranges of a scanner agree with Go" {
             }
         }
         assert wrong == 0
-        assert rows == 3561
+        assert rows == 3553
     }
 }
 

@@ -50,7 +50,7 @@ priv fn refine(v: cty.Value) -> bool fails { cty.Error, cty.RefineError } {
     empty.count()? == 0 && one.is_known() == (v.type_of() is .List(_)) && one.length()? == number(1) && !few.is_known() && few == same
 }
 
-priv fn read_range(v: cty.Value) -> bool fails { cty.Error, cty.RefineError } {
+priv fn read_range(v: cty.Value) -> bool fails { cty.Error } {
     let r = v.range()?
     let w = v.as_view().range()?
     if r.can_be_null() || w.can_be_null() { return false }

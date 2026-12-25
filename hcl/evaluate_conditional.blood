@@ -97,7 +97,8 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
     let Found { value: yes_value, problems: yes_problems, is_plain: yes_plain } = pop_result(mut ev)
     let Found { value: asked, problems: test_problems } = pop_result(mut ev)
     let .Some(how) = agree(yes_value, no_value) else {
-        let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
+        let shows_names = !is_secret(mut ev, scope, yes_value) && !is_secret(mut ev, scope, no_value)
+        let detail = type_mismatch(yes_value.type_of(), no_value.type_of(), shows_names)
         let span = e.nodes[yes].span.to(e.nodes[no].span)
         let problems = problem_about(mut ev, e, scope, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
@@ -105,6 +106,8 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
     let is_plain_type = match how { .Same => true, .TypeOfNo => no_plain, .TypeOfYes => yes_plain, .Dynamic | .Unified(_) => false }
     let Decision { chosen, marks, problems: found } = decide(mut ev, e, scope, node, condition, move asked, test_problems)
     let .Some(answer) = chosen else { return Found { value: cty.Value.unknown(agreed_type(how, yes_value, no_value)), problems: found, is_plain: is_plain_type } }
+    // The error of a conversion can have a name from the type of either result.
+    let hides_reason = how is .Unified(_) && (is_secret(mut ev, scope, yes_value) || is_secret(mut ev, scope, no_value))
     // All marks count, because the result depends on all three values.
     let (yes_bare, yes_marks) = yes_value.unmark()
     let (no_bare, no_marks) = no_value.unmark()
@@ -122,7 +125,7 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
         .TypeOfYes => if is_yes { yes_bare } else { null_of(yes_bare, yes_plain) },
         .Unified(u) => u.convert(if is_yes { 0 } else { 1 }, if is_yes { yes_bare } else { no_bare }) catch {
             err => {
-                let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
+                let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives${if hides_reason { "" } else { ": $err" }}."
                 let found = problem_about(mut ev, e, scope, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
                 problems = join_problems(mut ev.problems, problems, found)
                 cty.Value.unknown(u.ty.clone())

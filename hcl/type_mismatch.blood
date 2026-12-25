@@ -18,15 +18,18 @@ priv enum PairStep {
 
 /// Describes the first difference between the types of the results of a
 /// conditional. It reads each part of the types at most once.
-priv fn type_mismatch(a: cty.Type, b: cty.Type) -> str {
+///
+/// A name of an attribute can come from the value of a key. If `shows_names` is
+/// false, the text has no such name, because the value can be a secret.
+priv fn type_mismatch(a: cty.Type, b: cty.Type, shows_names: bool) -> str {
     let pairs: Vec<TypePair> = [TypePair { a, b, same: 0 }]
     let text = "The results for true and for false must have types that fit together."
     while pairs.len() > 0 {
         let top = pairs[pairs.len() - 1]
-        match compare_pair(top.a, top.b, top.same) {
+        match compare_pair(top.a, top.b, top.same, shows_names) {
             .Same => { let _ = pairs.try_pop() },
             .Different(what) => {
-                for i in 0..pairs.len() - 1 { push_place(pairs[i].a, pairs[i].same - 1, mut text) }
+                for i in 0..pairs.len() - 1 { push_place(pairs[i].a, pairs[i].same - 1, shows_names, mut text) }
                 text.push(" ")
                 text.push(what)
                 return text
@@ -41,8 +44,8 @@ priv fn type_mismatch(a: cty.Type, b: cty.Type) -> str {
 }
 
 /// Says in which part of a type the difference is.
-priv fn push_place(ty: cty.Type, part: u64, mut text: str) {
-    if ty.attribute_names() is .Some(names) { text.push(" In the attribute \"${names[part]}\":"); return }
+priv fn push_place(ty: cty.Type, part: u64, shows_names: bool, mut text: str) {
+    if ty.attribute_names() is .Some(names) { text.push(if shows_names { " In the attribute \"${names[part]}\":" } else { " In an attribute:" }); return }
     match ty {
         .Tuple(_) => text.push(" In the element $part:"),
         _ => text.push(" In the type of the elements:"),
@@ -62,14 +65,16 @@ priv fn part_pair(a: cty.Type, b: cty.Type, part: u64) -> Option<TypePair> from 
     .Some(TypePair { a: x, b: y, same: 0 })
 }
 
-priv fn compare_pair(a: cty.Type, b: cty.Type, same: u64) -> PairStep from {} {
+priv fn attribute_text(name: str, shows_name: bool) -> str { if shows_name { "the attribute \"$name\"" } else { "one of the attributes" } }
+
+priv fn compare_pair(a: cty.Type, b: cty.Type, same: u64, shows_names: bool) -> PairStep from {} {
     if a.attribute_names() is .Some(names) && b.attribute_names() is .Some(others) {
         if same < names.len() {
             if b.attribute_type(names[same]).is_some() { return .Part }
-            return .Different("Only the result for true has the attribute \"${names[same]}\".")
+            return .Different("Only the result for true has ${attribute_text(names[same], shows_names)}.")
         }
-        for name in others { if a.attribute_type(name).is_none() { return .Different("Only the result for false has the attribute \"$name\".") } }
-        for name in others { if a.is_optional(name) != b.is_optional(name) { return .Different("The attribute \"$name\" is optional in only one of them.") } }
+        for name in others { if a.attribute_type(name).is_none() { return .Different("Only the result for false has ${attribute_text(name, shows_names)}.") } }
+        for name in others { if a.is_optional(name) != b.is_optional(name) { return .Different(if shows_names { "The attribute \"$name\" is optional in only one of them." } else { "An attribute is optional in only one of them." }) } }
         return .Same
     }
     if a is .Tuple(xs) && b is .Tuple(ys) {

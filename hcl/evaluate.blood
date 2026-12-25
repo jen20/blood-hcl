@@ -53,6 +53,8 @@ priv struct Evaluator {
     budget: u64,
     /// See [[SUGGESTION_BUDGET]].
     suggestions: u64,
+    /// See [[MARK_BUDGET]].
+    mark_budget: u64,
     /// The open `for` expressions and splats, with the inner one last.
     fors: Vec<ForLoop>,
     splats: Vec<SplatLoop>,
@@ -73,6 +75,21 @@ priv struct Evaluator {
 /// The start of [[Evaluator.budget]]. A node costs 1. Each byte in the source of
 /// a variable, in a string value and in the name of a type also costs 1.
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
+
+/// How many values one evaluation can look at to find marks for its diagnostics.
+/// After that, the diagnostics hide what can come from any argument. Calls in
+/// calls can each add a level to a value, so there must be a limit.
+priv const MARK_BUDGET: u64 = 20000000
+
+/// Whether the contents of a value can be secret: it has a mark at any depth, or
+/// something around the expression is hidden.
+priv fn is_secret(mut ev: Evaluator, scope: Scope, v: cty.Value) -> bool {
+    if scope.hidden > 0 { return true }
+    let budget = ev.mark_budget
+    let found = v.as_view().contains_marks_within(mut budget)
+    ev.mark_budget = budget
+    found
+}
 
 /// The largest number of bodies of functions that can wait for each other. A
 /// function that calls itself without end must have an error at some point. Until
@@ -107,7 +124,7 @@ pub fn ExpressionView.value_with<F: Functions>(move v: ExpressionView, ctx: Eval
 priv struct Caller { e: view Expression, root: u64, context: view EvalContext, first: u64, first_loop: u64, within: Option<u64>, call: u64 }
 
 priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
+    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
     let no_variables = EvalContext.new()
     let scope = new_scope(ctx)
     let callers: Vec<Caller> = []

@@ -11,8 +11,9 @@ priv enum WaitingCall {
     Arguments(Vec<cty.Value>),
     /// The state of a function that asked for the value of an argument.
     /// If the scope has variables for that argument, `around` is the number of
-    /// those around the call. See [[number_variables]].
-    Outcome { state: CallState, around: Option<u64> },
+    /// those around the call. See [[number_variables]]. `hidden` says if a
+    /// diagnostic must not show what the function makes of its arguments.
+    Outcome { state: CallState, around: Option<u64>, hidden: bool },
     /// The marks for the value of a body, and whether all its arguments are known.
     Body { marks: cty.Marks, is_known: bool },
 }
@@ -213,22 +214,27 @@ priv fn apply_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Sc
         args.push(move converted)
     }
     if problems != 0 { ev.results.push(unknown_with(problems)); return .None }
-    run_call<F>(mut ev, e, mut scope, mut steps, f, node, within, CallState { args, expanded })
+    let hidden = false
+    for v in args { if !hidden && is_secret(mut ev, scope, v) { hidden = true } }
+    for v in expanded { if !hidden && is_secret(mut ev, scope, v) { hidden = true } }
+    run_call<F>(mut ev, e, mut scope, mut steps, f, node, within, CallState { args, expanded }, hidden)
 }
 
-/// Calls the function, and does what it answers.
-priv fn run_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>, move state: CallState) -> Option<u64> from {} {
+/// Calls the function, and does what it answers. `hidden` is true if the
+/// arguments up to now had marks at any depth, or if the call is in something
+/// hidden.
+priv fn run_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>, move state: CallState, hidden: bool) -> Option<u64> from {} {
     let given = state.args.len()
     let answer = F.call(f, CallSite { of: e, node, within }, move state) catch {
         err => {
-            fail_call<F>(mut ev, e, scope, f, node, within, given, err)
+            fail_call<F>(mut ev, e, scope, f, node, within, given, if hidden { without_message(err) } else { err })
             return .None
         }
     }
     match move answer {
         .Value(v) => ev.results.push(Found { value: move v, problems: 0 }),
         .Failed { message, causes } => fail_with_causes(mut ev, e, scope, node, message, causes),
-        .Evaluate { index, variables, state: next } => evaluate_argument<F>(mut ev, e, mut scope, mut steps, f, node, within, index, variables, next),
+        .Evaluate { index, variables, state: next } => evaluate_argument<F>(mut ev, e, mut scope, mut steps, f, node, within, index, variables, next, hidden),
         .Body { id, state: next } => {
             let CallState { args, .. } = move next
             let runs = enter_body<F>(mut ev, e, mut scope, f, node, within, id, args) catch {
@@ -241,6 +247,18 @@ priv fn run_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scop
         },
     }
     .None
+}
+
+/// The error without its text and its path. A function can put its arguments
+/// there, and the evaluator cannot see if it did.
+priv fn without_message(move err: cty.CallError) -> cty.CallError {
+    let error = cty.PathError { path: cty.Path.new(), message: "the reason is hidden, because an argument has marks" }
+    match move err {
+        .Argument { index, .. } => .Argument { index, error },
+        .Failed(_) => .Failed(error),
+        // The others are only about types and numbers.
+        other => other,
+    }
 }
 
 /// Adds the error that a function gives.
@@ -276,7 +294,7 @@ priv fn fail_with_causes(mut ev: Evaluator, e: Expression, scope: Scope, node: u
 }
 
 /// Starts the evaluation of an argument that the function asked for.
-priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>, index: u64, move variables: Map<str, cty.Value>, move state: CallState) {
+priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>, index: u64, move variables: Map<str, cty.Value>, move state: CallState, hidden: bool) {
     let .Some(call) = call_at(e, node) else { return }
     let written = written_count(call)
     let is_right = if F.signature(f, call.name, within) is .Some(rules) { is_for_expression(rules, index) } else { false }
@@ -284,14 +302,14 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
         let around: Option<u64> = .None
         if variables.len() > 0 {
             around = .Some(number_variables(mut ev.reuse, node, index, variables))
-            add_variables(mut scope, move variables, scope.hidden > 0, .new())
+            add_variables(mut scope, move variables, hidden, .new())
         }
-        ev.calls.push(WaitingCall.Outcome { state, around })
+        ev.calls.push(WaitingCall.Outcome { state, around, hidden })
         steps.push(EvalStep.Resume(node))
         steps.push(EvalStep.Prepare(call.arguments[index]))
     } else if is_right && index - written < state.expanded.len() {
         let value = state.expanded[index - written].clone()
-        ev.calls.push(WaitingCall.Outcome { state, around: .None })
+        ev.calls.push(WaitingCall.Outcome { state, around: .None, hidden })
         ev.results.push(Found { value, problems: 0 })
         steps.push(EvalStep.Resume(node))
     } else {
@@ -302,13 +320,14 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
 /// Gives the value of an argument to the function that asked for it.
 priv fn resume_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>) -> Option<u64> from {} {
     let Found { value, problems } = pop_result(mut ev)
-    let .Some(.Outcome { state, around }) = ev.calls.try_pop() else { return .None }
+    let .Some(.Outcome { state, around, hidden }) = ev.calls.try_pop() else { return .None }
     if around is .Some(n) {
         ev.reuse.variables = n
         remove_variables(mut scope)
     }
+    let hides = hidden || is_secret(mut ev, scope, value)
     push_exact(mut state.outcomes, Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } })
-    run_call<F>(mut ev, e, mut scope, mut steps, f, node, within, state)
+    run_call<F>(mut ev, e, mut scope, mut steps, f, node, within, state, hides)
 }
 
 /// Gives the arguments to the body of a function as variables. If the result does

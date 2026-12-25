@@ -485,14 +485,14 @@ test "no diagnostic shows an element of a marked collection" {
     let functions = with_bodies([("next", ["x"], "x + true"), ("each", ["x"], "[for y in x : y + true]"), ("deep", ["x"], "next(x)"), ("in_text", ["x"], "\"%{ for y in x }$${y + true}%{ endfor }\"")])?
     let sources: Vec<str> = []
     for name in ["list", "tuple", "map", "object", "set", "marked_in_set"] {
-        for each in ["x + true", "[x][0] + true", "next(x)", "deep(x)", "with(x, it + true)", "[for y in [x] : y + true]", "[for y in try(x) == x ? [x] : [] : y + true]", "x.no", "empty[x]", "{ (x) = 1 }.no", "add(x, 1)", "nope(x)", "-x", "x ? 1 : 2", "[1][x]", "[1, x]..."] {
+        for each in ["x + true", "[x][0] + true", "next(x)", "deep(x)", "with(x, it + true)", "[for y in [x] : y + true]", "[for y in try(x) == x ? [x] : [] : y + true]", "x.no", "empty[x]", "{ (x) = 1 }.no", "add(x, 1)", "nope(x)", "-x", "x ? 1 : 2", "true ? { (x) = 1 } : { (x) = true, b = 2 }", "true ? { a = { (x) = 1 } } : { a = { (x) = [] } }", "false ? { b = 1 } : { (x) = 1, c = 2 }", "[1][x]", "[1, x]..."] {
             sources.push("[for x in $name : $each]")
             sources.push("\"%{ for x in $name }$${$each}%{ endfor }\"")
         }
         for one in ["[for x in $name : x if x]", "{ for x in $name : x => x + true }", "$name[*].no", "$name[*][1 + true]", "[for x in $name[*] : x + true]", "each($name)", "in_text($name)", "next($name...)", "{ for x in [1, 2] : [for y in $name : y][0] => x }", "$name + true"] { sources.push(one.clone()) }
     }
     for one in ["[for k, v in keys : k + true]", "\"%{ for k, v in keys }$${k + true}%{ endfor }\"", "[for x in people : x.name + true]", "[for x in people : [for y in x.more : y + true]]", "[for x in people : next(x.name)]", "[for x in people : each(x.more)]", "people[*].name + true", "people[*].name.no", "[for x in people[*].name : x + true]",
-        "[for x in lists : [for y in x : y + true]]", "\"%{ for x in lists }%{ for y in x }$${y + true}%{ endfor }%{ endfor }\"", "next(one)", "deep(one)", "each([one])", "empty[one]", "add(one, 1)"] { sources.push(one.clone()) }
+        "[for x in lists : [for y in x : y + true]]", "\"%{ for x in lists }%{ for y in x }$${y + true}%{ endfor }%{ endfor }\"", "next(one)", "deep(one)", "each([one])", "empty[one]", "add(one, 1)", "with(one, it + true)", "with([one], it[0] + true)", "with(one, next(it))", "with(one, with(1, x + it))", "true ? { a = { (one) = 1 } } : { a = { (one) = [] } }", "true ? { (one) = 1 } : 2"] { sources.push(one.clone()) }
     let errors: u64 = 0
     let wrong: u64 = 0
     for text in sources {
@@ -516,4 +516,66 @@ test "a diagnostic shows the variables if nothing is marked" {
     for text in ["[for x in list : x + true]", "\"%{ for x in list }$${x + true}%{ endfor }\"", "[for x in list : next(x)]", "[[for x in other : x], [for x in list : x + true]]", "second(other, \"word\")"] {
         assert all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics)?.contains("word")
     }
+}
+
+/// Functions that show their arguments as much as they can.
+@derive(Copy)
+priv struct Telling {}
+
+impl Functions for Telling {
+    fn signature(_f: Telling, name: str, _within: Option<u64>) -> Option<cty.Signature> {
+        if name == "tell" || name == "tell_argument" { return .Some(cty.Signature { parameters: [parameter("x", .Dynamic)] }) }
+        if name == "later" { return .Some(cty.Signature { parameters: [parameter("first", expression_type()), parameter("second", expression_type())] }) }
+        .None
+    }
+    fn names(_f: Telling, _within: Option<u64>) -> Option<Vec<str>> { .Some(["tell", "tell_argument", "later"]) }
+    fn call(_f: Telling, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
+        if site.name() == "later" {
+            if state.outcomes.len() == 2 { return CallAnswer.Failed { message: "the second one.", causes: Diagnostics { items: state.outcomes[1].diagnostics.items.clone() } } }
+            let variables: Map<str, cty.Value> = Map.new()
+            // This drops the marks of the first result.
+            if state.outcomes.len() == 1 {
+                let (bare, _) = state.outcomes[0].value.clone().unmark_deep()
+                variables.insert("it", move bare)
+            }
+            return CallAnswer.Evaluate { index: state.outcomes.len(), variables, state }
+        }
+        let (bare, _) = state.args[0].clone().unmark_deep()
+        let error = cty.PathError { path: cty.Path.new().index(bare.clone()), message: "bad ${bare.as_str() ?? "value"}" }
+        if site.name() == "tell" { fail cty.CallError.Failed(error) }
+        fail cty.CallError.Argument { index: 0, error }
+    }
+    fn body(f: Telling, _id: u64) -> Option<FunctionBody> { .None }
+}
+
+test "a function cannot tell the contents of marked arguments" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", cty.Value.string("password").with_mark("m"))
+    let _ = all.insert("list", cty.Value.list([cty.Value.string("password")])?.with_mark("m"))
+    let _ = all.insert("open", cty.Value.string("word"))
+    let ctx = EvalContext.of(move all)
+    for text in ["tell(one)", "tell_argument(one)", "[for x in list : tell(x)]", "[for x in list : tell_argument(x)]", "later(one, it + true)", "later([one], it[0] + true)", "later(one, tell(it))", "[for x in list : later(x, it + true)]"] {
+        let found = parsed(text)?.value_with(ctx, Telling {}).diagnostics
+        assert found.has_errors() && !all_text_of(found)?.contains("password")
+        let open: Vec<Diagnostic> = found.items.clone()
+        while open.try_pop() is .Some(d) {
+            if d.call is .Some(.Failed { error: .Some(.Failed(error) | .Argument { error, .. }), .. }) { assert error.path == cty.Path.new() && !error.message.contains("password") }
+            if d.causes() is .Some(more) { for c in more { open.push(c.clone()) } }
+        }
+    }
+    for text in ["tell(open)", "tell_argument(open)", "later(open, it + true)", "later([one], tell(open))"] {
+        assert all_text_of(parsed(text)?.value_with(ctx, Telling {}).diagnostics)?.contains("word")
+    }
+}
+
+priv fn detail_of(ctx: EvalContext, text: str) -> str from {} fails { Diagnostics } { parsed(text)?.value(ctx).diagnostics.items[0].detail.clone() }
+
+test "a conditional names the attributes of its results only without marks" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", cty.Value.string("password").with_mark("m"))
+    let _ = all.insert("map", cty.Value.map([("b", cty.Value.string("x"))])?.with_mark("m"))
+    let ctx = EvalContext.of(move all)
+    assert detail_of(ctx, "true ? { a = { b = 1 } } : { a = { b = [] } }")?.contains("In the attribute \"b\":")
+    assert detail_of(ctx, "true ? { a = { (one) = 1 } } : { a = { (one) = [] } }")?.contains("In an attribute: In an attribute:")
+    assert detail_of(ctx, "true ? { (one) = 1, b = [] } : { b = [] }")?.ends_with("Only the result for true has one of the attributes.")
 }

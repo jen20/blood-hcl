@@ -60,6 +60,9 @@ pub trait Functions {
     /// arguments is right, and each one has the type of its parameter, but it can
     /// be null, unknown or marked. [[cty.call]] and [[cty.prepare_arguments]]
     /// handle these.
+    ///
+    /// If an argument has marks, a diagnostic does not show the message and the
+    /// path of the error, because they can have contents of the argument.
     fn call(f: Self, site: CallSite, move state: CallState) -> CallAnswer from {} fails { cty.CallError }
 
     /// Lends the body with a number from [[CallAnswer.Body]].
@@ -79,9 +82,15 @@ pub enum CallAnswer {
     /// [[expression_type]]. It then calls the function again, with the result at
     /// the end of `state.outcomes`. The variables hide those of the call. Without
     /// any, use `Map.new()`.
+    ///
+    /// If an argument of the call or the result of such an evaluation had a mark at
+    /// any depth, no diagnostic shows the variables. This is also true if the
+    /// function took the marks off. The function must still put the marks on its
+    /// own result, because the evaluator cannot know what the result depends on.
     Evaluate { index: u64, variables: Map<str, cty.Value>, state: CallState },
     /// The call fails because of these diagnostics. `message` is a sentence. It
-    /// does not have to repeat them.
+    /// does not have to repeat them. It must not have contents of the arguments,
+    /// because a diagnostic shows it also if they have marks.
     Failed { message: str, causes: Diagnostics },
 }
 

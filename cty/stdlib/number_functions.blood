@@ -1,0 +1,534 @@
+/// Functions on numbers.
+namespace cty.stdlib
+
+/// All functions on numbers.
+@derive(Copy)
+pub struct NumberFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for NumberFunctions {
+    fn list(_s: NumberFunctions, mut l: cty.Lookup) {
+        l.add("abs", Absolute {})
+        l.add("add", Add {})
+        l.add("ceil", Ceil {})
+        l.add("divide", Divide {})
+        l.add("floor", Floor {})
+        l.add("greaterthan", GreaterThan {})
+        l.add("greaterthanorequalto", GreaterThanOrEqualTo {})
+        l.add("int", Int {})
+        l.add("lessthan", LessThan {})
+        l.add("lessthanorequalto", LessThanOrEqualTo {})
+        l.add("log", Log {})
+        l.add("max", Max {})
+        l.add("min", Min {})
+        l.add("modulo", Modulo {})
+        l.add("multiply", Multiply {})
+        l.add("negate", Negate {})
+        l.add("parseint", ParseInt {})
+        l.add("pow", Pow {})
+        l.add("signum", Signum {})
+        l.add("subtract", Subtract {})
+    }
+}
+
+/// Reads the nearest `f64`. A number that is not an infinity must not become one.
+priv fn nearest_float(v: cty.Value) -> f64 fails { cty.CallError, cty.Error } {
+    let n = v.as_number()?
+    let x = n.to_f64()
+    if x.is_infinite() && !n.is_infinite() { fail cty.CallError.failed("value must be in the range of a 64-bit float") }
+    x
+}
+
+priv fn float_value(x: f64) -> cty.Value fails { cty.CallError } {
+    cty.Value.number(cty.Number.from_f64(x) ?? { fail cty.CallError.failed("the result is not a number") })
+}
+
+/// Gives a number without its sign.
+@derive(Copy)
+pub struct Absolute { unused: u8 = 0 }
+
+impl cty.Function for Absolute {
+    fn signature(_f: Absolute) -> cty.Signature {
+        cty.Signature {
+            description: "If the given number is negative then returns its positive equivalent, or otherwise returns the given number unchanged.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number, allow_dynamic: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Absolute, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Absolute, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].abs()?
+    }
+    fn refine(_f: Absolute, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Absolute]].
+pub fn absolute(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Absolute {}, [move num])? }
+
+/// Adds two numbers. Opposite infinities are an error.
+@derive(Copy)
+pub struct Add { unused: u8 = 0 }
+
+impl cty.Function for Add {
+    fn signature(_f: Add) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the sum of the two given numbers.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Add, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Add, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].add(args[1]) catch { cty.Error.Undefined => fail cty.CallError.failed("can't compute sum of opposing infinities"), _ => ? }
+    }
+    fn refine(_f: Add, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Add]].
+pub fn add(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Add {}, [move a, move b])? }
+
+/// Subtracts the second number from the first. An infinity minus itself is an error.
+@derive(Copy)
+pub struct Subtract { unused: u8 = 0 }
+
+impl cty.Function for Subtract {
+    fn signature(_f: Subtract) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the difference between the two given numbers.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Subtract, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Subtract, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].sub(args[1]) catch { cty.Error.Undefined => fail cty.CallError.failed("can't subtract infinity from itself"), _ => ? }
+    }
+    fn refine(_f: Subtract, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Subtract]].
+pub fn subtract(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Subtract {}, [move a, move b])? }
+
+/// Multiplies two numbers. Zero times an infinity is an error.
+@derive(Copy)
+pub struct Multiply { unused: u8 = 0 }
+
+impl cty.Function for Multiply {
+    fn signature(_f: Multiply) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the product of the two given numbers.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Multiply, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Multiply, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].mul(args[1]) catch { cty.Error.Undefined => fail cty.CallError.failed("can't multiply zero by infinity"), _ => ? }
+    }
+    fn refine(_f: Multiply, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Multiply]].
+pub fn multiply(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Multiply {}, [move a, move b])? }
+
+/// Divides the first number by the second. Another number divided by zero is an
+/// infinity. Zero divided by zero is an error, and so is an infinity divided by an
+/// infinity.
+@derive(Copy)
+pub struct Divide { unused: u8 = 0 }
+
+impl cty.Function for Divide {
+    fn signature(_f: Divide) -> cty.Signature {
+        cty.Signature {
+            description: "Divides the first given number by the second.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Divide, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Divide, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].div(args[1]) catch { cty.Error.Undefined => fail cty.CallError.failed("can't divide zero by zero or infinity by infinity"), _ => ? }
+    }
+    fn refine(_f: Divide, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Divide]].
+pub fn divide(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Divide {}, [move a, move b])? }
+
+/// Gives the remainder of an integer division. Zero and an infinity are an error.
+@derive(Copy)
+pub struct Modulo { unused: u8 = 0 }
+
+impl cty.Function for Modulo {
+    fn signature(_f: Modulo) -> cty.Signature {
+        cty.Signature {
+            description: "Divides the first given number by the second and then returns the remainder.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Modulo, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Modulo, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].rem(args[1]) catch { cty.Error.Undefined => fail cty.CallError.failed("can't use modulo with zero and infinity"), _ => ? }
+    }
+    fn refine(_f: Modulo, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Modulo]].
+pub fn modulo(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Modulo {}, [move a, move b])? }
+
+/// Says whether the first number is greater than the second.
+@derive(Copy)
+pub struct GreaterThan { unused: u8 = 0 }
+
+impl cty.Function for GreaterThan {
+    fn signature(_f: GreaterThan) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if and only if the first number is greater than the second.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: GreaterThan, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: GreaterThan, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].greater_than(args[1])?
+    }
+    fn refine(_f: GreaterThan, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[GreaterThan]].
+pub fn greater_than(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(GreaterThan {}, [move a, move b])? }
+
+/// Says whether the first number is greater than or equal to the second.
+@derive(Copy)
+pub struct GreaterThanOrEqualTo { unused: u8 = 0 }
+
+impl cty.Function for GreaterThanOrEqualTo {
+    fn signature(_f: GreaterThanOrEqualTo) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if and only if the first number is greater than or equal to the second.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: GreaterThanOrEqualTo, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: GreaterThanOrEqualTo, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].greater_or_equal(args[1])?
+    }
+    fn refine(_f: GreaterThanOrEqualTo, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[GreaterThanOrEqualTo]].
+pub fn greater_than_or_equal_to(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(GreaterThanOrEqualTo {}, [move a, move b])? }
+
+/// Says whether the first number is less than the second.
+@derive(Copy)
+pub struct LessThan { unused: u8 = 0 }
+
+impl cty.Function for LessThan {
+    fn signature(_f: LessThan) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if and only if the first number is less than the second.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: LessThan, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: LessThan, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].less_than(args[1])?
+    }
+    fn refine(_f: LessThan, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[LessThan]].
+pub fn less_than(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(LessThan {}, [move a, move b])? }
+
+/// Says whether the first number is less than or equal to the second.
+@derive(Copy)
+pub struct LessThanOrEqualTo { unused: u8 = 0 }
+
+impl cty.Function for LessThanOrEqualTo {
+    fn signature(_f: LessThanOrEqualTo) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if and only if the first number is less than or equal to the second.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Number, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: LessThanOrEqualTo, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: LessThanOrEqualTo, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].less_or_equal(args[1])?
+    }
+    fn refine(_f: LessThanOrEqualTo, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[LessThanOrEqualTo]].
+pub fn less_than_or_equal_to(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(LessThanOrEqualTo {}, [move a, move b])? }
+
+/// Changes the sign of a number.
+@derive(Copy)
+pub struct Negate { unused: u8 = 0 }
+
+impl cty.Function for Negate {
+    fn signature(_f: Negate) -> cty.Signature {
+        cty.Signature {
+            description: "Multiplies the given number by -1.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number, allow_dynamic: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Negate, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Negate, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].neg()?
+    }
+    fn refine(_f: Negate, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Negate]].
+pub fn negate(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Negate {}, [move num])? }
+
+/// Gives the smallest of its arguments. A call without arguments is an error.
+@derive(Copy)
+pub struct Min { unused: u8 = 0 }
+
+impl cty.Function for Min {
+    fn signature(_f: Min) -> cty.Signature {
+        cty.Signature { description: "Returns the numerically smallest of all of the given numbers.", variadic: .Some(cty.Parameter { name: "numbers", ty: .Number, allow_dynamic: true }) }
+    }
+    fn return_type(_f: Min, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Min, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() == 0 { fail cty.CallError.failed("must pass at least one number") }
+        let best: u64 = 0
+        for i in 1..args.len() { if args[i].as_number()? < args[best].as_number()? { best = i } }
+        args.swap_remove(best) ?? { fail cty.Error.NoSuchElement }
+    }
+    fn refine(_f: Min, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Min]].
+pub fn min(move numbers: Vec<cty.Value>) -> cty.Value fails { cty.CallError } { cty.call(Min {}, move numbers)? }
+
+/// Gives the greatest of its arguments. A call without arguments is an error.
+@derive(Copy)
+pub struct Max { unused: u8 = 0 }
+
+impl cty.Function for Max {
+    fn signature(_f: Max) -> cty.Signature {
+        cty.Signature { description: "Returns the numerically greatest of all of the given numbers.", variadic: .Some(cty.Parameter { name: "numbers", ty: .Number, allow_dynamic: true }) }
+    }
+    fn return_type(_f: Max, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Max, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() == 0 { fail cty.CallError.failed("must pass at least one number") }
+        let best: u64 = 0
+        for i in 1..args.len() { if args[i].as_number()? > args[best].as_number()? { best = i } }
+        args.swap_remove(best) ?? { fail cty.Error.NoSuchElement }
+    }
+    fn refine(_f: Max, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Max]].
+pub fn max(move numbers: Vec<cty.Value>) -> cty.Value fails { cty.CallError } { cty.call(Max {}, move numbers)? }
+
+/// Removes the fraction of a number, so that -1.5 becomes -1. An infinity is an
+/// error.
+@derive(Copy)
+pub struct Int { unused: u8 = 0 }
+
+impl cty.Function for Int {
+    fn signature(_f: Int) -> cty.Signature {
+        cty.Signature {
+            description: "Discards any fractional portion of the given number.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Int, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Int, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let n = args[0].as_number()?
+        if n.is_infinite() { fail cty.CallError.failed("can't truncate infinity to an integer") }
+        cty.Value.number(n.trunc())
+    }
+    fn refine(_f: Int, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Int]].
+pub fn int(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Int {}, [move num])? }
+
+/// Gives the least whole number that is not less than the argument.
+@derive(Copy)
+pub struct Ceil { unused: u8 = 0 }
+
+impl cty.Function for Ceil {
+    fn signature(_f: Ceil) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the smallest whole number that is greater than or equal to the given value.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Ceil, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Ceil, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.number(args[0].as_number()?.ceil())
+    }
+    fn refine(_f: Ceil, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Ceil]].
+pub fn ceil(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Ceil {}, [move num])? }
+
+/// Gives the largest whole number that is not greater than the argument.
+@derive(Copy)
+pub struct Floor { unused: u8 = 0 }
+
+impl cty.Function for Floor {
+    fn signature(_f: Floor) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the greatest whole number that is less than or equal to the given value.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Floor, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Floor, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.number(args[0].as_number()?.floor())
+    }
+    fn refine(_f: Floor, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Floor]].
+pub fn floor(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Floor {}, [move num])? }
+
+/// Gives the logarithm of a number in a base. It calculates with the nearest `f64`
+/// values. A result that is not a number is an error, such as for a negative number.
+@derive(Copy)
+pub struct Log { unused: u8 = 0 }
+
+impl cty.Function for Log {
+    fn signature(_f: Log) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the logarithm of the given number in the given base.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number },
+                cty.Parameter { name: "base", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Log, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Log, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let num = nearest_float(args[0])?
+        float_value(float_log(num) / float_log(nearest_float(args[1])?))?
+    }
+    fn refine(_f: Log, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Log]].
+pub fn log(move num: cty.Value, move base: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Log {}, [move num, move base])? }
+
+/// Gives a number raised to a power. It calculates with the nearest `f64` values. A
+/// result that is not a number is an error, such as for a negative number and a power
+/// that is not whole.
+@derive(Copy)
+pub struct Pow { unused: u8 = 0 }
+
+impl cty.Function for Pow {
+    fn signature(_f: Pow) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given number raised to the given power (exponentiation).",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number },
+                cty.Parameter { name: "power", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Pow, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Pow, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let num = nearest_float(args[0])?
+        float_value(float_pow(num, nearest_float(args[1])?))?
+    }
+    fn refine(_f: Pow, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Pow]].
+pub fn pow(move num: cty.Value, move power: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Pow {}, [move num, move power])? }
+
+/// Gives -1, 0 or 1 for a number that is negative, zero or positive. As in Go, the
+/// number must be whole and in the range of an `i64`.
+@derive(Copy)
+pub struct Signum { unused: u8 = 0 }
+
+impl cty.Function for Signum {
+    fn signature(_f: Signum) -> cty.Signature {
+        cty.Signature {
+            description: "Returns 0 if the given number is zero, 1 if the given number is positive, or -1 if the given number is negative.",
+            parameters: [
+                cty.Parameter { name: "num", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Signum, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(_f: Signum, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.number(cty.Number.from_i64(std.num.clamp(whole_number(args[0])?, -1, 1)))
+    }
+    fn refine(_f: Signum, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Signum]].
+pub fn signum(move num: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Signum {}, [move num])? }
+
+/// Parses a text as a whole number in a base from 2 to 62.
+///
+/// The digits are `0` to `9`, then `a` to `z`, then `A` to `Z`. For a base up to 36,
+/// the upper-case letters are the same digits as the lower-case ones. More than
+/// 10,000,000 digits are an error.
+@derive(Copy)
+pub struct ParseInt { unused: u8 = 0 }
+
+impl cty.Function for ParseInt {
+    fn signature(_f: ParseInt) -> cty.Signature {
+        cty.Signature {
+            description: "Parses the given string as a number of the given base, or raises an error if the string contains invalid characters.",
+            parameters: [
+                cty.Parameter { name: "number", ty: .Dynamic },
+                cty.Parameter { name: "base", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: ParseInt, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let given = args[0].type_of()
+        if !(given is .String) { fail cty.CallError.argument(0, "first argument must be a string, not ${given.name()}") }
+        .Number
+    }
+    fn run(_f: ParseInt, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let text = args[0].as_str()?
+        let base = args[1].as_number()?.to_i64() ?? { fail cty.CallError.argument(1, NOT_WHOLE.clone()) }
+        if base < 2 || base > 62 { fail cty.CallError.argument(1, "base must be a whole number between 2 and 62 inclusive") }
+        let n = cty.Number.parse_integer(text, base.to_u64()) ?? { fail cty.CallError.argument(0, "cannot parse ${cty.quoted(text)} as a base $base integer") }
+        cty.Value.number(move n)
+    }
+    fn refine(_f: ParseInt, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[ParseInt]].
+pub fn parse_int(move number: cty.Value, move base: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(ParseInt {}, [move number, move base])? }

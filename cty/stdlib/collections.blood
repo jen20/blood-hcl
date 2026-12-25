@@ -144,12 +144,6 @@ priv fn wrapped(i: i64, n: u64) -> u64 {
     if back == 0 { 0 } else { n - back }
 }
 
-/// What is wrong with an index that is not an i64.
-priv const NOT_WHOLE: str = "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
-
-/// The contents of a number that is a known i64.
-priv fn whole_number(v: cty.Value) -> Option<i64> { match try v.as_number() { .Ok(n) => n.to_i64(), .Err(_) => .None } }
-
 /// Whether a list, a tuple or a set has an element that is equal to a value.
 @derive(Copy)
 pub struct Contains { unused: u8 = 0 }

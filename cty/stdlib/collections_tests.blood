@@ -1,6 +1,48 @@
 namespace cty.stdlib
 
-test "collection functions match go-cty" { provide { std.sys.Host } { compare_calls(CollectionFunctions {}, "collections.tsv", 13300)? } }
+/// Whether the result is one from Go. For a panic, Go gives only "error", and each
+/// error is right.
+priv fn is_wanted_error(e: cty.CallError, want: str, skip: u64) -> bool { want == "error" || want == error_text(e, skip) }
+
+/// Calls the functions with the arguments in testdata/collections.tsv, which
+/// tools/fixtures/stdlib.go describes. It leaves out the rows of the kind "empty".
+priv fn compare_calls(least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    let text = std.sys.Fs.read_text("cty/stdlib/testdata/collections.tsv")?
+    let set = CollectionFunctions {}
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] == "empty" { continue }
+        rows = rows + 1
+        let signature = cty.find_signature(set, f[1]) ?? { dbg("no function ${f[1]}"); wrong = wrong + 1; continue }
+        let skip = if f[0] == "variadic" { signature.parameters.len() } else { 0 }
+        let args: Vec<cty.Value> = []
+        if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
+        let type_agrees = match try cty.call_type_named(set, f[1], args.clone()) {
+            .Ok(ty) => !is_error(f[3]) && ty == .Some(type_of_program(f[3])?),
+            .Err(e) => is_wanted_error(e, f[3], skip),
+        }
+        let result_agrees = match try cty.call_named(set, f[1], move args) {
+            .Ok(v) => !is_error(f[4]) && {
+                // Go can have more than one result, because it visits the elements of a
+                // map in a random order.
+                let found = false
+                for want in f[4].split(" or ") { found = found || v == .Some(value_of_program(want)?) }
+                found
+            },
+            .Err(e) => is_wanted_error(e, f[4], skip),
+        }
+        if !type_agrees || !result_agrees {
+            wrong = wrong + 1
+            if wrong <= 12 { dbg("wrong: $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "collection functions match go-cty" { provide { std.sys.Host } { compare_calls(13300)? } }
 
 test "the product of a set that can be empty can be empty" {
     provide { std.sys.Host } {
@@ -13,32 +55,30 @@ test "the product of a set that can be empty can be empty" {
             let args: Vec<cty.Value> = []
             for p in f[2].split(" ; ") { args.push(value_of_program(p)?) }
             // Go says that the result has at least one element.
-            assert program_for(set_product(move args)?.as_view())? == std.text.replace(f[4], " len>=1", "")
+            assert set_product(move args)? == value_of_program(std.text.replace(f[4], " len>=1", ""))?
         }
         assert rows >= 4
     }
 }
 
-priv fn message(r: Result<cty.Value, cty.CallError>) -> str { match r { .Ok(_) => "a value", .Err(e) => "$e" } }
-
-priv fn int(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+priv fn count_of(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
 
 test "a set of functions has the functions of this area" {
-    let result = cty.call_named(Stdlib {}, "length", [cty.Value.list([int(1), int(2)])?])? ?? { assert false; return }
-    assert result == int(2) && length(cty.Value.tuple([]))? == int(0)
+    let result = cty.call_named(Stdlib {}, "length", [cty.Value.list([count_of(1), count_of(2)])?])? ?? { assert false; return }
+    assert result == count_of(2) && length(cty.Value.tuple([]))? == count_of(0)
     assert cty.function_names(CollectionFunctions {}).len() == 25
 }
 
 test "a very large result gives an error" {
-    let ten = cty.Value.list(Vec.filled(10, int(1)))?
+    let ten = cty.Value.list(Vec.filled(10, count_of(1)))?
     assert message(try set_product(Vec.filled(100, ten.clone()))) == "the product has too many elements"
     let distinct_numbers: Vec<cty.Value> = []
-    for i in 0..10 { distinct_numbers.push(int(i.to_i64())) }
+    for i in 0..10 { distinct_numbers.push(count_of(i.to_i64())) }
     assert message(try set_product(Vec.filled(64, cty.Value.set(move distinct_numbers)?))) == "the product has too many elements"
     let limit = "more than 1024 values were generated; either decrease the difference between start and end or use a smaller step"
-    assert message(try range([int(1025)])) == limit && range([int(1024)])?.count()? == 1024
+    assert message(try range([count_of(1025)])) == limit && range([count_of(1024)])?.count()? == 1024
     assert message(try range([cty.Value.number(cty.Number.infinity(false))])) == limit
-    assert message(try range([int(0), int(1), cty.Value.number(cty.Number.parse("1e-600000000")?)])) == limit
+    assert message(try range([count_of(0), count_of(1), cty.Value.number(cty.Number.parse("1e-600000000")?)])) == limit
 }
 
 /// A list of `count` null values, whose type has `width` attributes.
@@ -51,7 +91,7 @@ priv fn wide_nulls(count: u64, width: u64) -> cty.Value fails { cty.ElementsErro
 test "a tuple of the elements of a list with a very large type gives an error" {
     // The result would have 400,000,000 types.
     let list = wide_nulls(20000, 20000)?
-    let one = cty.Value.tuple([int(1)])
+    let one = cty.Value.tuple([count_of(1)])
     assert message(try flatten(list.clone())) == "the result is too large"
     assert message(try flatten(cty.Value.tuple([list.clone(), cty.Value.unknown(.Bool)]))) == "the result is too large"
     assert message(try concat([list.clone(), move one])) == "the result is too large"
@@ -65,11 +105,11 @@ test "a tuple of the elements of a list with a very large type gives an error" {
 test "a list with a very large type stays one list" {
     let list = wide_nulls(20000, 20000)?
     assert reverse_list(list.clone())?.count()? == 20000
-    assert slice(list.clone(), int(1), int(19999))?.count()? == 19998
-    assert chunk_list(list.clone(), int(1))?.count()? == 20000
+    assert slice(list.clone(), count_of(1), count_of(19999))?.count()? == 19998
+    assert chunk_list(list.clone(), count_of(1))?.count()? == 20000
     assert distinct(list.clone())?.count()? == 1
     assert concat([list.clone(), list.clone()])?.count()? == 40000
-    assert !contains(list.clone(), int(1))?.as_bool()?
+    assert !contains(list.clone(), count_of(1))?.as_bool()?
     let keys: Vec<cty.Value> = []
     for i in 0..20000 { keys.push(cty.Value.string("k$i")) }
     let map = zip_map(cty.Value.list(move keys)?, move list)?

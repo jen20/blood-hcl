@@ -222,7 +222,7 @@ priv fn slice_indexes(args: [cty.Value]) -> Option<(u64, u64)> fails { cty.CallE
 /// The length of an unknown list, if it is known.
 priv fn known_length(move list: cty.ValueView) -> Option<u64> {
     let length = list.length() ?? { return .None }
-    let .Some(n) = whole_number(length) else { return .None }
+    let n = whole_number(length) ?? { return .None }
     .Some(n.to_u64())
 }
 

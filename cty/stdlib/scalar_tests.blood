@@ -1,0 +1,88 @@
+/// Compares with the results of go-cty in testdata/scalar.tsv, which
+/// tools/fixtures/stdlib_scalar.go describes.
+namespace cty.stdlib
+
+/// `skip` is the number of arguments that Go leaves out of the index.
+priv fn error_text(e: cty.CallError, skip: u64) -> str {
+    if e is .Argument { index, error } { return "argument ${index - skip}: ${error.message}" }
+    "error $e"
+}
+
+/// Whether an error is the one that Go gives. After a panic in Go, each error is
+/// right. The text for a number that is too large differs.
+priv fn is_same_error(e: cty.CallError, want: str, skip: u64) -> bool {
+    want == "error" || want == error_text(e, skip) || want.starts_with("error value must be between -1797") && "$e" == "value must be in the range of a 64-bit float"
+}
+
+priv fn is_error(want: str) -> bool { want.starts_with("error") || want.starts_with("argument ") }
+
+priv fn call_function(name: str, args: Vec<cty.Value>) -> Result<cty.Value, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    if name.starts_with("to ") { return try cty.call(ConvertTo { ty: type_of_program(name[3..])? }, args.clone()) }
+    match try cty.call_named(Stdlib {}, name, args.clone()) { .Ok(.Some(v)) => .Ok(move v), .Ok(.None) => .Err(cty.CallError.failed("no function $name")), .Err(e) => .Err(move e) }
+}
+
+priv fn type_of_call(name: str, args: Vec<cty.Value>) -> Result<cty.Type, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    if name.starts_with("to ") { return try cty.call_type(ConvertTo { ty: type_of_program(name[3..])? }, args.clone()) }
+    match try cty.call_type_named(Stdlib {}, name, args.clone()) { .Ok(.Some(t)) => .Ok(move t), .Ok(.None) => .Err(cty.CallError.failed("no function $name")), .Err(e) => .Err(move e) }
+}
+
+/// Whether a number is the next float before or after the one of a word such as
+/// `f:4607182418800017408`.
+priv fn is_neighbor(word: str, v: cty.Value) -> bool fails { std.Malformed, std.Overflow, cty.Error } {
+    if !word.starts_with("f:") { return false }
+    let x = std.num.parse_u64(word[2..])?
+    let y = v.as_number()?.to_f64().to_bits()
+    std.num.max(x, y) - std.num.min(x, y) == 1
+}
+
+/// Compares all rows for these functions. "to" means all conversions.
+priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    let text = std.sys.Fs.read_text("cty/stdlib/testdata/scalar.tsv")?
+    let wanted = names.split(" ")
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    let neighbors: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if !(wanted.contains(f[1]) || wanted.contains("to") && f[1].starts_with("to ")) { continue }
+        rows = rows + 1
+        let args: Vec<cty.Value> = []
+        if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
+        // Of these functions, only join has other parameters than the variadic one.
+        let skip: u64 = if f[0] == "variadic" && f[1] == "join" { 1 } else { 0 }
+        let type_agrees = match type_of_call(f[1], args)? {
+            .Ok(ty) => !is_error(f[3]) && type_of_program(f[3])? == ty,
+            .Err(e) => is_same_error(e, f[3], skip),
+        }
+        let result_agrees = match call_function(f[1], args)? {
+            .Ok(v) => !is_error(f[4]) && {
+                let want = value_of_program(f[4])?
+                let near = want != v && is_neighbor(f[4], v)?
+                if near { neighbors = neighbors + 1 }
+                near || want == v
+            },
+            .Err(e) => is_same_error(e, f[4], skip),
+        }
+        if !type_agrees || !result_agrees {
+            wrong = wrong + 1
+            if wrong <= 12 { dbg("type $type_agrees, result $result_agrees: $line") }
+        }
+    }
+    assert wrong == 0
+    // Go gives other last bits on some processors. See float.blood.
+    assert neighbors <= rows / 1000
+    assert rows >= least
+}
+
+test "strings match go-cty: case" { provide { std.sys.Host } { compare("upper lower title", 250)? } }
+test "strings match go-cty: characters" { provide { std.sys.Host } { compare("strrev strlen substr", 670)? } }
+test "strings match go-cty: lists" { provide { std.sys.Host } { compare("join split sort", 1000)? } }
+test "strings match go-cty: spaces and other ends" { provide { std.sys.Host } { compare("chomp indent trim trimspace trimprefix trimsuffix", 1300)? } }
+test "numbers match go-cty: arithmetic" { provide { std.sys.Host } { compare("abs negate add subtract multiply divide modulo", 1100)? } }
+test "numbers match go-cty: comparison" { provide { std.sys.Host } { compare("greaterthan greaterthanorequalto lessthan lessthanorequalto min max", 1300)? } }
+test "numbers match go-cty: whole numbers" { provide { std.sys.Host } { compare("int ceil floor signum parseint", 590)? } }
+test "numbers match go-cty: log" { provide { std.sys.Host } { compare("log", 3600)? } }
+test "numbers match go-cty: pow" { provide { std.sys.Host } { compare("pow", 3600)? } }
+test "logic matches go-cty" { provide { std.sys.Host } { compare("not and or equal notequal", 1200)? } }
+test "coalesce matches go-cty" { provide { std.sys.Host } { compare("coalesce", 670)? } }
+test "conversions match go-cty" { provide { std.sys.Host } { compare("to assertnotnull", 1100)? } }

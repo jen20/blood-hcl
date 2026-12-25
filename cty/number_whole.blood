@@ -1,0 +1,96 @@
+/// Whole numbers from other numbers, and from digits in any base.
+namespace cty
+
+/// The most digits that [[Number.parse_integer]] accepts, without zeros at the
+/// start. The time for more digits grows faster than their number.
+priv const MAX_INTEGER_DIGITS: u64 = 10000000
+
+/// The whole number `+-mag` with at least 64 bits of precision, so that it is
+/// exact.
+priv fn exact_integer(neg: bool, mag: std.bigint.BigInt) -> Number {
+    number_round(neg && !mag.is_zero(), mag, 0, std.num.max(mag.bit_len(), 64), false)
+}
+
+/// The number without its fraction, such as -1 for -1.5. A number that is whole
+/// already, or an infinity, stays the same.
+pub fn Number.trunc(x: Number) -> Number {
+    if x.kind != .Finite || x.is_integer() { return x.clone() }
+    exact_integer(x.neg, number_whole(x))
+}
+
+/// The largest whole number that is not larger than this one. An infinity stays
+/// the same.
+pub fn Number.floor(x: Number) -> Number { round_away(x, true) }
+
+/// The least whole number that is not less than this one. An infinity stays the
+/// same.
+pub fn Number.ceil(x: Number) -> Number { round_away(x, false) }
+
+/// Removes the fraction, and then adds one to the magnitude if the sign is `neg`
+/// and there was a fraction. The result has the precision of `x`.
+priv fn round_away(x: Number, neg: bool) -> Number {
+    if x.kind == .Zero { return number_special(.Zero, false, x.prec) }
+    if x.kind == .Infinite || x.is_integer() { return x.clone() }
+    let mag = number_whole(x)
+    if x.neg == neg { mag = mag.add(std.bigint.BigInt.one()) }
+    number_round(x.neg && !mag.is_zero(), mag, 0, x.prec, false)
+}
+
+/// Parses a whole number in a base from 2 to 62, with an optional sign. The digits
+/// are `0` to `9`, then `a` to `z`, then `A` to `Z`. For a base up to 36, the
+/// upper-case letters are the same digits as the lower-case ones.
+///
+/// This also fails for another base, and for a number with more than 10,000,000
+/// digits.
+pub fn Number.parse_integer(text: str, base: u64) -> Number fails { NotANumber } {
+    let src: [u8] = text
+    if base < 2 || base > 62 { fail NotANumber { at: 0 } }
+    let neg = src.len() > 0 && src[0] == '-'
+    let at: u64 = if src.len() > 0 && (neg || src[0] == '+') { 1 } else { 0 }
+    if at == src.len() { fail NotANumber { at } }
+    while at < src.len() && src[at] == '0' { at = at + 1 }
+    if src.len() - at > MAX_INTEGER_DIGITS { fail NotANumber { at } }
+    exact_integer(neg, digits_value(src, at, base)?)
+}
+
+priv fn digit_value(c: u8, base: u64) -> Option<u64> {
+    let n: u64 = if c >= '0' && c <= '9' {
+        (c - '0').to_u64()
+    } else if c >= 'a' && c <= 'z' {
+        (c - 'a').to_u64() + 10
+    } else if c >= 'A' && c <= 'Z' {
+        (c - 'A').to_u64() + if base > 36 { 36 } else { 10 }
+    } else { return .None }
+    if n < base { .Some(n) } else { .None }
+}
+
+/// The value of the digits from `from` to the end.
+///
+/// This makes a number from each short group of digits, and then joins two
+/// neighbors at a time. So the time grows much less than with the square of the
+/// number of digits.
+priv fn digits_value(src: [u8], from: u64, base: u64) -> std.bigint.BigInt fails { NotANumber } {
+    // The most digits whose value fits in 64 bits, and the base to that power.
+    let size: u64 = 1
+    let power = base
+    while power <= std.u64.MAX / base { power = power * base; size = size + 1 }
+    // The last group comes first, because only the first digits can be fewer.
+    let parts: Vec<std.bigint.BigInt> = []
+    let end = src.len()
+    while end > from {
+        let start = if end - from > size { end - size } else { from }
+        let value: u64 = 0
+        for i in start..end { value = value * base + (digit_value(src[i], base) ?? { fail NotANumber { at: i } }) }
+        parts.push(std.bigint.BigInt.from_u64(value))
+        end = start
+    }
+    let scale = std.bigint.BigInt.from_u64(power)
+    while parts.len() > 1 {
+        let joined: Vec<std.bigint.BigInt> = Vec.with_capacity(parts.len() / 2 + 1)
+        for i in 0..parts.len() / 2 { joined.push(parts[2 * i + 1].mul(scale).add(parts[2 * i])) }
+        if parts.len() % 2 == 1 { joined.push(parts[parts.len() - 1].clone()) }
+        parts = move joined
+        if parts.len() > 1 { scale = scale.mul(scale) }
+    }
+    parts.pop() ?? std.bigint.BigInt.zero()
+}

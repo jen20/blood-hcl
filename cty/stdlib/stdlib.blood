@@ -10,6 +10,10 @@ pub struct Stdlib { unused: u8 = 0 }
 impl cty.FunctionSet for Stdlib {
     /// Each area of the library lists its functions in its own set.
     fn list(_s: Stdlib, mut l: cty.Lookup) {
+        StringFunctions.list(StringFunctions {}, mut l)
+        NumberFunctions.list(NumberFunctions {}, mut l)
+        LogicFunctions.list(LogicFunctions {}, mut l)
+        ConversionFunctions.list(ConversionFunctions {}, mut l)
         CollectionFunctions.list(CollectionFunctions {}, mut l)
     }
 }

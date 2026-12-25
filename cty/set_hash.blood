@@ -257,7 +257,9 @@ priv fn data_text(ty: TypeRef, data: Data) -> str {
     out.text
 }
 
-priv fn is_printable(c: u32) -> bool {
+/// Whether Go writes the character without an escape: `unicode.IsPrint` with
+/// Unicode 17.0.0.
+pub fn is_printable(c: u32) -> bool {
     let block = (c >> 7).to_u64()
     if block >= PRINT_BLOCKS.len() { return false }
     PRINT_VALUES[PRINT_BLOCKS[block].to_u64() * 128 + (c & 127).to_u64()] == 1

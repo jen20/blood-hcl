@@ -1,0 +1,417 @@
+/// Attributes, blocks and bodies in a file.
+namespace hcl.write
+
+/// The attributes, in the order of the source.
+pub fn File.attributes(f: File, id: BodyId) -> Vec<AttributeId> from {} fails { EditError } {
+    let out: Vec<AttributeId> = []
+    let at = f.tree.nodes[live(f.tree, id)?].first
+    while at != NONE {
+        if f.tree.nodes[at].kind is .Attribute { out.push(AttributeId { node: at }) }
+        at = f.tree.nodes[at].after
+    }
+    out
+}
+
+/// The blocks, in the order of the source.
+pub fn File.blocks(f: File, id: BodyId) -> Vec<BlockId> from {} fails { EditError } {
+    let out: Vec<BlockId> = []
+    let at = f.tree.nodes[live(f.tree, id)?].first
+    while at != NONE {
+        if f.tree.nodes[at].kind is .Block { .. } { out.push(BlockId { node: at }) }
+        at = f.tree.nodes[at].after
+    }
+    out
+}
+
+/// The attribute with this name. Two names are the same only if their bytes are.
+pub fn File.attribute(f: File, id: BodyId, name: str) -> Option<AttributeId> fails { EditError } {
+    let body = live(f.tree, id)?
+    let node = f.tree.names.lookup(NameKey { parent: body, name: name.clone() }) ?? { return .None }
+    .Some(AttributeId { node })
+}
+
+/// The first block with this type and exactly these labels.
+///
+/// The time does not depend on the number of blocks.
+pub fn File.first_block(f: File, id: BodyId, type_name: str, labels: [str]) -> Option<BlockId> fails { EditError } {
+    let body = live(f.tree, id)?
+    let key = BlockKey { body, type_name: type_name.clone(), labels: [normal(l) for l in labels] }
+    let i = f.tree.blocks.index_of_opt(key) ?? { return .None }
+    let first = first_of(f.tree, i) ?? { return .None }
+    .Some(BlockId { node: first.1 })
+}
+
+pub fn File.attribute_name(f: File, id: AttributeId) -> str from {} fails { EditError } { piece_text(f.tree, name_piece(f.tree, live_attribute(f.tree, id)?)) }
+
+/// The value of the attribute.
+pub fn File.expression(f: File, id: AttributeId) -> ExpressionId fails { EditError } { ExpressionId { node: child(f.tree, live_attribute(f.tree, id)?, 2) } }
+
+/// The comments directly before the attribute, without a blank line between.
+pub fn File.lead_comments(f: File, id: AttributeId) -> Tokens from {} fails { EditError } { tokens_of(f.tree, child(f.tree, live_attribute(f.tree, id)?, 0)) }
+
+/// The comments after the attribute on its line.
+pub fn File.line_comments(f: File, id: AttributeId) -> Tokens from {} fails { EditError } {
+    let all = tokens_of(f.tree, f.tree.nodes[live_attribute(f.tree, id)?].last)
+    all.items.retain(|t| t.kind == .Comment)
+    all
+}
+
+/// The comments directly before the block, without a blank line between.
+pub fn File.block_comments(f: File, id: BlockId) -> Tokens from {} fails { EditError } { tokens_of(f.tree, child(f.tree, live_block(f.tree, id)?, 0)) }
+
+pub fn File.block_type(f: File, id: BlockId) -> str from {} fails { EditError } { piece_text(f.tree, name_piece(f.tree, live_block(f.tree, id)?)) }
+
+pub fn File.labels(f: File, id: BlockId) -> Vec<str> from {} fails { EditError } {
+    let .Block { labels, .. } = f.tree.nodes[live_block(f.tree, id)?].kind else { return [] }
+    labels.clone()
+}
+
+/// The body of a block.
+pub fn File.block_body(f: File, id: BlockId) -> BodyId fails { EditError } { BodyId { node: child(f.tree, live_block(f.tree, id)?, 4) } }
+
+/// Gives an attribute a new value, or adds the attribute at the end of the body.
+///
+/// The comments before and after an attribute stay, and so does its ID.
+pub fn File.set_attribute(mut f: File, id: BodyId, name: str, move value: NewExpression) -> AttributeId fails { EditError } {
+    if f.attribute(id, name)? is .Some(old) {
+        let _ = f.set_expression(old, move value)?
+        return old
+    }
+    check_name(name)?
+    let body = id.node
+    let indent = start_item(mut f.tree, body)
+    let node = append(mut f.tree, body, .Attribute, 0, 0)
+    let _ = append(mut f.tree, node, .Plain, 0, 0)
+    let head = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, head, .Ident, name, indent)
+    extend(mut f.tree, head, .Equal, b"=", Gap { spaces: 1 })
+    let _ = graft(mut f.tree, move value, node, NONE, Gap { spaces: 1 }, indent)
+    let tail = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, tail, .Newline, b"\n", Gap {})
+    add_to_index(mut f.tree, node)
+    AttributeId { node }
+}
+
+/// Gives an attribute a new value. The ID of the old expression does not work
+/// after this.
+pub fn File.set_expression(mut f: File, id: AttributeId, move value: NewExpression) -> ExpressionId fails { EditError } {
+    let node = live_attribute(f.tree, id)?
+    let body = f.tree.nodes[node].parent
+    let indent = body_indent(mut f.tree, body)
+    let new = replace(mut f.tree, child(f.tree, node, 2), move value, indent)
+    let tail = f.tree.nodes[node].last
+    if ends_heredoc(f.tree, new) {
+        let newline = newline_after(f.tree, tail)
+        if newline != NONE { f.tree.pieces[newline].gap = Gap {} } else {
+            split_line(mut f.tree, body)
+            start_line(mut f.tree, tail, indent)
+        }
+    }
+    ExpressionId { node: new }
+}
+
+/// The newline directly after the value of an attribute with this last node, or
+/// [[NONE]].
+priv fn newline_after(t: Tree, tail: u64) -> u64 {
+    let at = first_piece(t, tail)
+    if at == NONE {
+        // The newline can be a separate one after the attribute.
+        let next = t.nodes[t.nodes[tail].parent].after
+        if next == NONE { return NONE }
+        at = first_piece(t, next)
+    }
+    if at != NONE && t.pieces[at].kind == .Newline { at } else { NONE }
+}
+
+/// Changes the name of an attribute. It fails if the body has another attribute
+/// with the new name.
+pub fn File.rename_attribute(mut f: File, id: AttributeId, name: str) fails { EditError } {
+    let node = live_attribute(f.tree, id)?
+    check_name(name)?
+    let body = BodyId { node: f.tree.nodes[node].parent }
+    if f.attribute(body, name)? is .Some(other) {
+        if other == id { return }
+        fail EditError.NameTaken { name: name.clone() }
+    }
+    take_from_index(mut f.tree, node)
+    let piece = name_piece(f.tree, node)
+    set_bytes(mut f.tree, piece, name)
+    add_to_index(mut f.tree, node)
+}
+
+/// Removes an attribute, with the comments directly before it and after it.
+pub fn File.remove_attribute(mut f: File, id: AttributeId) fails { EditError } {
+    let node = live_attribute(f.tree, id)?
+    keep_line_end(mut f.tree, node)
+    remove(mut f.tree, node)
+}
+
+/// Adds an empty block at the end of the body.
+pub fn File.append_block(mut f: File, id: BodyId, type_name: str, labels: [str]) -> BlockId fails { EditError } {
+    let body = live(f.tree, id)?
+    check_name(type_name)?
+    let indent = start_item(mut f.tree, body)
+    let place = f.tree.next_place
+    f.tree.next_place = place + 1
+    let node = append(mut f.tree, body, .Block { labels: [normal(l) for l in labels], place }, 0, 0)
+    let _ = append(mut f.tree, node, .Plain, 0, 0)
+    let head = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, head, .Ident, type_name, indent)
+    let names = append(mut f.tree, node, .Plain, 0, 0)
+    write_labels(mut f.tree, names, labels)
+    let open = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, open, .OBrace, b"{", Gap { spaces: 1 })
+    extend(mut f.tree, open, .Newline, b"\n", Gap {})
+    let _ = append(mut f.tree, node, .Body { indent: .Some(deeper(indent, 2)) }, 0, 0)
+    let close = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, close, .CBrace, b"}", indent)
+    let tail = append(mut f.tree, node, .Plain, 0, 0)
+    extend(mut f.tree, tail, .Newline, b"\n", Gap {})
+    add_to_index(mut f.tree, node)
+    BlockId { node }
+}
+
+/// Changes the type of a block.
+pub fn File.set_block_type(mut f: File, id: BlockId, type_name: str) fails { EditError } {
+    let node = live_block(f.tree, id)?
+    check_name(type_name)?
+    let piece = name_piece(f.tree, node)
+    let kind = f.tree.nodes[node].kind.clone()
+    take_from_index(mut f.tree, node)
+    f.tree.nodes[node].kind = move kind
+    set_bytes(mut f.tree, piece, type_name)
+    add_to_index(mut f.tree, node)
+}
+
+/// Replaces the labels of a block. The new ones are in quotes.
+pub fn File.set_labels(mut f: File, id: BlockId, labels: [str]) fails { EditError } {
+    let node = live_block(f.tree, id)?
+    let .Block { place, .. } = f.tree.nodes[node].kind else { return }
+    let names = child(f.tree, node, 2)
+    take_from_index(mut f.tree, node)
+    f.tree.nodes[node].kind = .Block { labels: [normal(l) for l in labels], place }
+    write_labels(mut f.tree, names, labels)
+    add_to_index(mut f.tree, node)
+}
+
+/// Gives the node with the labels of a block new tokens.
+priv fn write_labels(mut t: Tree, node: u64, labels: [str]) {
+    let tokens: Vec<Token> = []
+    for l in labels { push_quoted(mut tokens, l) }
+    t.nodes[node].from = t.pieces.len()
+    for k in tokens { let _ = add_piece(mut t, k.kind, k.bytes, Gap { spaces: if k.kind == .OQuote { 1 } else { 0 } }) }
+    t.nodes[node].to = t.pieces.len()
+}
+
+/// Moves a block to the end of a body, which can be the one that it is in. Its
+/// ID and those in it stay valid. The spaces in the block do not change.
+///
+/// The time grows with the number of blocks around the body.
+pub fn File.move_block(mut f: File, id: BlockId, to: BodyId) fails { EditError } {
+    let node = live_block(f.tree, id)?
+    let body = live(f.tree, to)?
+    let at = body
+    while at != NONE {
+        if at == node { fail EditError.InsideItself }
+        at = f.tree.nodes[at].parent
+    }
+    let .Block { labels, .. } = f.tree.nodes[node].kind else { return }
+    let place = f.tree.next_place
+    f.tree.next_place = place + 1
+    let kind: Kind = .Block { labels: labels.clone(), place }
+    take_from_index(mut f.tree, node)
+    f.tree.nodes[node].kind = move kind
+    keep_line_end(mut f.tree, node)
+    unlink(mut f.tree, node)
+    let _ = start_item(mut f.tree, body)
+    link(mut f.tree, body, NONE, node)
+    // The last line of a file needs no newline.
+    if f.tree.nodes[body].after != NONE { end_line(mut f.tree, node) }
+    add_to_index(mut f.tree, node)
+}
+
+/// Removes a block, with the comments directly before it and after it.
+pub fn File.remove_block(mut f: File, id: BlockId) fails { EditError } {
+    let node = live_block(f.tree, id)?
+    keep_line_end(mut f.tree, node)
+    remove(mut f.tree, node)
+}
+
+/// Prepares to take an item out of a body.
+///
+/// The comments before an item can start on the line of the opening brace. They
+/// then hold the end of that line, and the next item must not move to it.
+priv fn keep_line_end(mut t: Tree, item: u64) {
+    let before = piece_before(t, item)
+    if before == NONE || breaks_line(t, before) { return }
+    let next = t.nodes[item].after
+    let body = t.nodes[item].parent
+    let has_more = false
+    while next != NONE && !has_more {
+        if t.nodes[next].first == NONE {
+            for i in t.nodes[next].from..t.nodes[next].to {
+                if breaks_line(t, i) { return }
+                if t.pieces[i].kind != .Comment { has_more = true; break }
+            }
+        }
+        next = next_in(t, body, next)
+    }
+    if !has_more { return }
+    let last = t.nodes[item].before
+    if last == NONE { end_line(mut t, t.nodes[body].before) } else { end_line(mut t, last) }
+}
+
+/// Removes the newline directly before a block and its comments, and gives
+/// whether there was one. With [[File.remove_block]], this undoes
+/// [[File.append_newline]] and [[File.append_block]].
+///
+/// It never removes the newline of an attribute, a block or an opening brace.
+pub fn File.remove_newline_before(mut f: File, id: BlockId) -> bool fails { EditError } {
+    let node = live_block(f.tree, id)?
+    let gap = f.tree.nodes[node].before
+    if gap == NONE || !(f.tree.nodes[gap].kind is .Plain) { return false }
+    let (from, last) = (f.tree.nodes[gap].from, f.tree.nodes[gap].to - 1)
+    if f.tree.pieces[last].kind != .Newline || !is_blank_before(f.tree, gap, last) { return false }
+    if last == from { remove(mut f.tree, gap) } else { f.tree.nodes[gap].to = last }
+    true
+}
+
+/// Whether there are only comments between the start of the line and a token of
+/// a `Plain` node in a body.
+priv fn is_blank_before(t: Tree, node: u64, piece: u64) -> bool {
+    let (at, i) = (node, piece)
+    while true {
+        while i > t.nodes[at].from {
+            i = i - 1
+            if breaks_line(t, i) { return true }
+            if t.pieces[i].kind != .Comment { return false }
+        }
+        let before = t.nodes[at].before
+        if before == NONE || !(t.nodes[before].kind is .Plain) { break }
+        at = before
+        i = t.nodes[at].to
+    }
+    let before = piece_before(t, at)
+    before == NONE || breaks_line(t, before)
+}
+
+/// The token before a child of a body, or [[NONE]] at the start of the file.
+priv fn piece_before(t: Tree, item: u64) -> u64 {
+    let at = t.nodes[item].before
+    if at != NONE { return last_piece(t, at) }
+    piece_before_body(t, t.nodes[item].parent)
+}
+
+/// The token before a body, or [[NONE]] at the start of the file.
+priv fn piece_before_body(t: Tree, body: u64) -> u64 { if t.nodes[body].before == NONE { NONE } else { last_piece(t, t.nodes[body].before) } }
+
+/// Removes all that is in the body, with its comments and newlines.
+pub fn File.clear(mut f: File, id: BodyId) fails { EditError } {
+    let body = live(f.tree, id)?
+    while f.tree.nodes[body].first != NONE { let first = f.tree.nodes[body].first; remove(mut f.tree, first) }
+    let close = f.tree.nodes[body].after
+    if close != NONE && !breaks_line(f.tree, piece_before_body(f.tree, body)) { let at = f.tree.nodes[close].from; f.tree.pieces[at].gap = Gap {} }
+}
+
+/// Adds tokens at the end of the body, such as a comment. They get the canonical
+/// layout.
+///
+/// Nothing checks the tokens. An attribute or a block in them has no ID.
+pub fn File.append_tokens(mut f: File, id: BodyId, tokens: Tokens) fails { EditError } {
+    let body = live(f.tree, id)?
+    let start = tokens.items.find_index(|t| t.kind != .EOF) ?? { return }
+    let indent = body_indent(mut f.tree, body)
+    // A block on one line cannot have a newline before its closing brace.
+    if !at_line_start(f.tree, body) && tokens.items.find_index(|t| ends_line(t)).is_some() { split_line(mut f.tree, body) }
+    // A line comment at the end of the file can have no newline. The first new one
+    // is then a part of the comment.
+    let is_newline = tokens.items[start].kind == .Newline
+    let last = last_piece(f.tree, body)
+    if last != NONE && is_open_comment(f.tree, last) {
+        let _ = start_item(mut f.tree, body)
+        if is_newline { f.append_tokens(id, Tokens { items: tokens.items[start + 1..].to_vec() })?; return }
+    }
+    let spaces = tokens.items[start].spaces_before
+    let first = if is_newline { Gap {} } else if at_line_start(f.tree, body) { indent } else { Gap { spaces } }
+    let from = f.tree.pieces.len()
+    add_tokens(mut f.tree, tokens, first, indent)
+    let to = f.tree.pieces.len()
+    let _ = append(mut f.tree, body, .Plain, from, to)
+}
+
+/// Adds a newline at the end of the body. After a complete line, this is a blank
+/// line.
+pub fn File.append_newline(mut f: File, id: BodyId) fails { EditError } { f.append_tokens(id, Tokens { items: [Token { kind: .Newline, bytes: b"\n".to_vec() }] })? }
+
+/// The space before the items of a body.
+priv fn body_indent(mut t: Tree, body: u64) -> Gap {
+    let at = body
+    let spaces: u64 = 0
+    let found = Gap {}
+    while true {
+        if t.nodes[at].kind is .Body { indent: .Some(g) } { found = g; break }
+        let block = t.nodes[at].parent
+        if block == NONE { break }
+        at = t.nodes[block].parent
+        spaces = spaces + 2
+    }
+    let indent = deeper(found, spaces)
+    t.nodes[body].kind = .Body { indent: .Some(indent) }
+    indent
+}
+
+/// Whether the end of the body is the start of a line.
+priv fn at_line_start(t: Tree, body: u64) -> bool {
+    let last = last_piece(t, body)
+    let before = if last == NONE { piece_before_body(t, body) } else { last }
+    before == NONE || breaks_line(t, before)
+}
+
+/// Makes sure that a new item at the end of the body is on lines of its own. Go
+/// does not do this. Gives the space before the item.
+priv fn start_item(mut t: Tree, body: u64) -> Gap {
+    let indent = body_indent(mut t, body)
+    if at_line_start(t, body) { return indent }
+    split_line(mut t, body)
+    let last = t.nodes[body].last
+    if last == NONE {
+        // The line of the opening brace.
+        end_line(mut t, t.nodes[body].before)
+    } else if t.nodes[last].kind is .Plain { extend(mut t, last, .Newline, b"\n", Gap {}) } else { end_line(mut t, last) }
+    indent
+}
+
+/// Makes sure that the tokens of a node end with a newline. If it has children,
+/// the last one is always a `Plain` node.
+priv fn end_line(mut t: Tree, node: u64) {
+    let tail = if t.nodes[node].last == NONE { node } else { t.nodes[node].last }
+    let last = last_piece(t, tail)
+    if last == NONE || !breaks_line(t, last) { extend(mut t, tail, .Newline, b"\n", Gap {}) }
+}
+
+/// If a block is on one line, moves the attribute in it and the closing brace to
+/// lines of their own.
+priv fn split_line(mut t: Tree, body: u64) {
+    let (open, close) = (t.nodes[body].before, t.nodes[body].after)
+    if open == NONE { return }
+    let indent = body_indent(mut t, body)
+    let block = t.nodes[body].parent
+    let outside = body_indent(mut t, t.nodes[block].parent)
+    let brace = t.nodes[close].from
+    t.pieces[brace].gap = outside
+    let first = first_piece(t, body)
+    // Without an attribute on the line, comments can stay there.
+    if first == NONE || !has_item(t, body) || breaks_line(t, first) || breaks_line(t, last_piece(t, open)) { return }
+    end_line(mut t, open)
+    t.pieces[first].gap = indent
+}
+
+/// Whether there is an attribute or a block in the body.
+priv fn has_item(t: Tree, body: u64) -> bool {
+    let at = t.nodes[body].first
+    while at != NONE {
+        if !(t.nodes[at].kind is .Plain) { return true }
+        at = t.nodes[at].after
+    }
+    false
+}

@@ -205,6 +205,12 @@ The two packages also treat one kind of repeat in different ways: `x*`, if `x` c
 
 An `hcl.write` file owns all of its nodes. The caller holds small ID handles and edits through the file. A handle of a removed node gives an error.
 
+The nodes are in one list, and each one has the numbers of its parent, its neighbors and its first and last child. The number of a removed node is never used again, so an old handle cannot find a new node. Only a node without children has tokens. A token is a place in one text, which starts with the source, and new bytes go to its end. So the bytes that no edit touches stay the same.
+
+Two indexes find an attribute or an item by its name, and the first block by its type and labels. Each edit updates them, so its time does not grow with the size of the file.
+
+A new expression is a small tree of its own. An edit moves its nodes into the file.
+
 A token of `hcl.write` owns its bytes and holds the number of spaces before it, because an edit makes the positions in the source wrong. The formatter works on a list of these tokens, and changes only the spaces.
 
 ### License

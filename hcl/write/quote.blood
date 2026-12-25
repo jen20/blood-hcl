@@ -1,0 +1,43 @@
+/// Strings as source.
+namespace hcl.write
+
+/// Adds the tokens of a string in quotes. It is in the normal form of a cty
+/// string, as it is after an evaluation.
+priv fn push_quoted(mut out: Vec<Token>, text: str) {
+    out.push(Token { kind: .OQuote, bytes: b"\"".to_vec() })
+    let bytes = escaped(normal(text))
+    if bytes.len() > 0 { out.push(Token { kind: .QuotedLit, bytes: move bytes }) }
+    out.push(Token { kind: .CQuote, bytes: b"\"".to_vec() })
+}
+
+/// The string with escapes, as it is between quotes.
+priv fn escaped(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let src: [u8] = text
+    let at: u64 = 0
+    while at < src.len() {
+        let c: u32 = std.text.scalar_at(text, at)
+        let next = at + std.text.scalar_len(src[at])
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '$' | '%' => {
+                // `$${` stands for `${`.
+                out.push(src[at])
+                if next < src.len() && src[next] == '{' { out.push(src[at]) }
+            },
+            _ => if cty.is_printable(c) { out.push_bytes(src[at..next]) } else { push_unicode(mut out, c) },
+        }
+        at = next
+    }
+    out
+}
+
+/// Adds the escape sequence for the number of a character.
+priv fn push_unicode(mut out: Vec<u8>, c: u32) {
+    out.push_str(if c < 0x10000 { "\\u" } else { "\\U" })
+    out.push_hex(c.to_u64(), if c < 0x10000 { 4 } else { 8 }, .Lower)
+}

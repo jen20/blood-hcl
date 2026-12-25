@@ -1,0 +1,157 @@
+/// Files that a program can change.
+namespace hcl.write
+
+/// A configuration in the native syntax.
+///
+/// The file owns its bodies, blocks, attributes and expressions, and lends none
+/// of them. The caller holds an ID of each one that it needs, and gives it to the
+/// functions of the file.
+///
+/// If something is removed, its ID and those of all that was in it give
+/// [[EditError.Removed]]. No new ID is ever equal to an old one. An ID has a
+/// meaning only for the file that gave it, and for a clone of that file. Another
+/// file can find a different part with it.
+///
+/// A file keeps the memory of what was removed.
+pub struct File { priv tree: Tree, priv root: u64, priv has_byte_order_mark: bool, priv end: Gap }
+
+/// The attributes and blocks of a file or a block.
+@derive(Copy, Eq, Hash)
+pub struct BodyId { priv node: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct BlockId { priv node: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct AttributeId { priv node: u64 }
+
+@derive(Copy, Eq, Hash)
+pub struct ExpressionId { priv node: u64 }
+
+/// A variable in an expression, and the steps after it.
+@derive(Copy, Eq, Hash)
+pub struct TraversalId { priv node: u64 }
+
+/// An item of an object, such as `a = 1` in `{ a = 1 }`.
+@derive(Copy, Eq, Hash)
+pub struct ItemId { priv node: u64 }
+
+/// Why an operation did nothing.
+@derive(Eq)
+pub enum EditError {
+    /// The part was removed, or the ID comes from another file.
+    Removed,
+    /// The name is not an identifier.
+    InvalidName { name: str },
+    /// The body has another attribute with this name.
+    NameTaken { name: str },
+    /// The expression is not an object.
+    NotAnObject,
+    /// A block cannot be in itself.
+    InsideItself,
+    /// The two lists of names must have the same length.
+    DifferentLengths,
+    /// The source cannot express this traversal: it has a splat, or a key that is
+    /// not a known string or number.
+    NoSyntax,
+}
+
+impl std.Show for EditError {
+    fn show(e: EditError, mut out: str) {
+        match e {
+            .Removed => out.push("this part is not in the file"),
+            .InvalidName { name } => out.push("${cty.quoted(name)} is not an identifier"),
+            .NameTaken { name } => out.push("the body already has an attribute with the name ${cty.quoted(name)}"),
+            .NotAnObject => out.push("the expression is not an object"),
+            .InsideItself => out.push("a block cannot be in itself"),
+            .DifferentLengths => out.push("the prefix and its replacement must have the same number of names"),
+            .NoSyntax => out.push("the traversal has a step that is not a name, a string or a number"),
+        }
+    }
+}
+
+/// An empty file.
+pub fn File.new() -> File {
+    let t = new_tree([])
+    let root = add_node(mut t, .Body { indent: .None }, 0, 0)
+    File { tree: move t, root, has_byte_order_mark: false, end: Gap {} }
+}
+
+/// Parses a configuration, to change it. It fails if there is a syntax error.
+/// The filename is only for the diagnostics.
+pub fn File.parse(src: [u8], filename: str) -> File from {} fails { hcl.Diagnostics } { File.parse_at(src, filename, .initial())? }
+
+/// Parses a configuration that is a part of a larger file. `start` is the
+/// position of its first byte, for the diagnostics.
+pub fn File.parse_at(src: [u8], filename: str, start: hcl.Pos) -> File from {} fails { hcl.Diagnostics } {
+    // The bytes in the spans must be places in the source.
+    let (body, has_errors) = parse_from_start(src)
+    if has_errors { fail hcl.parse_at(src, filename, start).diagnostics }
+    let (b, end) = new_builder(src)
+    let root = add_node(mut b.tree, .Body { indent: .None }, 0, 0)
+    build_body(mut b, body, root)
+    let Builder { tree, .. } = move b
+    File { tree: move tree, root, has_byte_order_mark: src.starts_with(BYTE_ORDER_MARK), end }
+}
+
+priv fn parse_from_start(src: [u8]) -> (hcl.Body, bool) from {} {
+    let hcl.Outcome { value, diagnostics } = hcl.parse(src, "")
+    (value, diagnostics.has_errors())
+}
+
+/// The source. Everything that did not change has the same bytes as before.
+///
+/// New parts have the canonical spaces and the indent of the parts around them,
+/// but the equals signs and comments do not align. See
+/// [[File.to_formatted_bytes]].
+pub fn File.to_bytes(f: File) -> Vec<u8> {
+    let out: Vec<u8> = if f.has_byte_order_mark { BYTE_ORDER_MARK.to_vec() } else { [] }
+    push_source(f.tree, f.root, mut out)
+    push_gap(f.tree, f.end, mut out)
+    out
+}
+
+/// The source in the canonical layout, as `File.Bytes` in Go gives it. The file
+/// itself does not change.
+pub fn File.to_formatted_bytes(f: File) -> Vec<u8> {
+    let all = f.to_tokens()
+    all.format()
+    all.to_bytes()
+}
+
+/// A copy of the tokens of the file, with an `EOF` token at the end.
+pub fn File.to_tokens(f: File) -> Tokens from {} {
+    let all = tokens_of(f.tree, f.root)
+    all.items.push(Token { kind: .EOF, bytes: [], spaces_before: gap_len(f.end) })
+    all
+}
+
+/// The source. Each byte that is not part of valid UTF-8 becomes `U+FFFD`.
+impl std.Show for File { fn show(f: File, mut out: str) { out.push(std.text.from_utf8_lossy(f.to_bytes())) } }
+
+/// The body of the file.
+pub fn File.body(f: File) -> BodyId { BodyId { node: f.root } }
+
+priv fn kind_at(t: Tree, node: u64) -> view Kind from { t } fails { EditError } {
+    if node >= t.nodes.len() { fail EditError.Removed }
+    t.nodes[node].kind
+}
+
+/// The node of an ID, if it is still in the file.
+priv fn live(t: Tree, id: BodyId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Body { .. } { id.node } else { fail EditError.Removed } }
+
+priv fn live_block(t: Tree, id: BlockId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Block { .. } { id.node } else { fail EditError.Removed } }
+
+priv fn live_attribute(t: Tree, id: AttributeId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Attribute { id.node } else { fail EditError.Removed } }
+
+priv fn live_expression(t: Tree, id: ExpressionId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Expression(_) { id.node } else { fail EditError.Removed } }
+
+priv fn live_traversal(t: Tree, id: TraversalId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Traversal { id.node } else { fail EditError.Removed } }
+
+priv fn live_item(t: Tree, id: ItemId) -> u64 fails { EditError } { if kind_at(t, id.node)? is .Item { .. } { id.node } else { fail EditError.Removed } }
+
+/// Fails if the name of an attribute, a block or a variable is not one that the
+/// parser reads.
+priv fn check_name(name: str) fails { EditError } {
+    if !hcl.is_identifier(name) || name.starts_with("\u{FEFF}") { fail EditError.InvalidName { name: name.clone() } }
+}

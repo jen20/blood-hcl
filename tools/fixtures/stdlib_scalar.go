@@ -21,7 +21,8 @@ import (
 // and the result. The kinds are "call" and "variadic", as in functions.go.
 //
 // The result of log and pow is a word "f:" with the bits of a float64, because the
-// shortest text of a large float is not its exact value.
+// shortest text of a large float is not its exact value. The bits are those of the
+// functions in float.go, because the last bit in go-cty depends on the processor.
 //
 // A name such as "to string list" is a conversion to the type of the program
 // after "to".
@@ -200,6 +201,26 @@ func scalarCalls(rnd *rand.Rand, f scalarFunction) [][]string {
 	return append(calls, append(strings.Fields(strings.Repeat("s:x ", len(f.args))), "s:y"))
 }
 
+// portableResult gives the word for a result of log or pow that is the same on
+// every machine. It must be next to the result of go-cty.
+func portableResult(name string, args []cty.Value, result cty.Value) string {
+	operand := func(v cty.Value) float64 {
+		plain, _ := v.Unmark()
+		x, _ := plain.AsBigFloat().Float64()
+		return x
+	}
+	x, y := operand(args[0]), operand(args[1])
+	want := portablePow(x, y)
+	if name == "log" {
+		want = portableLog(x) / portableLog(y)
+	}
+	if got := operand(result); got != want && math.Abs(got-want) > 1e-15*math.Abs(want) {
+		panic(fmt.Sprintf("%s of %v and %v is %v in go-cty, and not %v", name, x, y, got, want))
+	}
+	_, marks := result.Unmark()
+	return "f:" + strconv.FormatUint(math.Float64bits(want), 10) + markWords(marks)
+}
+
 func stdlibScalar(path string) error {
 	out, err := os.Create(path)
 	if err != nil {
@@ -223,9 +244,8 @@ func stdlibScalar(path string) error {
 			if err != nil {
 				return callError(err)
 			}
-			if (name == "log" || name == "pow") && v.IsKnown() && !v.IsMarked() {
-				x, _ := v.AsBigFloat().Float64()
-				return "f:" + strconv.FormatUint(math.Float64bits(x), 10)
+			if (name == "log" || name == "pow") && v.IsKnown() {
+				return portableResult(name, args, v)
 			}
 			return programFor(v)
 		})

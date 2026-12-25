@@ -1,0 +1,167 @@
+/// Sets of characters for regular expressions, as Go calculates them.
+namespace cty.stdlib
+
+/// The characters from `lo` to `hi`, with both.
+@derive(Copy, Eq, Ord)
+priv struct CharRange { lo: u32, hi: u32 }
+
+priv const LAST_CHAR: u32 = 0x10FFFF
+
+priv const DIGITS: [CharRange; 1] = [CharRange { lo: '0', hi: '9' }]
+/// `\s` has no vertical tab, but `[:space:]` has it.
+priv const PERL_SPACES: [CharRange; 3] = [CharRange { lo: 9, hi: 10 }, CharRange { lo: 12, hi: 13 }, CharRange { lo: 32, hi: 32 }]
+priv const WORD_CHARS: [CharRange; 4] = [CharRange { lo: '0', hi: '9' }, CharRange { lo: 'A', hi: 'Z' }, CharRange { lo: '_', hi: '_' }, CharRange { lo: 'a', hi: 'z' }]
+priv const LETTERS: [CharRange; 2] = [CharRange { lo: 'A', hi: 'Z' }, CharRange { lo: 'a', hi: 'z' }]
+priv const LETTERS_AND_DIGITS: [CharRange; 3] = [CharRange { lo: '0', hi: '9' }, CharRange { lo: 'A', hi: 'Z' }, CharRange { lo: 'a', hi: 'z' }]
+priv const HEX_DIGITS: [CharRange; 3] = [CharRange { lo: '0', hi: '9' }, CharRange { lo: 'A', hi: 'F' }, CharRange { lo: 'a', hi: 'f' }]
+priv const PUNCTUATION: [CharRange; 4] = [CharRange { lo: '!', hi: '/' }, CharRange { lo: ':', hi: '@' }, CharRange { lo: '[', hi: '`' }, CharRange { lo: '{', hi: '~' }]
+
+/// The set for the letter after the backslash in `\d`, `\s` and `\w`.
+priv fn perl_class(letter: u8) -> Option<Vec<CharRange>> {
+    match letter {
+        'd' => .Some(copy_ranges(DIGITS)),
+        's' => .Some(copy_ranges(PERL_SPACES)),
+        'w' => .Some(copy_ranges(WORD_CHARS)),
+        _ => .None,
+    }
+}
+
+/// The set for a name such as `alpha` in `[[:alpha:]]`.
+priv fn posix_class(name: str) -> Option<Vec<CharRange>> {
+    .Some(match name {
+        "alnum" => copy_ranges(LETTERS_AND_DIGITS),
+        "alpha" => copy_ranges(LETTERS),
+        "ascii" => [CharRange { lo: 0, hi: 0x7F }],
+        "blank" => [CharRange { lo: 9, hi: 9 }, CharRange { lo: 32, hi: 32 }],
+        "cntrl" => [CharRange { lo: 0, hi: 0x1F }, CharRange { lo: 0x7F, hi: 0x7F }],
+        "digit" => copy_ranges(DIGITS),
+        "graph" => [CharRange { lo: '!', hi: '~' }],
+        "lower" => [CharRange { lo: 'a', hi: 'z' }],
+        "print" => [CharRange { lo: ' ', hi: '~' }],
+        "punct" => copy_ranges(PUNCTUATION),
+        "space" => [CharRange { lo: 9, hi: 13 }, CharRange { lo: 32, hi: 32 }],
+        "upper" => [CharRange { lo: 'A', hi: 'Z' }],
+        "word" => copy_ranges(WORD_CHARS),
+        "xdigit" => copy_ranges(HEX_DIGITS),
+        _ => return .None,
+    })
+}
+
+priv fn copy_ranges(all: [CharRange]) -> Vec<CharRange> from {} {
+    let out: Vec<CharRange> = Vec.with_capacity(all.len())
+    for r in all { out.push(r) }
+    out
+}
+
+/// The set for the name in `\p{name}`. As in Go, the case of the letters does not
+/// count, and neither do spaces, hyphens and underscores.
+priv fn unicode_class(name: str, fold: bool) -> Option<Vec<CharRange>> {
+    let key = class_key(name)
+    let at = find_name(CLASS_NAMES, key) ?? { return .None }
+    let class = CLASS_PLACES[at].to_u64()
+    let out: Vec<CharRange> = []
+    let i = CLASS_STARTS[class].to_u64()
+    while i < CLASS_STARTS[class + 1].to_u64() {
+        out.push(CharRange { lo: CLASS_RANGES[i], hi: CLASS_RANGES[i + 1] })
+        i = i + 2
+    }
+    if fold && find_name(UNFOLDED_NAMES, key).is_none() { add_folds(mut out) }
+    .Some(move out)
+}
+
+/// The form of a name in CLASS_NAMES: only the first letter is in upper case.
+priv fn class_key(name: str) -> str {
+    let key = ""
+    for c in name.chars() {
+        if c == ' ' || c == '-' || c == '_' { continue }
+        if key.len() == 0 && c >= 'a' && c <= 'z' { std.text.push_scalar(mut key, c - 32) }
+        else if key.len() > 0 && c >= 'A' && c <= 'Z' { std.text.push_scalar(mut key, c + 32) }
+        else { std.text.push_scalar(mut key, c) }
+    }
+    key
+}
+
+priv fn find_name(names: [str], name: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = names.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if names[mid] == name { return .Some(mid) }
+        if names[mid] < name { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Sorts the ranges and joins those that touch.
+priv fn clean_ranges(mut all: Vec<CharRange>) {
+    let sorted = for i in 1..all.len() { if all[i].lo <= all[i - 1].hi + 1 { break false } } else { true }
+    if sorted { return }
+    all.sort()
+    let kept: u64 = 0
+    for i in 1..all.len() {
+        let r = all[i]
+        if r.lo <= all[kept].hi + 1 {
+            if r.hi > all[kept].hi { all[kept].hi = r.hi }
+            continue
+        }
+        kept = kept + 1
+        all[kept] = r
+    }
+    all.truncate(kept + 1)
+}
+
+/// All other characters. The ranges must be clean.
+priv fn negate_ranges(all: [CharRange]) -> Vec<CharRange> from {} {
+    let out: Vec<CharRange> = Vec.with_capacity(all.len() + 1)
+    let next: u32 = 0
+    for r in all {
+        if r.lo > next { out.push(CharRange { lo: next, hi: r.lo - 1 }) }
+        next = r.hi + 1
+    }
+    if next <= LAST_CHAR { out.push(CharRange { lo: next, hi: LAST_CHAR }) }
+    out
+}
+
+/// Adds the characters that are equal to one of the set if the case does not
+/// count, and cleans the ranges. `k` adds `K` and the Kelvin sign.
+priv fn add_folds(mut all: Vec<CharRange>) {
+    clean_ranges(mut all)
+    let given = all.len()
+    for i in 0..given {
+        let r = all[i]
+        // The characters of FOLDS are at the even places, in order.
+        let at = first_fold(r.lo)
+        while at < FOLDS.len() && FOLDS[at] <= r.hi {
+            let next = FOLDS[at + 1]
+            while next != FOLDS[at] {
+                if next < r.lo || next > r.hi { all.push(CharRange { lo: next, hi: next }) }
+                next = FOLDS[first_fold(next) + 1]
+            }
+            at = at + 2
+        }
+    }
+    clean_ranges(mut all)
+}
+
+/// The place in FOLDS of the first character that is not before `c`.
+priv fn first_fold(c: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = FOLDS.len() / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if FOLDS[mid * 2] < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo * 2
+}
+
+/// Whether a character is in the class with this name, in the form of CLASS_NAMES.
+priv fn is_in_class(name: str, c: u32) -> bool {
+    let class = CLASS_PLACES[find_name(CLASS_NAMES, name) ?? { return false }].to_u64()
+    let lo = (CLASS_STARTS[class] / 2).to_u64()
+    let hi = (CLASS_STARTS[class + 1] / 2).to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if CLASS_RANGES[mid * 2 + 1] < c { lo = mid + 1 } else if CLASS_RANGES[mid * 2] > c { hi = mid } else { return true }
+    }
+    false
+}

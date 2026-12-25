@@ -49,6 +49,7 @@ func hclFixtures(dir string) error {
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
 		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
+		"decode.tsv":                           hclDecode,
 	} {
 		if err := writeFile(filepath.Join(dir, path), write); err != nil {
 			return err

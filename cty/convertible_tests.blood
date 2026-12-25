@@ -1,0 +1,159 @@
+/// Conversions between values and the types of the caller. The rows of
+/// convertible.tsv come from tools/fixtures/convertible.go.
+namespace cty
+
+@derive(Convertible, Eq)
+priv struct GoInner { a: i64, b: Option<str> }
+
+@derive(Convertible)
+priv struct GoOuter { inner: GoInner, list: Vec<GoInner>, some: Option<GoInner>, table: Map<str, GoInner>, any: Value }
+
+/// The path of an error, as errorPlace in Go gives it.
+priv fn error_place(e: PathError) -> str fails { TooManyDigits, Error } {
+    let steps: Vec<str> = []
+    for step in e.path.steps() { steps.push(match step { .Attribute(name) => ".$name", .Index(key) => program_for(key.as_view())? }) }
+    if steps.len() == 0 { "at -" } else { "at ${std.text.join(steps, ";")}" }
+}
+
+/// Runs one row of the file for a type.
+priv fn through_type<T: Convertible>(kind: str, program: str) -> str fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    if kind == "type" { return program_for_type(T.implied_type()) }
+    let v = value_of_program(program)?
+    let made = if kind == "convert" { try (move v).decode<T>() } else { try T.from_value(v.as_view()) }
+    match made {
+        .Err(e) => error_place(e)?,
+        .Ok(x) => match try T.to_value(x) { .Ok(back) => program_for(back.as_view())?, .Err(_) => "error" },
+    }
+}
+
+priv fn through_target(target: str, kind: str, program: str) -> str fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    if target == "bool" { return through_type<bool>(kind, program)? }
+    if target == "str" { return through_type<str>(kind, program)? }
+    if target == "i8" { return through_type<i8>(kind, program)? }
+    if target == "i16" { return through_type<i16>(kind, program)? }
+    if target == "i32" { return through_type<i32>(kind, program)? }
+    if target == "i64" { return through_type<i64>(kind, program)? }
+    if target == "u8" { return through_type<u8>(kind, program)? }
+    if target == "u16" { return through_type<u16>(kind, program)? }
+    if target == "u32" { return through_type<u32>(kind, program)? }
+    if target == "u64" { return through_type<u64>(kind, program)? }
+    if target == "f32" { return through_type<f32>(kind, program)? }
+    if target == "f64" { return through_type<f64>(kind, program)? }
+    if target == "number" { return through_type<Number>(kind, program)? }
+    if target == "value" { return through_type<Value>(kind, program)? }
+    if target == "option_i64" { return through_type<Option<i64>>(kind, program)? }
+    if target == "option_value" { return through_type<Option<Value>>(kind, program)? }
+    if target == "option_list" { return through_type<Option<Vec<str>>>(kind, program)? }
+    if target == "option_inner" { return through_type<Option<GoInner>>(kind, program)? }
+    if target == "list_str" { return through_type<Vec<str>>(kind, program)? }
+    if target == "list_option_i64" { return through_type<Vec<Option<i64>>>(kind, program)? }
+    if target == "list_list_i64" { return through_type<Vec<Vec<i64>>>(kind, program)? }
+    if target == "list_value" { return through_type<Vec<Value>>(kind, program)? }
+    if target == "list_inner" { return through_type<Vec<GoInner>>(kind, program)? }
+    if target == "map_i64" { return through_type<Map<str, i64>>(kind, program)? }
+    if target == "map_list_str" { return through_type<Map<str, Vec<str>>>(kind, program)? }
+    if target == "map_value" { return through_type<Map<str, Value>>(kind, program)? }
+    if target == "inner" { return through_type<GoInner>(kind, program)? }
+    if target == "outer" { return through_type<GoOuter>(kind, program)? }
+    "no such target"
+}
+
+/// Whether the result is that of Go, or better. Go can give the errors of
+/// attributes in any order. These cases differ:
+///
+/// - Go panics for a value with marks.
+/// - Go cuts the fraction off a number for an unsigned integer.
+/// - Go makes an infinity from a number that is too large for 32 bits.
+/// - Go accepts a null value for a pointer, but not a null list or map if the
+///   pointer is not to such a type.
+priv fn is_as_good(got: str, target: str, program: str, all: str) -> bool {
+    if all == "error" { return got == "error" || got.starts_with("at ") }
+    if target.starts_with("u") && program.ends_with(":1.5") && got == "at -" { return true }
+    if target == "f32" && program == "n:1e308" { return got == "at -" }
+    if target.starts_with("option_") && (program.ends_with("list null") || program.ends_with("map null")) && all == "at -" { return got.ends_with(" null") }
+    for want in all.split(" or ") { if got == want { return true } }
+    false
+}
+
+test "conversions to the types of a caller agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("cty/testdata/convertible.tsv")?
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            let is_type = f[0] == "type"
+            let got = through_target(f[1], f[0], if is_type { "" } else { f[2] })?
+            rows = rows + 1
+            let want = f[f.len() - 1]
+            if !is_as_good(got, f[1], f[2], want) {
+                wrong = wrong + 1
+                if wrong < 30 { dbg("$line GOT $got") }
+            }
+        }
+        assert rows > 6000
+        assert wrong == 0
+    }
+}
+
+@derive(Convertible, Eq)
+priv struct Listener { port: u16, host: Option<str>, tags: Vec<str>, @cty.Convertible(name: "is-public") open: bool = true, level: i64 = usual_level() }
+
+priv fn usual_level() -> i64 { 3 }
+
+test "a struct with the derive converts from and to an object" {
+    let v = value_of_program("n:80 s:web s:a [1] false n:4 <port,host,tags,is-public,level>")?
+    let l: Listener = v.clone().decode()?
+    assert l == Listener { port: 80, host: .Some("web"), tags: ["a"], open: false, level: 4 }
+    assert Value.of<Listener>(l)? == v
+}
+
+/// The message and the path of an error.
+priv fn listener_error(program: str) -> str fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    match try value_of_program(program)?.decode<Listener>() { .Ok(_) => "no error", .Err(e) => "${error_place(e)?}: $e" }
+}
+
+test "a field with a default is an optional attribute" {
+    let want = Listener { port: 80, host: .None, tags: [] }
+    let missing: Listener = value_of_program("n:80 string null string emptylist <port,host,tags>")?.decode()?
+    assert missing == want
+    assert missing.open && missing.level == 3
+    // A null value is the same as no value, because the conversion to the type
+    // makes one from the other.
+    let nulls: Listener = value_of_program("n:80 string null string emptylist bool null number null <port,host,tags,is-public,level>")?.decode()?
+    assert nulls == want
+    assert program_for_type(Listener.implied_type()) == "string bool number number string list object/host,is-public?,level?,port,tags"
+}
+
+test "an error says where the wrong value is" {
+    assert listener_error("n:80000 string null string emptylist <port,host,tags>")? == "at .port: the value must be a whole number from 0 to 65535"
+    assert listener_error("n:-1 string null string emptylist <port,host,tags>")? == "at .port: the value must be a whole number from 0 to 65535"
+    assert listener_error("number null string null string emptylist <port,host,tags>")? == "at .port: the value must not be null"
+    assert listener_error("n:1 string unknown string emptylist <port,host,tags>")? == "at .host: the value must be known"
+    assert listener_error("n:1 s:a mark/secret string emptylist <port,host,tags>")? == "at .host: the value must not have marks"
+    assert listener_error("n:1 s:a s:b string null [2] <port,host,tags>")? == "at .tags;n:1: the value must not be null"
+    assert listener_error("n:1 s:a <port,host>")?.starts_with("at -: ")
+    assert (try Value.of<f64>(0.0 / 0.0)) is .Err(_)
+    let mixed: Vec<Value> = [Value.bool(true), Value.string("a")]
+    assert (try Value.of<Vec<Value>>(mixed)) is .Err(_)
+}
+
+/// A type that stands for a capsule has functions that are written by hand.
+@derive(Copy, Eq)
+priv struct Connection { id: u64 }
+
+impl Convertible for Connection {
+    fn implied_type() -> Type { .Capsule("connection") }
+    fn from_value(move v: ValueView) -> Connection fails { PathError } { Connection { id: v.as_capsule("connection") catch { _ => fail conversion_error("a connection is required") } } }
+    fn to_value(x: Connection) -> Value fails { PathError } { Value.capsule("connection", x.id) }
+}
+
+@derive(Convertible, Eq)
+priv struct Pool { @cty.Convertible(name: "é") all: Vec<Connection> }
+
+test "a type of the caller can stand for a capsule" {
+    let v = value_of_program("c:connection:4 [1] <é>")?
+    let p: Pool = v.clone().decode()?
+    assert p == Pool { all: [Connection { id: 4 }] }
+    assert Value.of<Pool>(p)? == v
+}

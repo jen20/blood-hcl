@@ -1,0 +1,201 @@
+/// The decoder for structs of the caller.
+///
+/// It has three parts. [[read_all_bodies]] reads all the bodies with the plans of
+/// the types. [[evaluate_bodies]] evaluates the attributes that need a value.
+/// Then [[structs_from]] makes the structs.
+///
+/// The last part calls itself for a block of another type, so its depth is at
+/// most the number of types. For a block of the same type it does not: it lists
+/// the blocks in the blocks, and makes the structs from the last one to the first
+/// one. The derive refuses a type that contains itself through another type.
+namespace hcl
+
+/// The result of the evaluation of an attribute.
+priv struct AttributeValue {
+    value: Option<cty.Value>,
+    /// The diagnostics of the evaluation, as a number from [[Problems]].
+    problems: u64,
+    failed: bool,
+    /// What a diagnostic about the value can say.
+    shows: Reveal,
+}
+
+/// A decode in progress. The functions of [[Decode]] that the derive writes use
+/// it, and nothing else must.
+pub struct StructDecoder {
+    priv planner: DecodePlanner,
+    priv bodies: Vec<ReadBody>,
+    /// For each body, the values of its attributes. The index is that of the
+    /// attribute in the plan. For a plan of only attributes, it is that in the
+    /// body.
+    priv values: Vec<Vec<AttributeValue>>,
+    priv problems: Problems,
+    /// The body of the current struct, and what is known about it.
+    priv at: u64,
+    priv found: u64,
+    priv failed: bool,
+}
+
+/// The error of [[Decode.from_body]]. The decoder has the diagnostics.
+@derive(Copy)
+pub struct NoStruct {}
+
+/// A body that a struct keeps for later, in the place of the body itself.
+///
+/// A body can be of any kind, but a field has only one type. So the field has
+/// the number of the body, and [[KeptBodies]] has the body.
+@derive(Copy, Eq)
+pub struct KeptBody { priv id: u64 }
+
+/// The bodies that structs of one decode keep.
+pub struct KeptBodies<B> { priv bodies: Vec<Option<B>> }
+
+/// Takes a body out. It is none if it was taken before.
+///
+/// The body must be from the same decode, because this cannot see the difference.
+pub fn KeptBodies.take<B: std.Storable>(mut all: KeptBodies<B>, body: KeptBody) -> Option<B> from {} {
+    if body.id >= all.bodies.len() { return .None }
+    let none: Option<B> = .None
+    std.mem.replace(mut all.bodies[body.id], move none)
+}
+
+/// The result of a decode to a struct.
+pub struct DecodedStruct<T, B> {
+    /// It is none if and only if there is an error.
+    pub value: Option<T>,
+    /// The bodies for the fields of the type [[KeptBody]].
+    pub kept: KeptBodies<B>,
+    pub diagnostics: Diagnostics,
+}
+
+/// The struct. If there is an error, this fails with all the diagnostics.
+/// Without an error, it drops the warnings and the kept bodies.
+pub fn DecodedStruct.get<T, B>(move d: DecodedStruct<T, B>) -> T from { d } fails { Diagnostics } {
+    let DecodedStruct { value, diagnostics, .. } = move d
+    let .Some(made) = value else { fail move diagnostics }
+    move made
+}
+
+/// Decodes a body to a struct with `@derive(hcl.Decode)`.
+///
+/// ```blood
+/// let config: Config = hcl.decode<Config, hcl.Body>(move body, ctx).get()?
+/// ```
+///
+/// The result has the diagnostics of all the bodies together. They are in the
+/// order of the fields: first those about the body itself, then those of the
+/// attributes, then those of the blocks.
+pub fn decode<T: Decode + std.Storable, B: AnyBody + std.Clone>(move body: B, ctx: EvalContext) -> DecodedStruct<T, B> from { body } { decode_with<T, B, NoFunctions>(move body, ctx, NoFunctions {}) }
+
+/// The same as [[decode]], but the expressions of the body can call functions.
+pub fn decode_with<T: Decode + std.Storable, B: AnyBody + std.Clone, F: Functions>(move body: B, ctx: EvalContext, functions: F) -> DecodedStruct<T, B> from { body } {
+    let (d, kept) = open_decoder<B, F>(plans_for<T>(), move body, ctx, functions)
+    let roots: Vec<u64> = [0]
+    let made = structs_from<T>(mut d, move roots)
+    let value: Option<T> = .None
+    let found = d.found
+    if made is .Some(all) { value = last_of<T>(move all) }
+    DecodedStruct { value, kept, diagnostics: Diagnostics { items: take_problems(mut d.problems, found) } }
+}
+
+/// Decodes a body that has only attributes, with any names, to a map.
+pub fn decode_attributes<T: cty.Convertible, B: AnyBody>(move body: B, ctx: EvalContext) -> Outcome<Option<Map<str, T>>> from {} { decode_attributes_with<T, B, NoFunctions>(move body, ctx, NoFunctions {}) }
+
+/// The same as [[decode_attributes]], but the expressions can call functions.
+pub fn decode_attributes_with<T: cty.Convertible, B: AnyBody, F: Functions>(move body: B, ctx: EvalContext, functions: F) -> Outcome<Option<Map<str, T>>> from {} {
+    let Outcome { value: attributes, diagnostics } = AnyBody.just_attributes<B>(move body)
+    let marked: Map<str, bool> = .new()
+    let ty = T.implied_type()
+    let out: Map<str, T> = .new()
+    for a in attributes {
+        let Outcome { value, diagnostics: more } = decoded_expression<T, F>(a.expression, ty, ctx, functions, mut marked)
+        diagnostics.items.append_move(move more.items)
+        if value is .Some(x) { out.insert(a.name.clone(), x) }
+    }
+    let failed = diagnostics.has_errors()
+    Outcome { value: if failed { .None } else { .Some(move out) }, diagnostics }
+}
+
+/// Evaluates an expression and makes a value of the caller from the result. The
+/// value is none if and only if there is an error.
+pub fn Expression.decode<T: cty.Convertible>(e: Expression, ctx: EvalContext) -> Outcome<Option<T>> from {} { e.decode_with<T, NoFunctions>(ctx, NoFunctions {}) }
+
+/// The same as [[Expression.decode]], but the expression can call functions.
+pub fn Expression.decode_with<T: cty.Convertible, F: Functions>(e: Expression, ctx: EvalContext, functions: F) -> Outcome<Option<T>> from {} {
+    let marked: Map<str, bool> = .new()
+    decoded_expression<T, F>(e, T.implied_type(), ctx, functions, mut marked)
+}
+
+priv fn decoded_expression<T: cty.Convertible, F: Functions>(e: Expression, ty: cty.Type, ctx: EvalContext, f: F, mut marked: Map<str, bool>) -> Outcome<Option<T>> from {} {
+    let p = Problems { items: [], shared: 0 }
+    let given = evaluated_attribute<F>(e, ty, ctx, f, mut marked, mut p)
+    let made = value_from<T>(mut given, e, mut p)
+    let value: Option<T> = if given.failed { .None } else { made }
+    Outcome { value, diagnostics: Diagnostics { items: take_problems(mut p, given.problems) } }
+}
+
+/// Makes a value of the caller, or adds an error.
+priv fn value_from<T: cty.Convertible>(mut given: AttributeValue, e: Expression, mut p: Problems) -> Option<T> from {} {
+    let .Some(v) = std.mem.replace(mut given.value, .None) else { return .None }
+    let made: T = T.from_value(v.as_view()) catch {
+        err => {
+            let reason = if v.contains_marks() { "the value must not have marks" } else { shown_reason(given.shows, err, T.implied_type()) }
+            given.problems = add_problem(mut p, given.problems, unsuitable_value(e, move reason))
+            given.failed = true
+            return .None
+        }
+    }
+    .Some(made)
+}
+
+/// Reads the bodies and evaluates their attributes.
+priv fn open_decoder<B: AnyBody + std.Clone, F: Functions>(move planner: DecodePlanner, move body: B, ctx: EvalContext, f: F) -> (StructDecoder, KeptBodies<B>) from { body } {
+    let problems = Problems { items: [], shared: 0 }
+    let AllBodies { bodies, kept } = read_all_bodies<B>(planner.plans, move body, mut problems)
+    let values = evaluate_bodies<F>(planner, bodies, ctx, f, mut problems)
+    let all: Vec<Option<B>> = Vec.with_capacity(kept.len())
+    for b in move kept { all.push(.Some(move b)) }
+    (StructDecoder { planner, bodies, values, problems, at: 0, found: 0, failed: false }, KeptBodies { bodies: all })
+}
+
+/// Evaluates the attributes whose values the structs need.
+priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody], ctx: EvalContext, f: F, mut p: Problems) -> Vec<Vec<AttributeValue>> from {} {
+    let marked: Map<str, bool> = .new()
+    let out: Vec<Vec<AttributeValue>> = Vec.with_capacity(bodies.len())
+    for read in bodies {
+        let types = planner.details[read.plan].values
+        let any_names = planner.plans[read.plan].only_attributes
+        let n = if any_names { read.attributes.len() } else { types.len() }
+        let values: Vec<AttributeValue> = Vec.with_capacity(n)
+        for slot in 0..n {
+            let place = if any_names { Option.Some(slot) } else { read.found[slot] }
+            let made = AttributeValue { value: .None, problems: 0, failed: false, shows: Reveal { is_secret: false } }
+            if place is .Some(i) { if types[if any_names { 0 } else { slot }] is .Some(ty) { made = evaluated_attribute<F>(read.attributes[i].expression, ty, ctx, f, mut marked, mut p) } }
+            values.push(move made)
+        }
+        out.push(move values)
+    }
+    out
+}
+
+/// Evaluates an expression and converts its value to a type.
+priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, ctx: EvalContext, f: F, mut marked: Map<str, bool>, mut p: Problems) -> AttributeValue from {} {
+    let lost_marks = false
+    let Outcome { value, diagnostics } = evaluate_noting<F>(e.as_view(), ctx, f, mut lost_marks)
+    let shows = Reveal { is_secret: lost_marks || value.contains_marks() || attribute_uses_marks(ctx, e, mut marked) }
+    let failed = diagnostics.has_errors()
+    let out = AttributeValue { value: .None, problems: add_problems(mut p, 0, move diagnostics), failed, shows }
+    out.value = .Some(value.convert(ty) catch {
+        err => {
+            let reason = shown_reason(shows, err, ty)
+            out.problems = add_problem(mut p, out.problems, unsuitable_value(e, move reason))
+            out.failed = true
+            return out
+        }
+    })
+    out
+}
+
+priv fn unsuitable_value(e: Expression, move reason: str) -> Diagnostic from {} {
+    Diagnostic { severity: .Error, summary: "Unsuitable value type", detail: "Unsuitable value: $reason.", subject: .Some(e.start_range()), context: .Some(e.range()) }
+}

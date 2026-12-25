@@ -76,14 +76,16 @@ priv struct DecodeState {
 /// Whether an expression uses a variable with marks at any depth. The name of an
 /// attribute can come from a marked key, and an error about types can name it.
 /// The marks can be gone by then, so the value alone does not tell.
-priv fn attribute_uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState) -> bool {
+///
+/// `known` has the answer for each variable that this looked at before.
+priv fn attribute_uses_marks(ctx: EvalContext, e: Expression, mut known: Map<str, bool>) -> bool {
     for t in e.variables() {
-        if st.marked_variables.lookup(t.root) is .Some(known) {
-            if known { return true }
+        if known.lookup(t.root) is .Some(marked) {
+            if marked { return true }
             continue
         }
-        let marked = if in.context.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
-        st.marked_variables.insert(t.root.clone(), marked)
+        let marked = if ctx.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
+        known.insert(t.root.clone(), marked)
         if marked { return true }
     }
     false
@@ -97,12 +99,12 @@ priv fn any_uses_marks(in: DecodeInput, mut st: DecodeState) -> bool {
     for i in 0..in.bodies.len() {
         let b = in.bodies[i]
         if !b.marks.is_empty() { found = true }
-        for a in b.attributes { if !found && attribute_uses_marks(in, a.expression, mut st) { found = true } }
+        for a in b.attributes { if !found && attribute_uses_marks(in.context, a.expression, mut st.marked_variables) { found = true } }
         if found { break }
     }
     for n in in.spec.nodes {
         if found { break }
-        if n is .Expression { expression } { found = attribute_uses_marks(in, expression, mut st) }
+        if n is .Expression { expression } { found = attribute_uses_marks(in.context, expression, mut st.marked_variables) }
     }
     st.any_marks = .Some(found)
     found
@@ -271,7 +273,7 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
     let has_marks = value.contains_marks()
     out.value = value.convert(how.ty) catch {
         err => {
-            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in, e, mut st) }
+            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in.context, e, mut st.marked_variables) }
             let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
             let reason = shown_reason(shows, err, how.ty)
             let detail = if how.of_block { "Invalid value for attribute of \"${how.name}\" block: $reason." } else { "Inappropriate value for attribute \"${how.name}\": $reason." }
@@ -661,7 +663,7 @@ priv fn valid_plans<A: SpecActions>(v: SpecView, mut a: A) -> SpecPlans from {} 
 pub fn SpecView.decode_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<cty.Value> from {} {
     let plans = valid_plans<A>(v, mut actions) catch { err => { return invalid_spec(err, AnyBody.missing_item_range<B>(body)) } }
     let problems = Problems { items: [], shared: 0 }
-    let bodies = read_all_bodies<B>(plans.plans, move body, mut problems)
+    let AllBodies { bodies, .. } = read_all_bodies<B>(plans.plans, move body, mut problems)
     decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: ctx }, functions, mut actions, move problems)
 }
 

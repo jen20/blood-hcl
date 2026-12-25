@@ -1,0 +1,134 @@
+/// The plans for structs of the caller with `@derive(hcl.Decode)`.
+namespace hcl
+
+/// Makes the plans for [[read_all_bodies]]. The functions of [[Decode]] that the
+/// derive writes call it, and nothing else must.
+///
+/// Each type has one plan, so a struct that contains itself has a plan that
+/// names itself.
+pub struct DecodePlanner {
+    priv plans: Vec<BodyPlan>,
+    priv details: Vec<PlanDetails>,
+    /// The plan of each type, by the name of the type.
+    priv types: Map<str, u64>,
+}
+
+/// The parts of a plan that only the decoder of structs uses.
+priv struct PlanDetails {
+    /// For each attribute of the plan, the type of its value. It is none if the
+    /// struct takes the expression.
+    values: Vec<Option<cty.Type>>,
+    /// The names of the labels of a block.
+    labels: Vec<str>,
+}
+
+priv fn new_planner() -> DecodePlanner { DecodePlanner { plans: [], details: [], types: .new() } }
+
+/// Adds a plan without parts, and gives its index.
+priv fn add_plan(mut p: DecodePlanner, only_attributes: bool) -> u64 {
+    p.plans.push(BodyPlan { only_attributes, schema: BodySchema { attributes: [], blocks: [] }, attributes: no_names(), types: no_names(), readers_of: [], readers: [] })
+    p.details.push(PlanDetails { values: [], labels: [] })
+    p.plans.len() - 1
+}
+
+/// The index of the plan for a type. It calls itself for the types in this one,
+/// but never for the same type again. So the depth does not come from input.
+priv fn plan_for<T: Decode + std.Storable>(mut p: DecodePlanner) -> u64 {
+    let name = Decode.type_name<T>()
+    if p.types.lookup_str(name) is .Some(i) { return i }
+    let i = add_plan(mut p, false)
+    p.types.insert(move name, i)
+    Decode.add_fields<T>(mut p, i)
+    i
+}
+
+/// The plan for a body that has only attributes with any names. All of them have
+/// a value of the same type, or the struct takes their expressions.
+priv fn attributes_plan(mut p: DecodePlanner, move element: Option<cty.Type>) -> u64 from {} {
+    let i = add_plan(mut p, true)
+    p.details[i].values.push(move element)
+    i
+}
+
+/// Adds the names of the labels to the schemas. This needs all of the plans.
+priv fn finish_plans(mut p: DecodePlanner) {
+    for i in 0..p.plans.len() {
+        for r in 0..p.plans[i].readers.len() {
+            let label_names = p.details[p.plans[i].readers[r].plan].labels.clone()
+            let type_name = p.plans[i].types.names[r].clone()
+            push_exact(mut p.plans[i].schema.blocks, BlockSchema { type_name, label_names })
+        }
+    }
+}
+
+/// The plans for a type. Its own plan is the first one.
+priv fn plans_for<T: Decode + std.Storable>() -> DecodePlanner from {} {
+    let p = new_planner()
+    let _ = plan_for<T>(mut p)
+    finish_plans(mut p)
+    p
+}
+
+priv fn add_struct_attribute(mut p: DecodePlanner, plan: u64, name: str, required: bool, move value: Option<cty.Type>) {
+    let _ = add_name(mut p.plans[plan].attributes, name)
+    p.plans[plan].schema.attributes.push(AttributeSchema { name: name.clone(), required })
+    p.details[plan].values.push(move value)
+}
+
+/// Adds an attribute whose value converts to the type.
+pub fn plan_attribute<T: cty.Convertible>(mut p: DecodePlanner, plan: u64, name: str, has_default: bool) {
+    let required = !has_default && T.absent().is_none()
+    add_struct_attribute(mut p, plan, name, required, .Some(T.implied_type()))
+}
+
+/// Adds an attribute whose expression the struct takes.
+pub fn plan_expression(mut p: DecodePlanner, plan: u64, name: str, required: bool) { add_struct_attribute(mut p, plan, name, required, .None) }
+
+pub fn plan_label(mut p: DecodePlanner, plan: u64, name: str) { p.details[plan].labels.push(name.clone()) }
+
+/// Adds the blocks of a type. `only_first` says if there can be only one.
+pub fn plan_blocks<T: Decode + std.Storable>(mut p: DecodePlanner, plan: u64, type_name: str, only_first: bool) {
+    let content = plan_for<T>(mut p)
+    let i = add_name(mut p.plans[plan].types, type_name)
+    p.plans[plan].readers.push(BlockReader { plan: content, only_first })
+    p.plans[plan].readers_of.push([i])
+}
+
+priv fn set_use(mut p: DecodePlanner, plan: u64, whole: bool, use: BodyUse) { if whole { p.plans[plan].whole = use } else { p.plans[plan].rest = use } }
+
+/// Reads the rest of the body, or all of it again if `whole` is true, as another
+/// struct.
+pub fn plan_body<T: Decode + std.Storable>(mut p: DecodePlanner, plan: u64, whole: bool) {
+    let content = plan_for<T>(mut p)
+    set_use(mut p, plan, whole, .Read(content))
+}
+
+/// Reads it as attributes with any names, whose values convert to the type.
+pub fn plan_body_values<T: cty.Convertible>(mut p: DecodePlanner, plan: u64, whole: bool) {
+    let content = attributes_plan(mut p, .Some(T.implied_type()))
+    set_use(mut p, plan, whole, .Read(content))
+}
+
+/// Reads it as attributes with any names, whose expressions the struct takes.
+pub fn plan_body_attributes(mut p: DecodePlanner, plan: u64, whole: bool) {
+    let content = attributes_plan(mut p, .None)
+    set_use(mut p, plan, whole, .Read(content))
+}
+
+/// Keeps it as it is.
+pub fn plan_kept_body(mut p: DecodePlanner, plan: u64, whole: bool) { set_use(mut p, plan, whole, .Keep) }
+
+/// What a struct says about a body.
+pub struct ImpliedSchema {
+    pub schema: BodySchema,
+    /// Whether the body can also have other parts, because the struct has a field
+    /// for the rest.
+    pub is_partial: bool,
+}
+
+/// The schema for the bodies that decode to the type. It has the attributes and
+/// the blocks in the order of the fields.
+pub fn implied_schema<T: Decode + std.Storable>() -> ImpliedSchema from {} {
+    let p = plans_for<T>()
+    ImpliedSchema { schema: p.plans[0].schema.clone(), is_partial: p.plans[0].rest != .Nothing }
+}

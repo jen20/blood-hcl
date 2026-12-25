@@ -55,7 +55,8 @@ src/time)
             cty/print_tables.blood, cty/json_scan.blood,
             cty/stdlib/float.blood, cty/stdlib/text.blood,
             cty/stdlib/case_tables.blood, cty/stdlib/csv.blood,
-            cty/stdlib/time.blood
+            cty/stdlib/time.blood,
+            tools/fixtures/float.go
   License:  BSD-3-Clause (the notice follows)
   Source:   https://go.dev
 
@@ -88,7 +89,7 @@ src/time)
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 FreeBSD (the logarithm and the exponential function, through src/math of Go)
-  Location: cty/stdlib/float.blood
+  Location: cty/stdlib/float.blood, tools/fixtures/float.go
   License:  the notices follow
   Source:   https://github.com/freebsd/freebsd-src (lib/msun/src/e_log.c and
             lib/msun/src/e_exp.c)

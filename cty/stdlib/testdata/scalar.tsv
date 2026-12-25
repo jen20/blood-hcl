@@ -15556,7 +15556,7 @@ call	pow	n:11.5722 ; n:-0.5	number	f:4598967178788274561
 call	log	n:11.5722 ; n:1.1	number	f:4627924567212359384
 call	pow	n:11.5722 ; n:1.1	number	f:4624511610390480558
 call	log	n:11.5722 ; n:0.9	number	f:13850606805891802543
-call	pow	n:11.5722 ; n:0.9	number	f:4621289312144777836
+call	pow	n:11.5722 ; n:0.9	number	f:4621289312144777835
 call	log	n:11.5722 ; n:1e-5	number	f:13820202776489283312
 call	pow	n:11.5722 ; n:1e-5	number	f:4607182529076763356
 call	log	n:11.5722 ; n:1000	number	f:4600057219371215987
@@ -16687,10 +16687,10 @@ call	log	s:x mark/a ; n:2	argument 0: number required, but received string	argum
 call	log	n:8 ; s:x mark/a	argument 1: number required, but received string	argument 1: number required, but received string
 call	pow	s:x mark/a ; n:2	argument 0: number required, but received string	argument 0: number required, but received string
 call	pow	n:8 ; s:x mark/a	argument 1: number required, but received string	argument 1: number required, but received string
-call	log	n:1 mark/a ; n:2	number	n:0 mark/a
-call	log	n:8 ; n:1 mark/a	number	n:+Inf mark/a
-call	pow	n:1 mark/a ; n:2	number	n:1 mark/a
-call	pow	n:8 ; n:1 mark/a	number	n:8 mark/a
+call	log	n:1 mark/a ; n:2	number	f:0 mark/a
+call	log	n:8 ; n:1 mark/a	number	f:9218868437227405312 mark/a
+call	pow	n:1 mark/a ; n:2	number	f:4607182418800017408 mark/a
+call	pow	n:8 ; n:1 mark/a	number	f:4620693217682128896 mark/a
 call	log	true mark/a ; n:2	argument 0: number required, but received bool	argument 0: number required, but received bool
 call	log	n:8 ; true mark/a	argument 1: number required, but received bool	argument 1: number required, but received bool
 call	pow	true mark/a ; n:2	argument 0: number required, but received bool	argument 0: number required, but received bool

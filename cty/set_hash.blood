@@ -83,10 +83,11 @@ priv enum TextUse {
     Member,
 }
 
-/// Receives the text of contents in parts.
-priv struct HashText { purpose: TextUse, text: str, digest: Digest }
+/// Receives the text of contents in parts. `may_vary` says if contents that are equal
+/// for `==` can have another text.
+priv struct HashText { purpose: TextUse, text: str, digest: Digest, may_vary: bool }
 
-priv fn new_text(purpose: TextUse) -> HashText { HashText { purpose, text: "", digest: Digest { crc: 0, len: 0 } } }
+priv fn new_text(purpose: TextUse) -> HashText { HashText { purpose, text: "", digest: Digest { crc: 0, len: 0 }, may_vary: false } }
 
 priv fn write_part(mut out: HashText, s: str) {
     if out.purpose != .Element { out.text.push(s); return }
@@ -141,7 +142,11 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Null => write_part(mut out, "~"),
         .Unknown(_) => write_part(mut out, "?"),
         .Str(s) => write_part(mut out, quoted(s)),
-        .Num(n) => write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { number_short_text(n) }),
+        .Num(n) => {
+            // The text of a fraction has only 10 digits, and -0 is equal to 0.
+            if !n.is_integer() || n.is_zero() && n.neg { out.may_vary = true }
+            write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { number_short_text(n) })
+        },
         .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
         // Go has no number to write. So the order of capsules in a set is the one in
         // which they came.
@@ -149,6 +154,7 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Items(_) => { write_part(mut out, if is_list { "[" } else { "<" }); return true },
         .Entries { .. } => { write_part(mut out, "{"); return true },
         .Members { digest, .. } => {
+            out.may_vary = true
             if out.purpose != .Element { write_part(mut out, "["); return true }
             out.digest = joined(out.digest, digest)
         },
@@ -244,11 +250,10 @@ priv fn data_digest(ty: TypeRef, data: Data) -> Digest {
     out.digest
 }
 
-/// The first part of the text of contents, or all of it if it is not longer
-/// than about `limit` bytes.
-priv fn data_text(ty: TypeRef, data: Data, limit: u64) -> str {
+/// The text of contents.
+priv fn data_text(ty: TypeRef, data: Data) -> str {
     let out = new_text(.Order)
-    write_text(ty, data, mut out, limit)
+    write_text(ty, data, mut out, WHOLE_TEXT)
     out.text
 }
 

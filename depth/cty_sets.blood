@@ -153,6 +153,7 @@ priv fn combine(v: cty.Value, other: cty.Value) -> bool fails { cty.Error, cty.E
     if a.value_at(0)?.to_value() != v || !both.contains(other)? || a.contains(other)? { return false }
     let list = cty.Value.list([v.clone(), other.clone()])?
     if list.to_value_set()? != both || list.as_view().to_value_set()? != both { return false }
+    if list.into_value_set()? != both { return false }
     both.into_value() == cty.Value.set([v.clone(), other.clone()])?
 }
 

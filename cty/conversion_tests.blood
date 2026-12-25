@@ -11,8 +11,9 @@ priv fn path_error_text(e: PathError) -> str fails { TooManyDigits, Error } {
     "at ${std.text.join(steps, ";")}: ${e.message}"
 }
 
-/// Go can give more than one result, and then the row has all of them.
-priv fn agrees(got: str, want: str) -> bool { got == want || want.split(" or ").contains(got) }
+/// Go can give more than one result, and then the row has all of them in the
+/// order of their texts. Blood gives the one about the first name.
+priv fn agrees(got: str, want: str) -> bool { got == want || want.starts_with("$got or ") }
 
 /// The two fields of a row "convert".
 priv fn conversion_fields(v: Value, to: Type) -> Vec<str> fails { TooManyDigits, Error } {

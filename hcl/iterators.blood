@@ -26,6 +26,11 @@ priv struct IteratorEntry {
     /// The variable with the same name that this one hides, or 0.
     before: u64,
     secrecy: IteratorSecrecy,
+    /// A number from the contents of this entry and of those around it. A scope has
+    /// it too, so the table finds out if a scope is from another table.
+    check: u64,
+    /// Whether the scope around it was from another table.
+    lost: bool,
 }
 
 /// What diagnostics must not show of a variable that an extension adds.
@@ -42,10 +47,13 @@ pub enum IteratorSecrecy {
 
 /// A place in a body: the variables that extensions added there.
 @derive(Copy, Eq)
-pub struct IteratorScope { priv id: u64 }
+///
+/// It is of use only with the table that gave it. With another one, expressions in
+/// it give an error.
+pub struct IteratorScope { priv id: u64, priv check: u64 }
 
 /// The place without such variables.
-pub fn IteratorScope.none() -> IteratorScope { IteratorScope { id: 0 } }
+pub fn IteratorScope.none() -> IteratorScope { IteratorScope { id: 0, check: 0 } }
 
 pub fn IteratorScope.is_none(s: IteratorScope) -> bool { s.id == 0 }
 
@@ -58,18 +66,26 @@ priv struct Placement {
     marks: cty.Marks,
     /// The strictest rule of the variables that the expression uses.
     secrecy: IteratorSecrecy,
+    /// Whether a variable can be one of a scope that the table does not have.
+    lost: bool,
 }
 
-priv struct IteratorUse { name: str, id: u64 }
+priv struct IteratorUse { name: str, id: u64, check: u64 }
 
 /// A table without variables. A [[Reading]] makes its own.
 pub fn Iterators.new() -> Iterators { Iterators { entries: [], current: 0, latest: .new() } }
 
 priv fn depth_of(t: Iterators, id: u64) -> u64 { if id == 0 { 0 } else { t.entries[id - 1].depth } }
 
+/// Whether the scope is one of this table.
+priv fn is_known(t: Iterators, scope: IteratorScope) -> bool { scope.id == 0 || scope.id <= t.entries.len() && t.entries[scope.id - 1].check == scope.check }
+
+/// Whether a scope around this one, or this one, is from another table.
+priv fn is_lost_scope(t: Iterators, scope: IteratorScope) -> bool { !is_known(t, scope) || scope.id > 0 && t.entries[scope.id - 1].lost }
+
 /// Moves the table to a scope. A scope of another table counts as none.
 priv fn go_to(mut t: Iterators, scope: IteratorScope) {
-    let target = if scope.id > t.entries.len() { 0 } else { scope.id }
+    let target = if is_known(t, scope) { scope.id } else { 0 }
     let down: Vec<u64> = []
     let at = target
     while depth_of(t, at) > depth_of(t, t.current) { down.push(at); at = t.entries[at - 1].around }
@@ -96,8 +112,12 @@ pub fn Iterators.add(mut t: Iterators, around: IteratorScope, name: str, move va
     go_to(mut t, around)
     let depth = depth_of(t, t.current) + 1
     let before = t.latest.lookup_str(name) ?? 0
-    t.entries.push(IteratorEntry { around: t.current, depth, name: name.clone(), value, before, secrecy })
-    IteratorScope { id: t.entries.len() }
+    let above: u64 = if t.current == 0 { 0 } else { t.entries[t.current - 1].check }
+    let kind: u64 = match secrecy { .Open => 0, .Names => 1, .Hidden => 2 }
+    let check = (std.hash.crc32("$above:$kind:$name").to_u64() << 32) ^ value.fingerprint()
+    let lost = is_lost_scope(t, around)
+    t.entries.push(IteratorEntry { around: t.current, depth, name: name.clone(), value, before, secrecy, check, lost })
+    IteratorScope { id: t.entries.len(), check }
 }
 
 /// Lends the value of a variable in a scope.
@@ -114,7 +134,7 @@ pub fn Iterators.has(mut t: Iterators, scope: IteratorScope, name: str) -> bool 
 }
 
 /// The rule of the last variable that was added to a scope.
-pub fn Iterators.secrecy(t: Iterators, scope: IteratorScope) -> IteratorSecrecy { if scope.id == 0 || scope.id > t.entries.len() { .Open } else { t.entries[scope.id - 1].secrecy } }
+pub fn Iterators.secrecy(t: Iterators, scope: IteratorScope) -> IteratorSecrecy { if scope.id == 0 { .Open } else if is_lost_scope(t, scope) { .Hidden } else { t.entries[scope.id - 1].secrecy } }
 
 /// Puts an expression into a scope. An evaluation then finds the variables
 /// there, if its context comes from the same [[Reading]], and adds the marks to
@@ -123,8 +143,9 @@ pub fn Iterators.secrecy(t: Iterators, scope: IteratorScope) -> IteratorSecrecy 
 pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expression, marks: cty.Marks) -> Expression {
     if scope.id == 0 && marks.is_empty() { return e }
     go_to(mut t, scope)
+    let lost = is_lost_scope(t, scope)
     let names: Map<str, bool> = .new()
-    if t.latest.len() > 0 {
+    if t.latest.len() > 0 || lost {
         let no_limit: u64 = 18446744073709551615
         for i in variable_nodes(e, e.root, mut no_limit) { if e.nodes[i].kind is .Variable { name, .. } { names.insert(name.clone(), true) } }
     }
@@ -132,12 +153,16 @@ pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expressio
     let secrecy: IteratorSecrecy = .Open
     let all = names.keys_view().to_vec()
     all.sort()
+    let misses = false
     for name in move all {
-        let id = t.latest.lookup_str(name) ?? { continue }
+        let id = t.latest.lookup_str(name) ?? {
+            misses = true
+            continue
+        }
         secrecy = stricter(secrecy, t.entries[id - 1].secrecy)
-        push_exact(mut uses, IteratorUse { name, id })
+        push_exact(mut uses, IteratorUse { name, id, check: t.entries[id - 1].check })
     }
-    e.placement = [Placement { scope: t.current, uses, marks: marks.clone(), secrecy }]
+    e.placement = [Placement { scope: t.current, uses, marks: marks.clone(), secrecy, lost: lost && misses }]
     e
 }
 
@@ -190,9 +215,10 @@ priv fn iterators_in(ctx: EvalContext) -> Option<view Iterators> from { ctx } {
 /// Whether the context has the variables of the scope of the expression.
 priv fn fits_context(e: Expression, ctx: EvalContext) -> bool {
     if e.placement.len() == 0 { return true }
+    if e.placement[0].lost { return false }
     if e.placement[0].uses.len() == 0 { return true }
     let table = iterators_in(ctx) ?? { return false }
-    for u in e.placement[0].uses { if u.id > table.entries.len() || table.entries[u.id - 1].name != u.name { return false } }
+    for u in e.placement[0].uses { if u.id > table.entries.len() || table.entries[u.id - 1].check != u.check { return false } }
     true
 }
 

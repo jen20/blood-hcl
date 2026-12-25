@@ -1,0 +1,308 @@
+/// Expressions that name a type, such as `list(string)`.
+///
+/// An application can use them where a configuration declares something:
+///
+/// ```hcl
+/// variable "ports" {
+///   type = list(object({ port = number, name = optional(string, "none") }))
+/// }
+/// ```
+///
+/// The functions here read the expression without an evaluation. So the usual
+/// operators and variables do not work in a type, but they do in a default value,
+/// which can be any expression without variables and functions.
+namespace hcl.ext
+
+/// The type that the expression names. It must be exact, so the keyword `any` and
+/// optional attributes are errors.
+///
+/// If there is an error, the value has the dynamic type for each part that is not
+/// a type.
+pub fn exact_type(move e: hcl.ExpressionView) -> hcl.Outcome<cty.Type> from {} {
+    let hcl.Outcome { value, diagnostics } = read_type(e, .Exact)
+    let cty.BuiltType { ty, .. } = move value
+    hcl.Outcome { value: move ty, diagnostics: move diagnostics }
+}
+
+/// The type constraint that the expression names. It differs from an exact type in
+/// two ways: `any` stands for each type, and an attribute can be
+/// `optional(TYPE)`. A value converts to it with [[cty.Value.convert]].
+pub fn type_constraint(move e: hcl.ExpressionView) -> hcl.Outcome<cty.Type> from {} {
+    let hcl.Outcome { value, diagnostics } = read_type(e, .Constraint)
+    let cty.BuiltType { ty, .. } = move value
+    hcl.Outcome { value: move ty, diagnostics: move diagnostics }
+}
+
+/// The same as [[type_constraint]], but an attribute can also have a default
+/// value: `optional(TYPE, DEFAULT)`. Use [[cty.Defaults.apply]] on a value first,
+/// and then [[cty.Value.convert]].
+pub fn type_constraint_with_defaults(move e: hcl.ExpressionView) -> hcl.Outcome<cty.BuiltType> from {} { read_type(e, .WithDefaults) }
+
+@derive(Copy, Eq)
+priv enum TypeForm { Exact, Constraint, WithDefaults }
+
+/// What a loop still has to read or to build. The steps are in reverse order.
+@derive(Copy)
+priv enum TypeStep {
+    Read(hcl.ExpressionView),
+    /// An attribute of the object type that `object` names.
+    Attribute { pair: hcl.ExpressionPair, object: hcl.ExpressionView },
+    /// The last default value belongs to the last type. The expression is that of
+    /// the default value.
+    Default(hcl.ExpressionView),
+    Optional,
+    List,
+    Map,
+    Set,
+    Tuple(u64),
+    Object,
+}
+
+priv struct TypeReader {
+    form: TypeForm,
+    builder: cty.TypeBuilder,
+    diagnostics: Vec<hcl.Diagnostic>,
+    /// The names of the attributes of each open object type.
+    names: Vec<Map<str, bool>>,
+    /// The default values whose types are not there yet.
+    defaults: Vec<cty.Value>,
+}
+
+priv fn read_type(move e: hcl.ExpressionView, form: TypeForm) -> hcl.Outcome<cty.BuiltType> from {} {
+    let r = TypeReader { form, builder: cty.TypeBuilder.new(), diagnostics: [], names: [], defaults: [] }
+    // The steps give the builder what it needs, so there is always a type.
+    let built = read_steps(mut r, e) ?? cty.BuiltType { ty: .Dynamic, defaults: .None }
+    let TypeReader { diagnostics, .. } = move r
+    hcl.Outcome { value: move built, diagnostics: hcl.Diagnostics { items: move diagnostics } }
+}
+
+priv fn read_steps(mut r: TypeReader, move e: hcl.ExpressionView) -> cty.BuiltType from {} fails { cty.TypeBuildError } {
+    let steps: Vec<TypeStep> = [TypeStep.Read(e)]
+    while (try steps.pop()) is .Ok(step) {
+        match step {
+            .Read(at) => read_one(mut r, at, mut steps),
+            .Attribute { pair, object } => read_attribute(mut r, pair, object, mut steps),
+            .Default(at) => set_default(mut r, at)?,
+            .Optional => r.builder.make_optional()?,
+            .List => r.builder.list()?,
+            .Map => r.builder.map()?,
+            .Set => r.builder.set()?,
+            .Tuple(n) => r.builder.tuple(n)?,
+            .Object => {
+                let all = r.names.pop() ?? Map.new()
+                r.builder.object(all.keys())?
+            },
+        }
+    }
+    std.mem.replace(mut r.builder, cty.TypeBuilder.new()).finish()?
+}
+
+priv fn problem(detail: str, move subject: hcl.Range, move context: Option<hcl.Range>) -> hcl.Diagnostic from {} {
+    hcl.Diagnostic { severity: .Error, summary: "Invalid type specification", detail: detail.clone(), subject: .Some(move subject), context: move context }
+}
+
+/// Adds an error, and the dynamic type in the place of the wrong one.
+priv fn refuse(mut r: TypeReader, move d: hcl.Diagnostic) {
+    r.diagnostics.push(move d)
+    r.builder.add(.Dynamic)
+}
+
+/// What the argument of a type constructor must be.
+priv fn argument_rule(name: str) -> Option<str> from {} {
+    if name == "list" || name == "map" || name == "set" { return .Some("The type \"$name\" needs one argument, which is the type of the elements.") }
+    if name == "object" { return .Some("The type \"object\" needs one argument, which has the names and types of the attributes in braces.") }
+    if name == "tuple" { return .Some("The type \"tuple\" needs one argument, which has the types of the elements in brackets.") }
+    .None
+}
+
+priv fn read_one(mut r: TypeReader, move e: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, e } {
+    if e.keyword() is .Some(word) { return read_keyword(mut r, word, e.range()) }
+    let call = e.as_call() catch {
+        hcl.Diagnostics { .. } => {
+            refuse(mut r, problem("A type is one of the keywords bool, number and string, or a call such as list(string).", e.range(), .None))
+            return
+        }
+    }
+    let name = call.name.clone()
+    if name == "bool" || name == "string" || name == "number" || name == "any" {
+        return refuse(mut r, problem("The type \"$name\" cannot have arguments.", call.arguments_range.clone(), .None))
+    }
+    if name == "optional" { return refuse(mut r, problem("Only the type of an attribute in an object type can be optional.", call.name_range.clone(), .None)) }
+    let .Some(rule) = argument_rule(name) else { return refuse(mut r, problem("There is no type constructor with the name \"$name\".", e.range(), .None)) }
+    let n = call.arguments.len()
+    if n != 1 {
+        let whole = call.arguments_range.clone()
+        let subject = if n > 1 { call.arguments[1].range().to(call.arguments[n - 1].range()) } else { whole.clone() }
+        return refuse(mut r, problem(rule, subject, .Some(whole)))
+    }
+    let argument = call.arguments[0]
+    if name == "object" { return open_object(mut r, e, argument, mut steps) }
+    if name == "tuple" { return open_tuple(mut r, e, argument, mut steps) }
+    steps.push(if name == "list" { TypeStep.List } else if name == "map" { TypeStep.Map } else { TypeStep.Set })
+    steps.push(TypeStep.Read(argument))
+}
+
+priv fn read_keyword(mut r: TypeReader, word: str, move range: hcl.Range) {
+    if word == "string" { return r.builder.add(.String) }
+    if word == "number" { return r.builder.add(.Number) }
+    if word == "bool" { return r.builder.add(.Bool) }
+    if word == "any" {
+        if r.form != .Exact { return r.builder.add(.Dynamic) }
+        return refuse(mut r, problem("The keyword \"any\" is not possible here, because the type must be exact.", range, .None))
+    }
+    let detail = argument_rule(word) ?? "The keyword \"$word\" is not a type."
+    refuse(mut r, problem(detail, range, .None))
+}
+
+priv fn open_tuple(mut r: TypeReader, move e: hcl.ExpressionView, move argument: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, e, argument } {
+    let elements = argument.elements() catch {
+        hcl.Diagnostics { .. } => {
+            refuse(mut r, problem("The argument of \"tuple\" must be a list of types in brackets.", argument.range(), .Some(e.range())))
+            return
+        }
+    }
+    steps.push(TypeStep.Tuple(elements.len()))
+    elements.reverse()
+    for x in move elements { steps.push(TypeStep.Read(x)) }
+}
+
+priv fn open_object(mut r: TypeReader, move e: hcl.ExpressionView, move argument: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, e, argument } {
+    let pairs = argument.pairs() catch {
+        hcl.Diagnostics { .. } => {
+            refuse(mut r, problem("The argument of \"object\" must have the names of the attributes and their types in braces.", argument.range(), .Some(e.range())))
+            return
+        }
+    }
+    r.names.push(Map.new())
+    steps.push(TypeStep.Object)
+    pairs.reverse()
+    for pair in move pairs { steps.push(TypeStep.Attribute { pair, object: e }) }
+}
+
+priv fn read_attribute(mut r: TypeReader, move pair: hcl.ExpressionPair, move object: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, pair, object } {
+    let open = r.names.len() - 1
+    let .Some(name) = pair.key.keyword() else {
+        r.diagnostics.push(problem("Each key in an object type must be the name of an attribute.", pair.key.range(), .Some(object.range())))
+        return
+    }
+    if r.names[open].contains(name) {
+        r.diagnostics.push(problem("The object type has the attribute \"$name\" already.", pair.key.range(), .Some(object.range())))
+        return
+    }
+    let ty = pair.value
+    if (try pair.value.as_call()) is .Ok(call) {
+        if call.name == "optional" {
+            if call.arguments.len() == 0 {
+                r.diagnostics.push(problem("An optional attribute needs a type as its argument.", call.arguments_range.clone(), .Some(pair.value.range())))
+                return
+            }
+            read_optional(mut r, call, pair.value, mut steps)
+            ty = call.arguments[0]
+        }
+    }
+    let _ = r.names[open].insert(name, true)
+    steps.push(TypeStep.Read(ty))
+}
+
+/// Reads what `optional` has besides the type.
+priv fn read_optional(mut r: TypeReader, call: hcl.StaticCall, move whole: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, call } {
+    let n = call.arguments.len()
+    if r.form == .Exact {
+        r.diagnostics.push(problem("An exact type cannot have optional attributes. Only a type constraint can.", call.name_range.clone(), .Some(whole.range())))
+        return
+    }
+    if n > (if r.form == .WithDefaults { 2 } else { 1 }) {
+        let detail = if r.form == .WithDefaults { "An optional attribute can have only two arguments: its type and its default value." } else { "An optional attribute can have only one argument, which is its type." }
+        r.diagnostics.push(problem(detail, call.arguments_range.clone(), .Some(whole.range())))
+        return
+    }
+    if n == 1 { steps.push(TypeStep.Optional); return }
+    let default = call.arguments[1]
+    let hcl.Outcome { value, diagnostics: hcl.Diagnostics { items } } = default.value(hcl.EvalContext.new())
+    let is_good = true
+    for d in move items {
+        if d.severity == .Error { is_good = false }
+        r.diagnostics.push(move d)
+    }
+    if !is_good { return }
+    r.defaults.push(move value)
+    steps.push(TypeStep.Default(default))
+}
+
+/// Converts the last default value to the last type.
+priv fn set_default(mut r: TypeReader, move e: hcl.ExpressionView) fails { cty.TypeBuildError } {
+    let value = r.defaults.pop() ?? { fail cty.TypeBuildError.Missing }
+    r.builder.set_default(move value) catch {
+        cty.TypeBuildError.Missing => fail cty.TypeBuildError.Missing,
+        cty.TypeBuildError.Incomplete => fail cty.TypeBuildError.Incomplete,
+        err => {
+            let detail = "This default value does not convert to the type of the attribute: $err."
+            r.diagnostics.push(hcl.Diagnostic { severity: .Error, summary: "Invalid default value for optional attribute", detail, subject: .Some(e.range()), context: .None })
+        },
+    }
+}
+
+/// The expression that names the type.
+///
+/// It is for an application whose users know type expressions. Otherwise,
+/// [[cty.Type.name]] is easier to read, but says less. [[type_constraint]] reads
+/// the result again, except in three cases. Optional attributes are not optional in
+/// the result, as in Go. A name that is not an identifier is in quotes, and a
+/// capsule type gives its name.
+pub fn type_text(ty: cty.Type) -> str {
+    let out = ""
+    let steps: Vec<TextStep> = [TextStep.Type { ty }]
+    while (try steps.pop()) is .Ok(step) {
+        match step {
+            .Type { ty: at } => write_type(at, mut out, mut steps),
+            .Name { ty: object, at } => write_name(object, at, mut out),
+            .Text { text } => out.push(text),
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv enum TextStep {
+    Type { ty: view cty.Type },
+    /// The name of the attribute at a place.
+    Name { ty: view cty.Type, at: u64 },
+    Text { text: view str },
+}
+
+priv fn write_name(object: cty.Type, at: u64, mut out: str) {
+    let .Some(names) = object.attribute_names() else { return }
+    if hcl.is_identifier(names[at]) { out.push(names[at]) } else { out.push(cty.quoted(names[at])) }
+}
+
+/// Writes the start of a type, and adds the steps for the rest in reverse order.
+priv fn write_type(ty: view cty.Type, mut out: str, mut steps: Vec<TextStep>) from { steps, ty } {
+    if ty.element_type() is .Some(e) {
+        out.push(if ty is .List(_) { "list(" } else if ty is .Map(_) { "map(" } else { "set(" })
+        steps.push(TextStep.Text { text: ")" })
+        steps.push(TextStep.Type { ty: e })
+        return
+    }
+    if ty is .Tuple(types) {
+        out.push("tuple([")
+        steps.push(TextStep.Text { text: "])" })
+        for i in 0..types.len() {
+            steps.push(TextStep.Type { ty: types[types.len() - 1 - i] })
+            if i + 1 < types.len() { steps.push(TextStep.Text { text: "," }) }
+        }
+        return
+    }
+    if ty.attribute_types() is .Some(types) {
+        out.push("object({")
+        steps.push(TextStep.Text { text: "})" })
+        for i in 0..types.len() {
+            let at = types.len() - 1 - i
+            steps.push(TextStep.Type { ty: types[at] })
+            steps.push(TextStep.Text { text: "=" })
+            steps.push(TextStep.Name { ty, at })
+            if at > 0 { steps.push(TextStep.Text { text: "," }) }
+        }
+        return
+    }
+    out.push(if ty is .Dynamic { "any" } else { ty.name() })
+}

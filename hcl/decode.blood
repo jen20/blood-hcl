@@ -76,15 +76,17 @@ priv struct DecodeState {
 /// Whether an expression uses a variable with marks at any depth. The name of an
 /// attribute can come from a marked key, and an error about types can name it.
 /// The marks can be gone by then, so the value alone does not tell.
-priv fn attribute_uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState) -> bool {
+///
+/// `known` has the answer for each variable that this looked at before.
+priv fn attribute_uses_marks(ctx: EvalContext, e: Expression, mut known: Map<str, bool>) -> bool {
     if secrecy_of(e) != .Open { return true }
     for t in e.variables() {
-        if st.marked_variables.lookup(t.root) is .Some(known) {
-            if known { return true }
+        if known.lookup(t.root) is .Some(marked) {
+            if marked { return true }
             continue
         }
-        let marked = if in.context.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
-        st.marked_variables.insert(t.root.clone(), marked)
+        let marked = if ctx.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
+        known.insert(t.root.clone(), marked)
         if marked { return true }
     }
     false
@@ -98,12 +100,12 @@ priv fn any_uses_marks(in: DecodeInput, mut st: DecodeState) -> bool {
     for i in 0..in.bodies.len() {
         let b = in.bodies[i]
         if !b.marks.is_empty() { found = true }
-        for a in b.attributes { if !found && attribute_uses_marks(in, a.expression, mut st) { found = true } }
+        for a in b.attributes { if !found && attribute_uses_marks(in.context, a.expression, mut st.marked_variables) { found = true } }
         if found { break }
     }
     for n in in.spec.nodes {
         if found { break }
-        if n is .Expression { expression } { found = attribute_uses_marks(in, expression, mut st) }
+        if n is .Expression { expression } { found = attribute_uses_marks(in.context, expression, mut st.marked_variables) }
     }
     st.any_marks = .Some(found)
     found
@@ -272,7 +274,7 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
     let has_marks = value.contains_marks()
     out.value = value.convert(how.ty) catch {
         err => {
-            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in, e, mut st) }
+            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in.context, e, mut st.marked_variables) }
             let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
             let reason = shown_reason(shows, err, how.ty)
             let detail = if how.of_block { "Invalid value for attribute of \"${how.name}\" block: $reason." } else { "Inappropriate value for attribute \"${how.name}\": $reason." }
@@ -661,16 +663,27 @@ priv fn valid_plans<A: SpecActions>(v: SpecView, mut a: A) -> SpecPlans from {} 
 
 /// Decodes a body, as [[Spec.decode_with]] does.
 pub fn SpecView.decode_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<cty.Value> from {} {
+    let reading = Reading.new(ctx, functions)
+    v.decode_in<B, F, A>(move body, mut reading, mut actions)
+}
+
+/// Decodes a body, as [[Spec.decode_in]] does.
+pub fn SpecView.decode_in<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, mut reading: Reading<F>, mut actions: A) -> Outcome<cty.Value> from {} {
     let plans = valid_plans<A>(v, mut actions) catch { err => { return invalid_spec(err, AnyBody.missing_item_range<B>(body)) } }
     let problems = Problems { items: [], shared: 0 }
-    let reading = Reading.new(ctx, functions)
-    let bodies = read_all_bodies<F, B>(plans.plans, move body, mut problems, mut reading)
+    let AllBodies { bodies, .. } = read_all_bodies<F, B>(plans.plans, move body, mut problems, mut reading)
     let around = reading.context()
-    decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, functions, mut actions, move problems)
+    decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, reading.functions, mut actions, move problems)
 }
 
 /// Decodes a body, as [[Spec.decode_partial_with]] does.
 pub fn SpecView.decode_partial_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
+    let reading = Reading.new(ctx, functions)
+    v.decode_partial_in<B, F, A>(move body, mut reading, mut actions)
+}
+
+/// Decodes a body, as [[Spec.decode_partial_in]] does.
+pub fn SpecView.decode_partial_in<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, mut reading: Reading<F>, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
     let plans = valid_plans<A>(v, mut actions) catch {
         err => {
             let Outcome { value, diagnostics } = invalid_spec(err, AnyBody.missing_item_range<B>(body))
@@ -678,10 +691,9 @@ pub fn SpecView.decode_partial_with<B: AnyBody + std.Clone, F: Functions, A: Spe
         }
     }
     let problems = Problems { items: [], shared: 0 }
-    let reading = Reading.new(ctx, functions)
     let (bodies, rest) = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading)
     let around = reading.context()
-    let Outcome { value, diagnostics } = decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, functions, mut actions, move problems)
+    let Outcome { value, diagnostics } = decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, reading.functions, mut actions, move problems)
     Outcome { value: PartialValue { value, rest: move rest }, diagnostics }
 }
 
@@ -713,6 +725,17 @@ pub fn Spec.decode_partial<B: AnyBody + std.Clone>(s: Spec, move body: B, ctx: E
 /// See [[Spec.decode_partial]] and [[Spec.decode_with]].
 pub fn Spec.decode_partial_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(s: Spec, move body: B, ctx: EvalContext, functions: F, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
     s.as_view().decode_partial_with<B, F, A>(move body, ctx, functions, mut actions)
+}
+
+/// The same as [[Spec.decode_with]], for a body that an earlier decode with the
+/// same [[Reading]] kept.
+pub fn Spec.decode_in<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(s: Spec, move body: B, mut reading: Reading<F>, mut actions: A) -> Outcome<cty.Value> from {} {
+    s.as_view().decode_in<B, F, A>(move body, mut reading, mut actions)
+}
+
+/// See [[Spec.decode_partial]] and [[Spec.decode_in]].
+pub fn Spec.decode_partial_in<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(s: Spec, move body: B, mut reading: Reading<F>, mut actions: A) -> Outcome<PartialValue<B>> from { body } {
+    s.as_view().decode_partial_in<B, F, A>(move body, mut reading, mut actions)
 }
 
 /// The source of the value that the specification gives for the body, for a

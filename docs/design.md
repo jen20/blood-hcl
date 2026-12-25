@@ -39,6 +39,7 @@ The trait `hcl.Functions` has four methods: the signature of a function, the nam
 - The number of a body. The evaluator checks the arguments with the rules of the signature, gives the parameters to the body as variables, and runs it.
 - The number of an argument to evaluate, perhaps with more variables. The evaluator then calls the function again with the result. The answer hands the state of the call back, so nothing needs a second evaluation. `try` and `can` use this.
 - A failure, with other diagnostics as its causes.
+- The diagnostics of an argument that is not evaluated and has the wrong form, such as a type expression. They have the source of the problem, so nothing goes around them.
 
 A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
 
@@ -79,6 +80,12 @@ A number is a binary float with 512 bits of precision, or an infinity. The float
 Blood stops the program if a shift of a `BigInt` is too large, so no operation shifts by an amount that comes from the exponent of a number. For example, `1e600000000 + 1` only uses the small number to choose the rounding.
 
 `==` on two numbers follows `go-cty`. Two numbers that are not whole are equal if they have the same shortest decimal text. The order of two numbers uses their exact values, also as in `go-cty`.
+
+### Default values in types
+
+`hcl.ext` reads a type expression, but the default values of its optional attributes are in `cty`, as `cty.Defaults`. Each level of defaults needs the type of its default values, and a type with many levels must not be copied for each level. Only `cty` can see the table that gives each type a number, so only `cty` can share the types.
+
+`cty.TypeBuilder` makes a type and its defaults from the inside to the outside, as a machine with a stack. The reader of type expressions keeps its pending work in a list and calls the builder at the end of each part. The builder also converts the default values, with the rules that it keeps for all levels.
 
 ### Syntax tree
 
@@ -155,6 +162,12 @@ The decoder works on any `AnyBody`, and has two parts:
 1. `read_all_bodies` reads a body and all the bodies in it. A `BodyPlan` gives the schema for one body, and names the plans for the blocks in it by their index. So the plan of a struct that contains itself can name itself. The result is a flat list, where a body comes before the bodies in it. This part does not know what a specification is, and `@derive(hcl.Decode)` uses it too.
 2. A loop from the last body to the first one makes the values. So the results of the blocks are ready before the body that contains them.
 
+For `@derive(hcl.Decode)`, each struct type has one plan. The derive writes three functions for a type: one gives its name, one adds its fields to a plan, and one makes the struct from a body that was read. The trait is not generic, because Blood 0.0.22 cannot derive a generic trait. So a function of the trait does not know the kind of the body or the functions of the caller. The decoder thus evaluates all attributes and converts them to their types before the first struct. A field cannot have a body as its value for the same reason, so it holds the number of one.
+
+The attributes of a struct convert with the trait `cty.Convertible`, which works in both directions. It has a derive too, for objects.
+
+A test cannot hold code that the compiler refuses. The script `refusals/run.sh` thus compiles wrong uses of the two derives, and compares the messages.
+
 A specification is a flat table of nodes, as an expression is. A node names the nodes in it by their index. A function that puts one specification into another adds a node to the same table. If several specifications become one, the largest table stays where it is, so deep nesting costs no more than flat text.
 
 A value of Blood cannot keep a function. So a specification has the names of functions, and the trait `SpecActions` runs them.
@@ -191,7 +204,13 @@ Code that follows the nesting of its input must not call itself, directly or thr
 
 A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator permits 1,000 active bodies, because a function that calls itself never ends, and each active call can hold a copy of a large value. More of them end the whole evaluation with one diagnostic. A function such as `try` cannot catch it: if each level tried two calls, the evaluation would need 2^1,000 of them. Calls in the arguments of other calls do not count.
 
-A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
+A struct that contains itself is a special case for `@derive(hcl.Decode)`. If it contains itself directly, as `Vec<Self>` or `Option<Box<Self>>` blocks, it decodes without recursion. The decoder lists the bodies of this type, and makes the structs from the last one to the first one. A finished struct waits in a `Vec` until the body around it needs it. For a block of another type, the decoder calls itself, but only as many times as there are types in the program.
+
+A cycle through several types has no such limit. The decoder would need one list with structs of different types, and Blood has no type for that. So the derive refuses each other way in which a struct contains itself, with a message that names the field. `cty.Convertible` refuses each struct that contains itself, because the type of its value is infinite.
+
+The automatic release and `.clone()` of a value do not use the stack for each level. The derived `==` and `Show` do, so do not derive `Eq` or `Show` for a struct that contains itself.
+
+A struct cannot hold the marks of a body, and cannot be unknown. So a body with marks or an unknown body gives an error, as such a value of an attribute does. Only the outermost of such bodies has the error.
 
 The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. The parser of `regex` is recursive too, but it refuses groups that nest more than about 30 deep. `cty.stdlib` reads each pattern itself without recursion, and gives `regex` a pattern without the groups that change nothing.
 
@@ -210,6 +229,12 @@ The two packages also treat one kind of repeat in different ways: `x*`, if `x` c
 ### Editing
 
 An `hcl.write` file owns all of its nodes. The caller holds small ID handles and edits through the file. A handle of a removed node gives an error.
+
+The nodes are in one list, and each one has the numbers of its parent, its neighbors and its first and last child. The number of a removed node is never used again, so an old handle cannot find a new node. Only a node without children has tokens. A token is a place in one text, which starts with the source, and new bytes go to its end. So the bytes that no edit touches stay the same.
+
+Two indexes find an attribute or an item by its name, and the first block by its type and labels. Each edit updates them, so its time does not grow with the size of the file.
+
+A new expression is a small tree of its own. An edit moves its nodes into the file.
 
 A token of `hcl.write` owns its bytes and holds the number of spaces before it, because an edit makes the positions in the source wrong. The formatter works on a list of these tokens, and changes only the spaces.
 

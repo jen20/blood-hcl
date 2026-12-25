@@ -1,0 +1,71 @@
+/// Types as values.
+namespace hcl.ext
+
+/// The name of the capsule type of [[TypeValues]].
+priv const TYPE_CONSTRAINT: str = "type constraint"
+
+/// The type of the values that stand for a type. In Go, it is
+/// `TypeConstraintType`.
+///
+/// A parameter of a function that takes a type expression needs the type
+/// [[hcl.expression_type]] instead. The function then reads the expression with
+/// [[type_constraint]], as `convert` does.
+pub fn type_constraint_type() -> cty.Type { .Capsule(TYPE_CONSTRAINT.clone()) }
+
+/// Types that values stand for. A value is a capsule with the place of its type
+/// here, because a capsule can hold only a number.
+pub struct TypeValues {
+    priv types: Vec<cty.Type>,
+    /// The place of each type, by a text that is the same only for equal types.
+    priv places: Map<str, u64>,
+}
+
+pub fn TypeValues.new() -> TypeValues { TypeValues { types: [], places: Map.new() } }
+
+/// The value that stands for a type. Equal types have equal values.
+pub fn TypeValues.value(mut all: TypeValues, ty: cty.Type) -> cty.Value {
+    let place = all.places.ensure(key_of(ty), all.types.len())
+    if place == all.types.len() { all.types.push(ty.clone()) }
+    cty.Value.capsule(TYPE_CONSTRAINT.clone(), place)
+}
+
+/// Lends the type that a value stands for. It is none for a value of another
+/// type, and for one that is null, unknown or marked.
+pub fn TypeValues.type_of(all: TypeValues, v: cty.Value) -> Option<view cty.Type> from { all } {
+    let .Ok(place) = (try v.as_capsule(TYPE_CONSTRAINT)) else { return .None }
+    if place >= all.types.len() { return .None }
+    .Some(all.types[place])
+}
+
+@derive(Copy)
+priv struct KeyStep { ty: view cty.Type }
+
+/// The kinds of the types from the outside to the inside, each with its parts.
+priv fn key_of(ty: cty.Type) -> str {
+    let out = ""
+    let steps: Vec<KeyStep> = [KeyStep { ty }]
+    while (try steps.pop()) is .Ok(step) { write_key(step.ty, mut out, mut steps) }
+    out
+}
+
+priv fn write_key(ty: view cty.Type, mut out: str, mut steps: Vec<KeyStep>) from { steps, ty } {
+    match ty {
+        .String => out.push("s"),
+        .Number => out.push("n"),
+        .Bool => out.push("b"),
+        .Dynamic => out.push("d"),
+        .Capsule(name) => out.push("c${name.len()}:$name"),
+        .List(_) => out.push("l"),
+        .Map(_) => out.push("m"),
+        .Set(_) => out.push("e"),
+        .Tuple(types) => out.push("t${types.len()}:"),
+        _ => (),
+    }
+    if ty.element_type() is .Some(e) { steps.push(KeyStep { ty: e }) }
+    if ty is .Tuple(types) { for t in types { steps.push(KeyStep { ty: t }) } }
+    if ty.attribute_types() is .Some(types) {
+        out.push("o${types.len()}:")
+        if ty.attribute_names() is .Some(names) { for name in names { out.push("${if ty.is_optional(name) { "?" } else { "=" }}${name.len()}:$name") } }
+        for t in types { steps.push(KeyStep { ty: t }) }
+    }
+}

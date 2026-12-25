@@ -1,0 +1,247 @@
+/// Decodes of bodies to structs with `@derive(hcl.Decode)`: blocks in blocks,
+/// nested values and expressions, and wide bodies.
+namespace depth.hcl_decode
+
+priv const CHECKS: [str; 28] = [
+    "list", "box", "both", "error", "missing", "repeated", "errors", "duplicates", "kept", "merged", "functions", "values", "attributes", "value", "expression", "wrong_value", "marked_value", "whole",
+    "decode_expression", "decode_attributes", "schema", "copy", "wide_blocks", "wide_attributes", "wide_errors", "wide_value", "marked_bodies", "wide_marked",
+]
+
+@derive(hcl.Decode)
+priv struct Tree { v: i64 = 0, @hcl.Decode(block, name: "b") all: Vec<Tree>, @hcl.Decode(block, name: "n") next: Option<Box<Tree>> }
+
+/// Each level needs a label and an attribute, and has its places.
+@derive(hcl.Decode)
+priv struct Strict {
+    @hcl.Decode(label) name: str,
+    v: i64,
+    @hcl.Decode(block, name: "b") all: Vec<Strict>,
+    @hcl.Decode(definition_range) place: hcl.Range,
+    @hcl.Decode(label_range: "name") label_place: Option<hcl.Range>,
+}
+
+@derive(hcl.Decode)
+priv struct StrictRoot { @hcl.Decode(block, name: "b") all: Vec<Strict> }
+
+/// Each level keeps the rest of its body in one of the ways.
+@derive(hcl.Decode)
+priv struct Keeper { @hcl.Decode(block, name: "b") all: Vec<Keeper>, @hcl.Decode(remain) rest: hcl.KeptBody }
+
+@derive(hcl.Decode)
+priv struct Values { @hcl.Decode(block, name: "b") all: Vec<Values>, @hcl.Decode(remain) rest: Map<str, i64> }
+
+@derive(hcl.Decode)
+priv struct Attributes { @hcl.Decode(block, name: "b") all: Vec<Attributes>, @hcl.Decode(remain) rest: Vec<hcl.Attribute> }
+
+@derive(hcl.Decode)
+priv struct Deep { c: cty.Value, d: Option<hcl.Expression>, e: Option<hcl.Attribute> }
+
+@derive(hcl.Decode, Copy)
+priv struct Wrong { c: i64 }
+
+@derive(hcl.Decode)
+priv struct Whole { @hcl.Decode(body) all: Map<str, hcl.Expression>, @hcl.Decode(remain) rest: Map<str, cty.Value> }
+
+@derive(hcl.Decode)
+priv struct Item { @hcl.Decode(label) name: str, v: u64, note: str = "none" }
+
+@derive(hcl.Decode)
+priv struct Items { @hcl.Decode(block, name: "b") all: Vec<Item> }
+
+priv fn body_of(src: [u8]) -> hcl.Body from {} { hcl.parse(src, "f").value }
+
+/// `n` blocks in each other, with a line in each of them and one in the last.
+priv fn blocks(headers: [str], line: str, inner: str, n: u64) -> hcl.Body from {} {
+    let src: Vec<u8> = []
+    for i in 0..n {
+        src.push_str(headers[i % headers.len()])
+        src.push_str(" {\n")
+        src.push_str(line)
+    }
+    src.push_str(inner)
+    for _ in 0..n { src.push_str("}\n") }
+    body_of(src)
+}
+
+priv fn deep_text(n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    for i in 0..n { src.push_str(if i % 2 == 0 { "[" } else { "{ k = " }) }
+    src.push_str("1")
+    let i = n
+    while i > 0 {
+        i = i - 1
+        src.push_str(if i % 2 == 0 { "]" } else { "}" })
+    }
+    src
+}
+
+priv fn attribute_text(name: str, n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    src.push_str("$name = ")
+    src.append_copy(deep_text(n))
+    src.push_str("\n")
+    src
+}
+
+/// The number of levels of a tree. It takes the tree apart.
+priv fn levels(move root: Tree) -> u64 {
+    let n: u64 = 0
+    let work: Vec<Tree> = [move root]
+    while (try work.pop()) is .Ok(t) {
+        n = n + 1
+        let Tree { all, next, .. } = move t
+        for x in move all { work.push(move x) }
+        if next is .Some(b) { work.push(b.take()) }
+    }
+    n
+}
+
+priv fn tree_of(headers: [str], n: u64) -> Option<Tree> { hcl.decode<Tree, hcl.Body>(blocks(headers, "v = 1\n", "", n), hcl.EvalContext.new()).value }
+
+/// The number of errors, or none if there is a value too.
+priv fn errors_of<T>(move d: hcl.DecodedStruct<T, hcl.Body>) -> Option<u64> { if d.value.is_some() { .None } else { .Some(d.diagnostics.items.len()) } }
+
+priv fn check_nested(name: str, n: u64) -> bool {
+    let none = hcl.EvalContext.new()
+    match name {
+        "list" => levels(tree_of(["b"], n) ?? { return false }) == n + 1,
+        "box" => levels(tree_of(["n"], n) ?? { return false }) == n + 1,
+        "both" => levels(tree_of(["n", "b"], n) ?? { return false }) == n + 1,
+        "copy" => {
+            let t = tree_of(["n", "b"], n) ?? { return false }
+            let copy = t.clone()
+            levels(move copy) == n + 1
+        },
+        "error" => errors_of<StrictRoot>(hcl.decode<StrictRoot, hcl.Body>(blocks(["b \"x\""], "v = 1\n", "d = 1\n", n), none)) == .Some(1),
+        "errors" => errors_of<StrictRoot>(hcl.decode<StrictRoot, hcl.Body>(blocks(["b \"x\""], "v = []\n", "", n), none)) == .Some(n),
+        "missing" => errors_of<StrictRoot>(hcl.decode<StrictRoot, hcl.Body>(blocks(["b \"x\""], "", "", n), none)) == .Some(n),
+        "repeated" => errors_of<Tree>(hcl.decode<Tree, hcl.Body>(blocks(["n"], "", "n {}\nn {}\n", n), none)) == .Some(1),
+        // Each level has two blocks where one can be, so nothing below decodes.
+        "duplicates" => errors_of<Tree>(hcl.decode<Tree, hcl.Body>(blocks(["n"], "n {}\n", "", n), none)) == .Some(1),
+        "kept" => {
+            let hcl.DecodedStruct { value, kept, .. } = hcl.decode<Keeper, hcl.Body>(blocks(["b"], "x = 1\n", "", n), none)
+            let made = value ?? { return false }
+            let rest = kept.take(made.rest) ?? { return false }
+            rest.blocks().len() == 0
+        },
+        "merged" => {
+            let parts: Vec<hcl.Body> = [blocks(["b"], "v = 1\n", "", n), blocks(["n"], "v = 1\n", "", n)]
+            let made = hcl.decode<Tree, hcl.Merged<hcl.Body>>(hcl.Merged.new(move parts), none).value ?? { return false }
+            levels(move made) == n * 2 + 1
+        },
+        "functions" => {
+            let made: Tree = hcl.decode_with<Tree, hcl.Body, hcl.NoFunctions>(blocks(["b"], "v = 1\n", "", n), none, hcl.NoFunctions {}).get() ?? { return false }
+            made.all.len() == 1
+        },
+        "values" => (hcl.decode<Values, hcl.Body>(blocks(["b"], "x = 1\n", "", n), none).value ?? { return false }).all[0].rest.len() == 1,
+        _ => (hcl.decode<Attributes, hcl.Body>(blocks(["b"], "x = 1\n", "", n), none).value ?? { return false }).all[0].rest.len() == 1,
+    }
+}
+
+priv fn check_values(name: str, n: u64) -> bool {
+    let variables: Map<str, cty.Value> = .new()
+    let src = attribute_text("c", n)
+    match name {
+        "value" => (hcl.decode<Deep, hcl.Body>(body_of(src), .new()).value ?? { return false }).c.is_wholly_known(),
+        "expression" => {
+            src.append_copy(attribute_text("d", n))
+            src.append_copy(attribute_text("e", n))
+            let made = hcl.decode<Deep, hcl.Body>(body_of(src), .new()).value ?? { return false }
+            made.d.is_some() && made.e.is_some()
+        },
+        "wrong_value" => errors_of<Wrong>(hcl.decode<Wrong, hcl.Body>(body_of(src), .new())) == .Some(1),
+        "marked_value" => {
+            let inner = deep_text(n)
+            let v = hcl.parse_expression(inner, "f", .initial()).value.value(.new()).value
+            variables.insert("v", (move v).with_mark("m"))
+            errors_of<Wrong>(hcl.decode<Wrong, hcl.Body>(body_of(b"c = v\n"), hcl.EvalContext.of(move variables))) == .Some(1)
+        },
+        "whole" => {
+            let made = hcl.decode<Whole, hcl.Body>(body_of(src), .new()).value ?? { return false }
+            made.all.len() == 1 && made.rest.len() == 1
+        },
+        "decode_attributes" => (hcl.decode_attributes<cty.Value, hcl.Body>(body_of(src), .new()).value ?? { return false }).len() == 1,
+        "decode_expression" => {
+            let inner = deep_text(n)
+            let e = hcl.parse_expression(inner, "f", .initial()).value
+            e.decode<cty.Value>(.new()).value.is_some() && e.decode<Vec<i64>>(.new()).value.is_none()
+        },
+        _ => {
+            let hcl.ImpliedSchema { schema, is_partial } = hcl.implied_schema<Tree>()
+            schema.blocks.len() == 2 && !is_partial
+        },
+    }
+}
+
+priv fn check_wide(name: str, n: u64) -> bool {
+    let src: Vec<u8> = []
+    for i in 0..n {
+        src.push_str(match name {
+            "wide_attributes" => "a$i = $i\n",
+            "wide_errors" => "b \"x\" {\nv = -1\n}\n",
+            _ => "b \"k$i\" {\nv = $i\n}\n",
+        })
+    }
+    if name == "wide_value" {
+        // Each error looks for marks in the variable.
+        let all: Vec<cty.Value> = [cty.Value.bool(true) for _ in 0..n]
+        let variables: Map<str, cty.Value> = .new()
+        variables.insert("v", cty.Value.list(move all) ?? { return false })
+        return hcl.decode_attributes<i64, hcl.Body>(body_of(b"a = v\nb = v\nc = v\nd = v\n"), hcl.EvalContext.of(move variables)).diagnostics.items.len() == 4
+    }
+    if name == "wide_attributes" { return (hcl.decode_attributes<u64, hcl.Body>(body_of(src), .new()).value ?? { return false }).len() == n }
+    let d = hcl.decode<Items, hcl.Body>(body_of(src), .new())
+    if name == "wide_errors" { return errors_of<Items>(move d) == .Some(n) }
+    let made = d.value ?? { return false }
+    made.all.len() == n && made.all[n - 1].v == n - 1 && made.all[n - 1].name == "k${n - 1}"
+}
+
+/// A body with marks, that is also unknown.
+priv struct MarkedBody { inner: hcl.Body }
+
+priv fn marked_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<MarkedBody> from {} {
+    let hcl.Content { attributes, blocks } = move c
+    let out: Vec<hcl.Block<MarkedBody>> = Vec.with_capacity(blocks.len())
+    for b in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
+        out.push(hcl.Block { type_name, labels, body: MarkedBody { inner: move body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+impl hcl.AnyBody for MarkedBody {
+    fn content(move b: MarkedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<MarkedBody>> {
+        let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: marked_content(move value), diagnostics }
+    }
+    fn partial_content(move b: MarkedBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<MarkedBody>> {
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: hcl.Partial { content: marked_content(move content), rest: MarkedBody { inner: move rest } }, diagnostics }
+    }
+    fn just_attributes(move b: MarkedBody) -> hcl.Outcome<Vec<hcl.Attribute>> { hcl.AnyBody.just_attributes<hcl.Body>(move b.inner) }
+    fn missing_item_range(b: MarkedBody) -> Option<hcl.Range> { b.inner.missing_item_range() }
+    fn is_unknown(_b: MarkedBody) -> bool { true }
+    fn value_marks(_b: MarkedBody) -> cty.Marks { cty.Marks.of(["part"]) }
+}
+
+/// Only the outermost body with marks gives an error.
+priv fn check_marked(name: str, n: u64) -> bool {
+    if name == "marked_bodies" {
+        let d = hcl.decode<Values, MarkedBody>(MarkedBody { inner: blocks(["b"], "x = 1\n", "", n) }, .new())
+        return d.value.is_none() && d.diagnostics.items.len() == 1
+    }
+    let src: Vec<u8> = []
+    for i in 0..n { src.push_str("b \"k$i\" {\nv = $i\n}\n") }
+    let parts: Vec<MarkedBody> = [MarkedBody { inner: body_of(src) }, MarkedBody { inner: body_of(b"") }]
+    let d = hcl.decode<Items, hcl.Merged<MarkedBody>>(hcl.Merged.new(move parts), .new())
+    d.value.is_none() && d.diagnostics.items.len() == 1
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name is "marked_bodies" | "wide_marked" { return check_marked(name, n) }
+    if name.starts_with("wide") { return check_wide(name, n) }
+    if name is "value" | "expression" | "wrong_value" | "marked_value" | "whole" | "decode_attributes" | "decode_expression" | "schema" { return check_values(name, n) }
+    check_nested(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

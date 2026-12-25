@@ -1,0 +1,497 @@
+namespace hcl.write
+
+test "a file without changes gives back the same bytes" {
+    provide { std.sys.Host } {
+        let valid: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/layouts.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[1])?
+            let shown = std.text.from_utf8_lossy(src)
+            if (try File.parse(src, "")) is .Ok(file) {
+                assert f[0] != "error"
+                assert "$file" == shown
+                assert file.to_bytes() == src
+                // The three bytes of a byte order mark do not become spaces.
+                if src != b"\xEF\xBB\xBF" { assert file.to_formatted_bytes() == format(src) }
+                valid = valid + 1
+            } else { assert "$shown${f[0]}" == "${shown}error" }
+        }
+        assert valid == 687
+    }
+}
+
+/// A change that a Go program made too, and what it returned.
+priv struct Edit { op: str, body: Vec<u64>, args: Vec<str>, result: str }
+
+priv fn read_place(text: str) -> Vec<u64> { [std.num.parse_u64(p) ?? 0 for p in text.split(".") if p != ""] }
+
+priv fn read_edit(text: str) -> Edit fails { std.Malformed } {
+    let words = text.split(" ")
+    let last = words.len() - 1
+    let args: Vec<str> = []
+    for i in 2..last { args.push(read_hex(words[i])?.to_str()?) }
+    Edit { op: words[0].clone(), body: read_place(words[1]), args, result: words[last][1..].clone() }
+}
+
+priv fn block_at(f: File, body: BodyId, place: u64) -> BlockId fails { EditError } { f.blocks(body)?[place] }
+
+priv fn body_at(f: File, places: [u64]) -> BodyId fails { EditError } {
+    let body = f.body()
+    for i in places { body = f.block_body(block_at(f, body, i)?)? }
+    body
+}
+
+priv fn parsed(text: str) -> NewExpression from {} fails { hcl.Diagnostics } { NewExpression.parse(bytes_of(text), "", .initial())? }
+
+priv fn traversal(text: str) -> hcl.Traversal from {} fails { std.NotFound } {
+    let found = hcl.parse_traversal(bytes_of(text), "", .initial()).value
+    if move found is .Some(t) { t } else { fail std.NotFound {} }
+}
+
+/// Makes the change, and gives what Go gives for it.
+priv fn apply(mut f: File, e: Edit) -> str fails { EditError, hcl.Diagnostics, std.NotFound } {
+    let body = body_at(f, e.body)?
+    let a = e.args.view_of()
+    match e.op {
+        "set" => { let _ = f.set_attribute(body, a[0], parsed(a[1])?)? },
+        "raw" => { let _ = f.set_attribute(body, a[0], NewExpression.from_tokens(Tokens.lex(bytes_of(a[1]))))? },
+        "reference" => { let _ = f.set_attribute(body, a[0], NewExpression.from_traversal(traversal(a[1])?)?)? },
+        "remove" => {
+            let old = f.attribute(body, a[0])? ?? { return "false" }
+            f.remove_attribute(old)?
+            return "true"
+        },
+        "rename" => {
+            let old = f.attribute(body, a[0])? ?? { return "false" }
+            // Go gives false for a new name that is the old one.
+            if a[0] == a[1] { f.rename_attribute(old, a[1])?; return "false" }
+            return "${(try f.rename_attribute(old, a[1])) is .Ok(_)}"
+        },
+        "variables" => {
+            let old = f.attribute(body, a[0])? ?? { return "" }
+            f.rename_variables(f.expression(old)?, a[1].split("."), a[2].split("."))?
+        },
+        "item" => {
+            let old = f.attribute(body, a[0])? ?? { return "" }
+            let object = f.expression(old)?
+            return "${(try f.set_item(object, a[1], parsed(a[2])?)) is .Ok(_)}"
+        },
+        "type" => f.set_block_type(block_at(f, body, read_place(a[0])[0])?, a[1])?,
+        "labels" => f.set_labels(block_at(f, body, read_place(a[0])[0])?, a[1..])?,
+        "append" => { let _ = f.append_block(body, a[0], a[1..])? },
+        "delete" => f.remove_block(block_at(f, body, read_place(a[0])[0])?)?,
+        "move" => f.move_block(block_at(f, body, read_place(a[0])[0])?, body_at(f, read_place(a[1]))?)?,
+        "find" => {
+            let found = f.first_block(body, a[0], a[1..])? ?? { return "-1" }
+            return "${f.blocks(body)?.index_of(found)?}"
+        },
+        "newline" => f.append_newline(body)?,
+        "tokens" => f.append_tokens(body, Tokens.lex(bytes_of(a[0])))?,
+        "closer" => return "${f.remove_newline_before(block_at(f, body, read_place(a[0])[0])?)?}",
+        "clear" => f.clear(body)?,
+        _ => fail std.NotFound {},
+    }
+    ""
+}
+
+// A comment can have its newline or not.
+priv fn push_all(mut out: str, tokens: Tokens) { for t in tokens.items { out.push("${"$t".strip_suffix("\n") ?? "$t"} ") } }
+
+/// What is in the file, as the Go program describes it. Without `details`, this
+/// is only what a new parse of the source must find again.
+priv fn describe(f: File, details: bool) -> str fails { EditError } {
+    let out = ""
+    let work: Vec<(BlockId, bool)> = []
+    describe_body(f, f.body(), details, mut out, mut work)?
+    while work.len() > 0 {
+        let (block, is_end) = work.pop() ?? { break }
+        if is_end { out.push("}\n"); continue }
+        if details { push_all(mut out, f.block_comments(block)?) }
+        let labels = ""
+        for l in f.labels(block)? { labels.push(if labels == "" { "" } else { " " }); labels.push(cty.quoted(l)) }
+        out.push("${f.block_type(block)?} [$labels] {\n")
+        work.push((block, true))
+        describe_body(f, f.block_body(block)?, details, mut out, mut work)?
+    }
+    out
+}
+
+priv fn describe_body(f: File, body: BodyId, details: bool, mut out: str, mut work: Vec<(BlockId, bool)>) fails { EditError } {
+    let names: Vec<str> = []
+    for a in f.attributes(body)? { names.push(f.attribute_name(a)?) }
+    names.sort()
+    for name in names {
+        let a = f.attribute(body, name)? ?? { fail EditError.Removed }
+        let e = f.expression(a)?
+        if details { push_all(mut out, f.lead_comments(a)?) }
+        out.push("$name = ")
+        push_all(mut out, f.expression_tokens(e)?)
+        if details {
+            match f.kind(e)? {
+                .Call { name, .. } => out.push("call $name"),
+                .Object => out.push("object"),
+                .Tuple => out.push("tuple"),
+                .Text { .. } => out.push("text"),
+                .Other => (),
+            }
+            for v in f.variables(e)? { out.push(" | "); push_all(mut out, f.traversal_tokens(v)?) }
+            out.push(" ; ")
+            push_all(mut out, f.line_comments(a)?)
+        }
+        out.push("\n")
+    }
+    let blocks = f.blocks(body)?
+    blocks.reverse()
+    for b in blocks { work.push((b, false)) }
+}
+
+priv fn only_text(s: str) -> str { s.replace(" ", "").replace("\n", "").replace(",", "").replace("\"for\"", "for") }
+
+test "random changes agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/edits.tsv")?.lines() {
+            let row = line.split("\t")
+            let src = read_hex(row[1])?
+            let file = File.parse(src, "")?
+            let story = "${std.text.from_utf8_lossy(src)}\n"
+            for text in row[2].split(",") {
+                let e = read_edit(text)?
+                story.push("${e.op} at ${e.body.len()}")
+                for a in e.args { story.push(" ${cty.quoted(a)}") }
+                story.push("\n")
+                let result = apply(mut file, e)?
+                // Go also removes a newline that ends the line of an opening brace.
+                if e.op != "closer" || row[0] != "wrong" { assert "$story$result" == "$story${e.result}" }
+                story.push("$file\n")
+            }
+            let shown = std.text.from_utf8_lossy(file.to_formatted_bytes())
+            rows = rows + 1
+            if row[0] == "wrong" { wrong = wrong + 1 } else {
+                assert "$story\n$shown" == "$story\n${std.text.from_utf8_lossy(read_hex(row[3])?)}"
+                assert file.to_formatted_bytes() == read_hex(row[3])?
+            }
+            if row[4] != "-" {
+                let (ours, theirs) = (describe(file, true)?, std.text.from_utf8_lossy(read_hex(row[4])?))
+                // Go does not write each necessary newline, comma and quote.
+                if row[0] == "wrong" { ours = only_text(ours); theirs = only_text(theirs) }
+                assert "$story$ours" == "$story$theirs"
+            }
+            // The source has what is in the tree, with or without the layout.
+            for bytes in [file.to_bytes(), file.to_formatted_bytes()] {
+                let again = File.parse(bytes, "") ?? { assert story == "a source without errors"; break }
+                // A new parse can divide the text of a string into other tokens.
+                assert "$story${describe(again, false)?.replace(" ", "")}" == "$story${describe(file, false)?.replace(" ", "")}"
+            }
+            assert "$story${std.text.from_utf8_lossy(format(file.to_bytes()))}" == "$story$shown"
+        }
+        assert rows == 1500
+        assert wrong > 100
+    }
+}
+
+priv fn number(text: str) -> NewExpression from {} { NewExpression.from_tokens(Tokens.lex(bytes_of(text))) }
+
+priv fn read(src: str) -> File from {} fails { hcl.Diagnostics } { File.parse(bytes_of(src), "a.hcl")? }
+
+/// The error of an operation, or none.
+priv fn error_of<T>(move r: Result<T, EditError>) -> Option<EditError> { match move r { .Ok(_) => .None, .Err(e) => .Some(move e) } }
+
+test "a new file" {
+    let file = File.new()
+    assert "$file" == ""
+    let top = file.body()
+    let count = file.set_attribute(top, "count", parsed("1+1")?)?
+    file.append_newline(top)?
+    let service = file.append_block(top, "service", ["web", "a \"b\""])?
+    let inner = file.block_body(service)?
+    let _ = file.set_attribute(inner, "image", NewExpression.from_traversal(traversal("var.image[\"a\"]")?)?)?
+    let _ = file.set_attribute(inner, "port", number("80"))?
+    let _ = file.append_block(inner, "check", [])?
+    assert "$file" == "count = 1+1\n\nservice \"web\" \"a \\\"b\\\"\" {\n  image = var.image[\"a\"]\n  port = 80\n  check {\n  }\n}\n"
+    assert file.to_formatted_bytes().to_str()? == "count = 1 + 1\n\nservice \"web\" \"a \\\"b\\\"\" {\n  image = var.image[\"a\"]\n  port  = 80\n  check {\n  }\n}\n"
+    assert file.attribute_name(count)? == "count"
+    assert file.block_type(service)? == "service"
+    assert file.labels(service)? == ["web", "a \"b\""]
+}
+
+test "an edit keeps all the other bytes" {
+    let file = read("// top\n\na   =  1   # one\nb=[ 1,2 ]\n\n\tservice  web  { // c\n\t\tx  =y\n\t}   \nlast=1")?
+    let top = file.body()
+    let a = file.attribute(top, "a")? ?? { fail EditError.Removed }
+    let _ = file.set_expression(a, parsed("[1,\n 2]")?)?
+    let service = file.first_block(top, "service", ["web"])? ?? { fail EditError.Removed }
+    let inner = file.block_body(service)?
+    // The new lines have the tabs of the lines around them.
+    let _ = file.set_attribute(inner, "y", parsed("{\n  a = 1\n}")?)?
+    let _ = file.append_block(inner, "z", [])?
+    let _ = file.set_attribute(top, "end", number("2"))?
+    assert "$file" == "// top\n\na   =  [1,\n 2]   # one\nb=[ 1,2 ]\n\n\tservice  web  { // c\n\t\tx  =y\n\t\ty = {\n\t\t  a = 1\n\t\t}\n\t\tz {\n\t\t}\n\t}   \nlast=1\nend = 2\n"
+}
+
+test "the ID of a removed part gives an error" {
+    let file = read("a = f({ b = [x.y] }, \"t\")\nouter \"l\" {\n  c = 1\n  inner {\n  }\n}\n")?
+    let top = file.body()
+    let a = file.attribute(top, "a")? ?? { fail EditError.Removed }
+    let call = file.expression(a)?
+    let object = file.parts(call)?[0]
+    let item = file.items(object)?[0]
+    let key = file.item_key(item)?
+    let variable = file.variables(call)?[0]
+    let outer = file.blocks(top)?[0]
+    let body = file.block_body(outer)?
+    let c = file.attributes(body)?[0]
+    let inner = file.blocks(body)?[0]
+    let inner_body = file.block_body(inner)?
+    file.remove_attribute(a)?
+    file.remove_block(outer)?
+    let after = "$file"
+    assert after == ""
+
+    // Each operation, with the ID of a removed part or of a part in it.
+    let errors: Vec<Option<EditError>> = [
+        error_of(try file.attribute_name(a)), error_of(try file.expression(a)), error_of(try file.lead_comments(a)), error_of(try file.line_comments(a)),
+        error_of(try file.set_expression(a, number("1"))), error_of(try file.rename_attribute(a, "b")), error_of(try file.remove_attribute(a)), error_of(try file.attribute_name(c)),
+        error_of(try file.block_type(outer)), error_of(try file.labels(outer)), error_of(try file.block_body(outer)), error_of(try file.block_comments(outer)),
+        error_of(try file.set_block_type(outer, "b")), error_of(try file.set_labels(outer, [])), error_of(try file.move_block(outer, top)), error_of(try file.remove_block(outer)),
+        error_of(try file.remove_newline_before(outer)), error_of(try file.block_type(inner)), error_of(try file.remove_block(inner)),
+        error_of(try file.attributes(body)), error_of(try file.blocks(body)), error_of(try file.attribute(body, "c")), error_of(try file.first_block(body, "inner", [])),
+        error_of(try file.set_attribute(body, "c", number("1"))), error_of(try file.append_block(body, "b", [])), error_of(try file.append_tokens(body, Tokens.lex(b"# x\n"))),
+        error_of(try file.append_newline(body)), error_of(try file.clear(body)), error_of(try file.attributes(inner_body)),
+        error_of(try file.kind(call)), error_of(try file.parts(call)), error_of(try file.expression_tokens(call)), error_of(try file.variables(call)),
+        error_of(try file.rename_variables(call, ["x"], ["y"])), error_of(try file.kind(key)),
+        error_of(try file.items(object)), error_of(try file.item(object, "b")), error_of(try file.set_item(object, "b", number("1"))),
+        error_of(try file.item_name(item)), error_of(try file.item_key(item)), error_of(try file.item_value(item)),
+        error_of(try file.traversal_tokens(variable)), error_of(try file.variable_name(variable)),
+    ]
+    for e in errors { assert e == .Some(.Removed) }
+    assert "$file" == after
+
+    // A new part with the same name does not have the old ID.
+    let again = file.set_attribute(top, "a", number("1"))?
+    assert again != a
+    assert error_of(try file.attribute_name(a)) == .Some(.Removed)
+}
+
+test "a new value removes the old expression" {
+    let file = read("a = x.y\nb {\n  c = 1\n}\n")?
+    let top = file.body()
+    let a = file.attribute(top, "a")? ?? { fail EditError.Removed }
+    let old = file.expression(a)?
+    let variable = file.variables(old)?[0]
+    assert file.set_attribute(top, "a", number("2"))? == a
+    assert error_of(try file.kind(old)) == .Some(.Removed)
+    assert error_of(try file.variable_name(variable)) == .Some(.Removed)
+    let block = file.blocks(top)?[0]
+    let inner = file.block_body(block)?
+    let c = file.attributes(inner)?[0]
+    file.clear(inner)?
+    assert error_of(try file.attribute_name(c)) == .Some(.Removed)
+    assert file.attributes(inner)?.len() == 0
+    assert "$file" == "a = 2\nb {}\n"
+    file.clear(top)?
+    assert error_of(try file.attributes(inner)) == .Some(.Removed)
+    assert "$file" == ""
+}
+
+test "the ID of a larger file gives an error" {
+    let file = read("a = 1\nb {\n}\n")?
+    let block = file.blocks(file.body())?[0]
+    assert error_of(try File.new().block_type(block)) == .Some(.Removed)
+}
+
+test "a moved block keeps its IDs" {
+    let file = read("# first\na {\n  x = 1\n}\nb {\n  c {\n  }\n}\n")?
+    let top = file.body()
+    let (a, b) = (file.blocks(top)?[0], file.blocks(top)?[1])
+    let inner = file.block_body(a)?
+    let x = file.attributes(inner)?[0]
+    let target = file.block_body(file.blocks(file.block_body(b)?)?[0])?
+    file.move_block(a, target)?
+    assert file.attribute_name(x)? == "x"
+    assert file.first_block(top, "a", [])? == .None
+    assert file.first_block(target, "a", [])? == .Some(a)
+    assert file.to_formatted_bytes().to_str()? == "b {\n  c {\n    # first\n    a {\n      x = 1\n    }\n  }\n}\n"
+    assert error_of(try file.move_block(b, inner)) == .Some(.InsideItself)
+    assert error_of(try file.move_block(a, inner)) == .Some(.InsideItself)
+}
+
+test "names" {
+    let file = read("a = 1\nb = 2\nc {\n}\n")?
+    let top = file.body()
+    let a = file.attribute(top, "a")? ?? { fail EditError.Removed }
+    let c = file.blocks(top)?[0]
+    assert error_of(try file.rename_attribute(a, "b")) == .Some(.NameTaken { name: "b" })
+    for bad in ["", "1", "a b", "a.b", "a\n", "$${a}"] {
+        let want: Option<EditError> = .Some(.InvalidName { name: bad.clone() })
+        assert error_of(try file.rename_attribute(a, bad)) == want
+        assert error_of(try file.set_attribute(top, bad, number("1"))) == want
+        assert error_of(try file.append_block(top, bad, [])) == want
+        assert error_of(try file.set_block_type(c, bad)) == want
+        assert error_of(try file.rename_variables(file.expression(a)?, ["x"], [bad.clone()])) == want
+    }
+    assert error_of(try file.rename_variables(file.expression(a)?, ["x"], ["y", "z"])) == .Some(.DifferentLengths)
+    assert "$file" == "a = 1\nb = 2\nc {\n}\n"
+    file.rename_attribute(a, "a")?
+    file.rename_attribute(a, "é")?
+    assert file.attribute(top, "a")? == .None
+    assert file.attribute(top, "é")? == .Some(a)
+    assert "$file" == "é = 1\nb = 2\nc {\n}\n"
+}
+
+test "labels and texts that look like templates" {
+    for text in ["", "a", "$${a}", "$$$${a}", "$$$$$${", "%{ if a }", "%%{", "%$${", "$%{", "$$", "a\"\\\n\r\t", "\u{A0}\u{0}\u{200B}\u{1F600}\u{E0001}", "é", "$"] {
+        let file = File.new()
+        let block = file.append_block(file.body(), "b", ["x"])?
+        file.set_labels(block, [text.clone()])?
+        let object = file.expression(file.set_attribute(file.body(), "o", parsed("{}")?)?)?
+        let _ = file.set_item(object, text, number("1"))?
+        for again in [File.parse(file.to_bytes(), "")?, File.parse(file.to_formatted_bytes(), "")?] {
+            let found = again.first_block(again.body(), "b", [text.clone()])? ?? { assert text == "a label"; break }
+            assert again.labels(found)? == [text.clone()]
+            let value = again.expression(again.attributes(again.body())?[0])?
+            assert again.item(value, text)? is .Some(_)
+        }
+    }
+}
+
+test "the first of the blocks with the same type and labels" {
+    let file = read("b x {\n}\nb \"x\" {\n}\nb {\n}\n")?
+    let top = file.body()
+    let all = file.blocks(top)?
+    assert file.first_block(top, "b", ["x"])? == .Some(all[0])
+    file.move_block(all[0], top)?
+    assert file.first_block(top, "b", ["x"])? == .Some(all[1])
+    file.set_labels(all[1], ["y"])?
+    assert file.first_block(top, "b", ["x"])? == .Some(all[0])
+    assert file.first_block(top, "b", ["y"])? == .Some(all[1])
+    file.set_block_type(all[0], "c")?
+    assert file.first_block(top, "b", ["x"])? == .None
+    assert file.first_block(top, "c", ["x"])? == .Some(all[0])
+    // A changed block goes back to its place.
+    file.set_labels(all[2], ["y"])?
+    file.set_labels(all[1], ["z"])?
+    assert file.first_block(top, "b", ["y"])? == .Some(all[2])
+    file.set_labels(all[1], ["y"])?
+    assert file.first_block(top, "b", ["y"])? == .Some(all[1])
+    assert file.first_block(top, "d", [])? == .None
+}
+
+test "expressions" {
+    let file = read("a = f::g(\"x\", x.y[0], [for v in x.y : v.x], (z))\nb = <<E\nt\nE\nc = { \"k\" = 1, (d) = 2 }\nd = \"$${x.y.z}\"\n")?
+    let top = file.body()
+    let e: Vec<ExpressionId> = []
+    for a in file.attributes(top)? { e.push(file.expression(a)?) }
+    assert file.kind(e[0])? == .Call { name: "f::g", expands_last: false }
+    let spread = read("a = f([x]... /* c */)\n")?
+    assert spread.kind(spread.expression(spread.attributes(spread.body())?[0])?)? == .Call { name: "f", expands_last: true }
+    let empty = read("a = f()\nb = []\nc = {}\nd = \"\"\n")?
+    let kinds: Vec<ExpressionKind> = []
+    for a in empty.attributes(empty.body())? {
+        assert empty.parts(empty.expression(a)?)?.len() == 0
+        kinds.push(empty.kind(empty.expression(a)?)?)
+    }
+    assert kinds == [.Call { name: "f", expands_last: false }, .Tuple, .Object, .Text { value: "" }]
+    let parts = file.parts(e[0])?
+    assert parts.len() == 4
+    assert file.kind(parts[0])? == .Text { value: "x" }
+    assert file.kind(parts[1])? == .Other
+    // The first token has the space before the expression.
+    assert "${file.expression_tokens(parts[1])?}" == " x.y[0]"
+    assert file.kind(e[1])? == .Text { value: "t\n" }
+    assert file.kind(e[2])? == .Object
+    let items = file.items(e[2])?
+    assert file.item_name(items[0])? == .Some("k")
+    assert file.item_name(items[1])? == .None
+    assert "${file.expression_tokens(file.item_value(items[1])?)?}" == " 2"
+    assert file.kind(e[3])? == .Other
+    let names = ""
+    for v in file.variables(e[0])? { names.push("${file.variable_name(v)?} ${file.traversal_tokens(v)?};") }
+    assert names == "x  x.y[0];x  x.y;z z;"
+    file.rename_variables(e[0], ["x", "y"], ["n", "m"])?
+    file.rename_variables(e[3], ["x"], ["w"])?
+    assert "$file" == "a = f::g(\"x\", n.m[0], [for v in n.m : v.x], (z))\nb = <<E\nt\nE\nc = { \"k\" = 1, (d) = 2 }\nd = \"$${w.y.z}\"\n"
+    assert error_of(try file.items(e[0])) == .Some(.NotAnObject)
+    assert error_of(try file.item(e[0], "k")) == .Some(.NotAnObject)
+    assert error_of(try file.set_item(e[0], "k", number("1"))) == .Some(.NotAnObject)
+}
+
+test "a new expression from a traversal" {
+    for text in ["x", "x.y", "x[0].y", "x[\"a b\"]", "x[1.5]"] {
+        let e = NewExpression.from_traversal(traversal(text)?)?
+        assert "$e" == text
+        assert "${e.to_tokens()}" == text
+        let file = File.new()
+        let a = file.set_attribute(file.body(), "a", move e)?
+        assert file.variables(file.expression(a)?)?.len() == 1
+    }
+}
+
+test "a new item has the indent of the items around it" {
+    let file = read("b {\n    c {\n    }\n}\n")?
+    let inner = file.block_body(file.blocks(file.body())?[0])?
+    let object = file.expression(file.set_attribute(inner, "a", parsed("{\n  a = 1\n}")?)?)?
+    let _ = file.set_item(object, "b", number("2"))?
+    let c = file.set_item(object, "c", parsed("{\n}")?)?
+    let _ = file.set_item(file.item_value(c)?, "d", number("3"))?
+    assert "$file" == "b {\n    c {\n    }\n    a = {\n      a = 1\n      b = 2\n      c = {\n        d = 3\n      }\n    }\n}\n"
+}
+
+test "the keys of an object are equal if they have the same normal form" {
+    let file = read("a = { e\u{301} = 1, \"o\u{308}\" = 2 }\n")?
+    let object = file.expression(file.attributes(file.body())?[0])?
+    let _ = file.set_item(object, "é", number("3"))?
+    let _ = file.set_item(object, "o\u{308}", number("4"))?
+    let _ = file.set_item(object, "u\u{308}", number("5"))?
+    let _ = file.set_item(object, "ü", number("6"))?
+    assert "$file" == "a = { e\u{301} = 3, \"o\u{308}\" = 4, ü = 6 }\n"
+}
+
+test "a value that ends with a heredoc" {
+    // The marker must be the last token of its line.
+    let file = read("a = 1 # c\nb { c = 1 }\no = { a = 1, b = 2 }\n")?
+    let top = file.body()
+    let text = "<<E\nx\nE\n"
+    let _ = file.set_attribute(top, "a", parsed(text)?)?
+    let _ = file.set_attribute(file.block_body(file.blocks(top)?[0])?, "c", parsed(text)?)?
+    let object = file.expression(file.attribute(top, "o")? ?? { fail EditError.Removed })?
+    let _ = file.set_item(object, "a", parsed(text)?)?
+    let _ = file.set_item(object, "c", parsed(text)?)?
+    assert "$file" == "a = <<E\nx\nE\n# c\nb {\n  c = <<E\nx\nE\n}\no = { a = <<E\nx\nE\n b = 2\n  c = <<E\nx\nE\n}\n"
+    let again = File.parse(file.to_bytes(), "")?
+    assert describe(again, false)? == describe(file, false)?
+}
+
+test "a syntax error gives no file" {
+    let .Err(d) = try File.parse_at(b"a = \n", "x.hcl", hcl.Pos { line: 5, column: 1, byte: 40 }) else { assert false; return }
+    assert "$d".contains("x.hcl:5,")
+    assert (try NewExpression.parse(b"1 +", "", .initial())) is .Err(_)
+}
+
+/// Many edits of one large file. The steps grow with `n`, and there would be more
+/// than 10 times as many if each edit read the whole file.
+@budget(max_steps: 200000000)
+priv fn edit_all(mut file: File, n: u64) fails { EditError } {
+    let top = file.body()
+    for i in 0..n {
+        let a = file.attribute(top, "a$i")? ?? { fail EditError.Removed }
+        let _ = file.set_item(file.expression(a)?, "b", number("2"))?
+        file.rename_attribute(a, "c$i")?
+        let block = file.first_block(top, "b", ["l$i"])? ?? { fail EditError.Removed }
+        let _ = file.set_attribute(file.block_body(block)?, "x", number("1"))?
+        let _ = file.set_attribute(top, "d$i", number("1"))?
+        file.set_labels(block, ["same"])?
+        if i % 2 == 0 { file.remove_block(block)? } else { file.move_block(block, top)? }
+    }
+}
+
+test "the time of an edit does not grow with the file" {
+    let n: u64 = 4000
+    let src = ""
+    for i in 0..n { src.push("a$i = { a = 1 }\nb l$i {\n}\n") }
+    let file = read(src)?
+    edit_all(mut file, n)?
+    assert file.blocks(file.body())?.len() == n / 2
+    assert file.attributes(file.body())?.len() == 2 * n
+}

@@ -265,7 +265,7 @@ priv fn in_order<B>(move raw: Vec<hcl.Block<B>>, move waiting: Vec<hcl.Block<B>>
     out
 }
 
-priv fn problem(summary: str, move detail: str, move subject: Option<hcl.Range>, move evaluated: Option<hcl.EvaluatedExpression>) -> hcl.Diagnostic from {} {
+priv fn dynamic_problem(summary: str, move detail: str, move subject: Option<hcl.Range>, move evaluated: Option<hcl.EvaluatedExpression>) -> hcl.Diagnostic from {} {
     hcl.Diagnostic { severity: .Error, summary: summary.clone(), detail, subject, context: .None, evaluated }
 }
 
@@ -305,7 +305,7 @@ priv fn read_dynamic<B: hcl.AnyBody>(move block: hcl.Block<B>, label_count: u64)
 
 priv fn iterator_name(e: hcl.Expression) -> str from {} fails { hcl.Diagnostics } {
     let t = e.as_traversal()?
-    if t.steps.len() > 0 { fail hcl.Diagnostics { items: [problem("Invalid dynamic iterator name", "The iterator must be only a name.", .Some(t.range()), .None)] } }
+    if t.steps.len() > 0 { fail hcl.Diagnostics { items: [dynamic_problem("Invalid dynamic iterator name", "The iterator must be only a name.", .Some(t.range()), .None)] } }
     t.root.clone()
 }
 
@@ -354,12 +354,12 @@ priv fn take_collection<B, C: ForEachCheck>(mut d: DynamicBlock<B>, check: C, ar
     let bare = value.as_view().unmark(mut marks)
     if bare.known_type() is .Some(ty) {
         if !(ty is .List(_) | .Set(_) | .Map(_) | .Tuple(_) || ty.is_object()) {
-            d.diagnostics.items.push(problem("Invalid dynamic for_each value", "The value of for_each must be a collection, a tuple or an object, but it is of the type ${ty.name()}.", .Some(expression.range()), move evaluated))
+            d.diagnostics.items.push(dynamic_problem("Invalid dynamic for_each value", "The value of for_each must be a collection, a tuple or an object, but it is of the type ${ty.name()}.", .Some(expression.range()), move evaluated))
             return
         }
     }
     if bare.is_null() {
-        d.diagnostics.items.push(problem("Invalid dynamic for_each value", "The value of for_each must not be null.", .Some(expression.range()), move evaluated))
+        d.diagnostics.items.push(dynamic_problem("Invalid dynamic for_each value", "The value of for_each must not be null.", .Some(expression.range()), move evaluated))
         return
     }
     if !check_arguments(mut d) { return }
@@ -399,18 +399,18 @@ priv fn check_arguments<B>(mut d: DynamicBlock<B>) -> bool {
             let is_more = labels.len() > wanted
             let place = if is_more { labels[wanted].range() } else { list.range() }
             let detail = "Each block of the type ${cty.quoted(d.type_name)} must have $wanted label(s)."
-            d.diagnostics.items.push(problem(if is_more { "Extraneous dynamic block label" } else { "Insufficient dynamic block labels" }, detail, .Some(place), .None))
+            d.diagnostics.items.push(dynamic_problem(if is_more { "Extraneous dynamic block label" } else { "Insufficient dynamic block labels" }, detail, .Some(place), .None))
             return false
         }
         d.labels = move labels
     }
     if d.contents.len() == 0 {
-        d.diagnostics.items.push(problem("Missing dynamic content block", "A dynamic block must have a block of the type \"content\" with the body of the new blocks.", d.missing_content.clone(), .None))
+        d.diagnostics.items.push(dynamic_problem("Missing dynamic content block", "A dynamic block must have a block of the type \"content\" with the body of the new blocks.", d.missing_content.clone(), .None))
         return false
     }
     if d.contents.len() > 1 {
         let second = d.contents[1].definition_span.in_file(d.contents[1].filename)
-        d.diagnostics.items.push(problem("Extraneous dynamic content block", "A dynamic block can have only one block of the type \"content\".", .Some(second), .None))
+        d.diagnostics.items.push(dynamic_problem("Extraneous dynamic content block", "A dynamic block can have only one block of the type \"content\".", .Some(second), .None))
         return false
     }
     true
@@ -456,7 +456,7 @@ priv fn label_from(move a: hcl.QuestionAnswer, mut diagnostics: hcl.Diagnostics)
         else if !marks.is_empty() { why = "This value has marks, so it cannot be a label." }
         else { return .Some(hcl.Label { text: (bare.as_str() ?? "").to_owned(), span: hcl.Span { start: range.start, end: range.end } }) }
     }
-    diagnostics.items.push(problem("Invalid dynamic block label", why, .Some(move range), move evaluated))
+    diagnostics.items.push(dynamic_problem("Invalid dynamic block label", why, .Some(move range), move evaluated))
     .None
 }
 

@@ -25,45 +25,53 @@ func hclFixtures(dir string) error {
 		return err
 	}
 	for path, write := range map[string]func(w *bufio.Writer) error{
-		"../identifier_tables.blood":         identifierTables,
-		"../../cty/grapheme_tables.blood":    func(w *bufio.Writer) error { return graphemeTables(w, ucd) },
-		"graphemes.tsv":                      func(w *bufio.Writer) error { return graphemes(w, ucd) },
-		"tokens.tsv":                         hclTokens,
-		"attributes.tsv":                     hclAttributes,
-		"expressions.tsv":                    hclExpressions,
-		"calls.tsv":                          hclCalls,
-		"template_calls.tsv":                 hclTemplateCalls,
-		"collections.tsv":                    hclCollections,
-		"conditionals.tsv":                   hclConditionals,
-		"loops.tsv":                          hclLoops,
-		"templates.tsv":                      hclTemplates,
-		"mixed.tsv":                          hclMixed,
-		"blocks.tsv":                         hclBlocks,
-		"schemas.tsv":                        hclSchemas,
-		"ranges.tsv":                         hclRanges,
-		"diagnostics.tsv":                    hclDiagnostics,
-		"tree.tsv":                           hclTree,
-		"specs.tsv":                          hclSpecs,
-		"../ext/testdata/user_functions.tsv": hclUserFunctions,
-		"../ext/testdata/dynamic_blocks.tsv": hclDynamicBlocks,
-		"../write/testdata/layouts.tsv":      hclLayouts,
+		"../identifier_tables.blood":           identifierTables,
+		"../../cty/grapheme_tables.blood":      func(w *bufio.Writer) error { return graphemeTables(w, ucd) },
+		"graphemes.tsv":                        func(w *bufio.Writer) error { return graphemes(w, ucd) },
+		"tokens.tsv":                           hclTokens,
+		"attributes.tsv":                       hclAttributes,
+		"expressions.tsv":                      hclExpressions,
+		"calls.tsv":                            hclCalls,
+		"template_calls.tsv":                   hclTemplateCalls,
+		"collections.tsv":                      hclCollections,
+		"conditionals.tsv":                     hclConditionals,
+		"loops.tsv":                            hclLoops,
+		"templates.tsv":                        hclTemplates,
+		"mixed.tsv":                            hclMixed,
+		"blocks.tsv":                           hclBlocks,
+		"schemas.tsv":                          hclSchemas,
+		"ranges.tsv":                           hclRanges,
+		"diagnostics.tsv":                      hclDiagnostics,
+		"tree.tsv":                             hclTree,
+		"specs.tsv":                            hclSpecs,
+		"decode.tsv":                           hclDecode,
+		"../ext/testdata/user_functions.tsv":   hclUserFunctions,
+		"../ext/testdata/dynamic_blocks.tsv":   hclDynamicBlocks,
+		"../write/testdata/layouts.tsv":        hclLayouts,
+		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
+		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
+		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
 	} {
-		out, err := os.Create(filepath.Join(dir, path))
-		if err != nil {
-			return err
-		}
-		w := bufio.NewWriter(out)
-		if err := write(w); err != nil {
-			return err
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-		if err := out.Close(); err != nil {
+		if err := writeFile(filepath.Join(dir, path), write); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func writeFile(path string, write func(w *bufio.Writer) error) error {
+	out, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(out)
+	if err := write(w); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 // textsegData gives the directory of the Unicode files that go-textseg makes

@@ -93,6 +93,12 @@ pub enum CallAnswer {
     /// the message, or a diagnostic that the function made itself. Those from
     /// [[CallState]] stay.
     Failed { message: str, causes: Diagnostics },
+    /// An argument of the type [[expression_type]] does not have the right form.
+    /// These diagnostics say why. They become those of the evaluation as they are,
+    /// because they already have the source of the problem. The value is unknown.
+    /// Also if an argument has marks, they do not change. So their text can have
+    /// parts of the source, but never the contents of an argument.
+    BadArgument(Diagnostics),
 }
 
 /// The arguments of a call, and what the evaluator did for it.
@@ -136,6 +142,14 @@ pub fn CallSite.expression(move s: CallSite, index: u64) -> Option<ExpressionVie
     let .Some(call) = call_at(s.of, s.node) else { return .None }
     if index >= written_count(call) { return .None }
     .Some(ExpressionView { tree: s.of, node: call.arguments[index] })
+}
+
+/// The source of the argument at `index`. For an element of the argument before
+/// `...`, it is the source of that argument.
+pub fn CallSite.argument_range(move s: CallSite, index: u64) -> Range from {} {
+    let .Some(call) = call_at(s.of, s.node) else { return s.range() }
+    if call.arguments.len() == 0 { return s.range() }
+    node_range(s.of, call.arguments[std.num.min(index, call.arguments.len() - 1)])
 }
 
 /// The number of arguments without the one before `...`.

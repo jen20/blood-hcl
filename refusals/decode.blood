@@ -1,0 +1,104 @@
+/// Structs that `@derive(hcl.Decode)` refuses.
+namespace refused
+
+@derive(hcl.Decode)
+pub struct Fine { a: i64 }
+
+/// A struct without the derive.
+pub struct Plain { a: i64 }
+
+// refused: only a struct can derive `hcl.Decode`
+@derive(hcl.Decode)
+pub enum Choice { A, B }
+
+// refused: a: the type of a field cannot have a type parameter of the struct
+@derive(hcl.Decode)
+pub struct Generic<T: hcl.Decode> { @hcl.Decode(block) a: Vec<T> }
+
+// refused: a: a field can have only one kind, but this one has `label` and `block`
+@derive(hcl.Decode)
+pub struct TwoKinds { @hcl.Decode(label, block) a: str }
+
+// refused: a: a field can have only one kind, but this one has `block` and `label_range`
+@derive(hcl.Decode)
+pub struct TwoKindsWithName { @hcl.Decode(block, label_range: "a") a: Fine }
+
+// refused: b: another field has the kind `attribute` and the name `a` already
+@derive(hcl.Decode)
+pub struct SameName { a: i64, @hcl.Decode(name: "a") b: i64 }
+
+// refused: b: another field has the kind `block` and the name `a` already
+@derive(hcl.Decode)
+pub struct SameBlock { @hcl.Decode(block) a: Fine, @hcl.Decode(block, name: "a") b: Fine }
+
+// refused: b: only one field can have the kind `remain`
+@derive(hcl.Decode)
+pub struct TwoRests { @hcl.Decode(remain) a: hcl.KeptBody, @hcl.Decode(remain) b: hcl.KeptBody }
+
+// refused: a: the name must not be empty
+@derive(hcl.Decode)
+pub struct NoName { @hcl.Decode(name: "") a: i64 }
+
+// refused: a: a field of the kind `remain` has no name
+@derive(hcl.Decode)
+pub struct NamedRest { @hcl.Decode(remain, name: "x") a: hcl.KeptBody }
+
+// refused: a: a label must have the type `str`
+@derive(hcl.Decode)
+pub struct NumberLabel { @hcl.Decode(label) a: i64 }
+
+// refused: a: the type of a block must be a struct that derives `hcl.Decode`, or `Vec`, `Option`, `Box` or `Option<Box>` of one
+@derive(hcl.Decode)
+pub struct PlainBlock { @hcl.Decode(block) a: Vec<Plain> }
+
+// refused: b: the type of a block must be a struct that derives `hcl.Decode`, or `Vec`, `Option`, `Box` or `Option<Box>` of one
+@derive(hcl.Decode)
+pub struct NumberBlock { @hcl.Decode(block) b: i64 }
+
+// refused: a: the type of the field must be a struct that derives `hcl.Decode`, `Map<str, T>`, `Vec<hcl.Attribute>` or `hcl.KeptBody`
+@derive(hcl.Decode)
+pub struct NumberRest { @hcl.Decode(remain) a: i64 }
+
+// refused: b: the type of the field must be a struct that derives `hcl.Decode`, `Map<str, T>`, `Vec<hcl.Attribute>` or `hcl.KeptBody`
+@derive(hcl.Decode)
+pub struct ListBody { @hcl.Decode(body) b: Vec<i64> }
+
+// refused: a: a field of the kind `body` cannot have a default
+@derive(hcl.Decode)
+pub struct DefaultBody { @hcl.Decode(body) a: Map<str, i64> = Map.new() }
+
+// refused: a: a field of the kind `definition_range` must have the type `hcl.Range` or `Option<hcl.Range>`
+@derive(hcl.Decode)
+pub struct TextRange { @hcl.Decode(definition_range) a: str }
+
+// refused: b: no field is the label `x`
+@derive(hcl.Decode)
+pub struct RangeOfNothing { @hcl.Decode(label) a: str, @hcl.Decode(label_range: "x") b: hcl.Range }
+
+// refused: b: no field is the attribute `x`
+@derive(hcl.Decode)
+pub struct ValueOfNothing { a: str, @hcl.Decode(value_range: "x") b: hcl.Range }
+
+// refused: a: a field that the decoder skips must have a default
+@derive(hcl.Decode)
+pub struct Skipped { @hcl.Decode(skip) a: i64 }
+
+// refused: a: the field contains `Direct` again. A struct can contain itself only as blocks of the type `Vec<Direct>` or `Option<Box<Direct>>`
+@derive(hcl.Decode)
+pub struct Direct { @hcl.Decode(block) a: Vec<Box<Direct>> }
+
+// refused: b: the field contains `Through` again. A struct can contain itself only as blocks of the type `Vec<Through>` or `Option<Box<Through>>`
+@derive(hcl.Decode)
+pub struct Through { @hcl.Decode(block) b: Vec<Back> }
+
+// refused: t: the field contains `Back` again. A struct can contain itself only as blocks of the type `Vec<Back>` or `Option<Box<Back>>`
+@derive(hcl.Decode)
+pub struct Back { @hcl.Decode(block) t: Vec<Through> }
+
+// refused: c: the field contains `Rest` again. A struct can contain itself only as blocks of the type `Vec<Rest>` or `Option<Box<Rest>>`
+@derive(hcl.Decode)
+pub struct Rest { @hcl.Decode(remain) c: Map<str, Rest> }
+
+// refused: unknown attribute key lable
+@derive(hcl.Decode)
+pub struct WrongKey { @hcl.Decode(lable) a: str }

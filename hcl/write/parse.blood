@@ -1,0 +1,322 @@
+/// Makes the syntax tree of a source.
+///
+/// The parser of `hcl` does the work. The spans in its tree then say which
+/// tokens belong to which node here. Both are in the order of the source, so one
+/// pass over the tokens is enough.
+namespace hcl.write
+
+priv struct Builder {
+    tree: Tree,
+    /// The first token that is not in a node yet.
+    next: u64,
+    /// The space before an item of an object that is in the current attribute and
+    /// has no lines that show it.
+    indent: Gap,
+}
+
+/// Work that waits. The last one is the next to do.
+@derive(Copy)
+priv enum Job {
+    /// The items of a body, from an attribute and a block that are next.
+    Items { body: view hcl.Body, node: u64, attribute: u64, block: u64 },
+    /// The end of an attribute, after its expression.
+    EndAttribute { node: u64 },
+    /// The end of a block, after the items of its body.
+    EndBlock { block: view hcl.Block<hcl.Body>, node: u64, body: u64 },
+    Expression { e: hcl.ExpressionView, parent: u64 },
+    /// The rest of the tokens of an expression, up to a byte of the source.
+    EndExpression { node: u64, end: u64 },
+    /// An item of an object.
+    Item { key: hcl.ExpressionView, value: hcl.ExpressionView, object: u64 },
+}
+
+/// Splits the source into tokens. Gives the space at the end too.
+priv fn new_builder(src: [u8]) -> (Builder, Gap) from {} {
+    let t = new_tree(src.to_vec())
+    // A byte order mark is not a space before the first token.
+    let end: u64 = if src.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0 }
+    let last = Gap {}
+    for token in hcl.lex(src, "", .initial()).value {
+        let from = token.span.start.byte
+        let gap = Gap { from: end, to: from }
+        if token.kind == .EOF { last = gap; break }
+        end = token.span.end.byte
+        t.pieces.push(Piece { kind: token.kind, gap, from, to: end })
+    }
+    (Builder { tree: move t, next: 0, indent: Gap { spaces: 2 } }, last)
+}
+
+priv const BYTE_ORDER_MARK: [u8] = b"\xEF\xBB\xBF"
+
+/// The place of the first token from `byte` on.
+priv fn token_at(b: Builder, byte: u64) -> u64 {
+    let at = b.next
+    while at < b.tree.pieces.len() && b.tree.pieces[at].from < byte { at = at + 1 }
+    at
+}
+
+/// Puts the tokens up to `end` in a new node.
+priv fn take(mut b: Builder, parent: u64, move kind: Kind, end: u64) -> u64 {
+    let from = b.next
+    b.next = end
+    append(mut b.tree, parent, move kind, from, end)
+}
+
+/// Puts the tokens before `byte` in a new node, if there are any.
+priv fn take_plain(mut b: Builder, parent: u64, byte: u64) {
+    let end = token_at(b, byte)
+    if end > b.next { let _ = take(mut b, parent, .Plain, end) }
+}
+
+/// Parses a body into `root`.
+priv fn build_body(mut b: Builder, body: hcl.Body, root: u64) {
+    build(mut b, Job.Items { body, node: root, attribute: 0, block: 0 })
+    take_plain(mut b, root, NONE)
+}
+
+/// Parses an expression into `parent`.
+priv fn build_expression(mut b: Builder, e: hcl.Expression, parent: u64) {
+    build(mut b, Job.Expression { e: e.as_view(), parent })
+}
+
+priv fn build(mut b: Builder, move first: Job) {
+    let work: Vec<Job> = [first]
+    while work.len() > 0 {
+        let job = work.pop() ?? { return }
+        do_job(mut b, job, mut work)
+    }
+}
+
+priv fn do_job(mut b: Builder, move job: Job, mut work: Vec<Job>) from { work, job } {
+    match job {
+        .Items { body, node, attribute, block } => build_items(mut b, body, node, attribute, block, mut work),
+        .EndAttribute { node } => take_line_end(mut b, node),
+        .EndBlock { block, node, body } => {
+            take_plain(mut b, body, block.close_brace_span.start.byte)
+            let close = b.next + 1
+            let _ = take(mut b, node, .Plain, close)
+            take_line_end(mut b, node)
+        },
+        .Expression { e, parent } => build_node(mut b, e, parent, mut work),
+        .EndExpression { node, end } => end_expression(mut b, node, end),
+        .Item { key, value, object } => {
+            let item = append(mut b.tree, object, .Item { name: key_name(key) }, 0, 0)
+            build_key(mut b, key, item)
+            add_to_index(mut b.tree, item)
+            take_plain(mut b, item, value.range().start.byte)
+            work.push(Job.Expression { e: value, parent: item })
+        },
+    }
+}
+
+/// Starts the next item of a body, if there is one.
+priv fn build_items(mut b: Builder, body: view hcl.Body, node: u64, attribute: u64, block: u64, mut work: Vec<Job>) from { work, body } {
+    let attributes = body.attributes()
+    let blocks = body.blocks()
+    let attribute_at = if attribute < attributes.len() { attributes[attribute].name_range().start.byte } else { NONE }
+    let block_at = if block < blocks.len() { blocks[block].type_span.start.byte } else { NONE }
+    if attribute_at == NONE && block_at == NONE { return }
+    if attribute_at < block_at {
+        work.push(Job.Items { body, node, attribute: attribute + 1, block })
+        let a: view hcl.Attribute = attributes[attribute]
+        let item = open_item(mut b, node, attribute_at, .Attribute)
+        b.indent = deeper(body_indent(mut b.tree, node), 2)
+        let e = a.expression()
+        let end = token_at(b, e.range().start.byte)
+        let _ = take(mut b, item, .Plain, end)
+        add_to_index(mut b.tree, item)
+        work.push(Job.EndAttribute { node: item })
+        work.push(Job.Expression { e: e.as_view(), parent: item })
+        return
+    }
+    work.push(Job.Items { body, node, attribute, block: block + 1 })
+    let k: view hcl.Block<hcl.Body> = blocks[block]
+    let place = b.tree.next_place
+    b.tree.next_place = place + 1
+    // The text of a label has the form that a value with it has.
+    let item = open_item(mut b, node, block_at, .Block { labels: [normal(l.text) for l in k.labels], place })
+    let labels_from = if k.labels.len() > 0 { token_at(b, k.labels[0].span.start.byte) } else { b.next + 1 }
+    let labels_to = if k.labels.len() > 0 { token_at(b, k.labels[k.labels.len() - 1].span.end.byte) } else { labels_from }
+    let _ = take(mut b, item, .Plain, labels_from)
+    let _ = take(mut b, item, .Plain, labels_to)
+    let open = token_at(b, k.open_brace_span.end.byte)
+    let _ = take(mut b, item, .Plain, open)
+    let inside = append(mut b.tree, item, .Body { indent: .None }, 0, 0)
+    add_to_index(mut b.tree, item)
+    work.push(Job.EndBlock { block: k, node: item, body: inside })
+    work.push(Job.Items { body: k.body, node: inside, attribute: 0, block: 0 })
+}
+
+/// The text in the normal form of a cty string.
+priv fn normal(text: str) -> str from {} {
+    let v = cty.Value.string(text)
+    let out = v.as_str() ?? ""
+    out.to_owned()
+}
+
+/// Starts an attribute or a block with its name at `byte`, and takes the
+/// comments before it.
+priv fn open_item(mut b: Builder, body: u64, byte: u64, move kind: Kind) -> u64 {
+    let start = token_at(b, byte)
+    let lead = start
+    while lead > b.next && b.tree.pieces[lead - 1].kind == .Comment { lead = lead - 1 }
+    if lead > b.next { let _ = take(mut b, body, .Plain, lead) }
+    let item = append(mut b.tree, body, move kind, 0, 0)
+    let _ = take(mut b, item, .Plain, start)
+    if starts_line(b.tree, start) {
+        if b.tree.nodes[body].kind is .Body { indent: .None } { b.tree.nodes[body].kind = .Body { indent: .Some(b.tree.pieces[start].gap) } }
+    }
+    item
+}
+
+/// Whether a token of the source, before any change, is the first one of a line.
+priv fn starts_line(t: Tree, at: u64) -> bool { at == 0 || breaks_line(t, at - 1) }
+
+/// Takes the comments and the newline after an item.
+priv fn take_line_end(mut b: Builder, node: u64) {
+    let end = b.next
+    while end < b.tree.pieces.len() {
+        let ends = breaks_line(b.tree, end)
+        if !ends && b.tree.pieces[end].kind != .Comment { break }
+        end = end + 1
+        if ends { break }
+    }
+    let _ = take(mut b, node, .Plain, end)
+}
+
+priv fn build_node(mut b: Builder, move e: hcl.ExpressionView, parent: u64, mut work: Vec<Job>) from { work, e } {
+    let range = e.range()
+    take_plain(mut b, parent, range.start.byte)
+    let shape = shape_of(e)
+    let node = append(mut b.tree, parent, .Expression(shape), 0, 0)
+    work.push(Job.EndExpression { node, end: range.end.byte })
+    match shape {
+        .Other => take_variables(mut b, node, e),
+        .Text => (),
+        .Call => if (try e.as_call()) is .Ok(call) { push_parts(call.arguments, node, mut work) },
+        .Tuple => if (try e.elements()) is .Ok(all) { push_parts(all, node, mut work) },
+        .Object { .. } => {
+            let open = b.next + 1
+            let _ = take(mut b, node, .Plain, open)
+            if (try e.pairs()) is .Ok(all) { push_items(all, node, mut work) }
+        },
+    }
+}
+
+priv fn push_parts(all: Vec<hcl.ExpressionView>, parent: u64, mut work: Vec<Job>) from { work, all } {
+    for i in 0..all.len() { work.push(Job.Expression { e: all[all.len() - 1 - i], parent }) }
+}
+
+priv fn push_items(all: Vec<hcl.ExpressionPair>, object: u64, mut work: Vec<Job>) from { work, all } {
+    for i in 0..all.len() {
+        let p = all[all.len() - 1 - i]
+        work.push(Job.Item { key: p.key, value: p.value, object })
+    }
+}
+
+priv fn shape_of(move e: hcl.ExpressionView) -> Shape {
+    match e.kind() {
+        .Call { .. } => .Call,
+        .Tuple => .Tuple,
+        .Object => .Object { many_lines: false, indent: Gap {} },
+        .Template => if is_literal(e) { .Text } else { .Other },
+        _ => .Other,
+    }
+}
+
+/// Whether a template is only text.
+priv fn is_literal(move e: hcl.ExpressionView) -> bool {
+    let parts = hcl.SyntaxNode.Expression(e).children()
+    if parts.len() != 1 { return false }
+    let .Expression(part) = parts[0] else { return false }
+    part.kind() is .Literal
+}
+
+/// Takes the tokens up to the last variable of an expression.
+priv fn take_variables(mut b: Builder, node: u64, move e: hcl.ExpressionView) {
+    for v in e.variables() {
+        let range = v.range()
+        take_plain(mut b, node, range.start.byte)
+        let end = token_at(b, range.end.byte)
+        let _ = take(mut b, node, .Traversal, end)
+    }
+}
+
+priv fn end_expression(mut b: Builder, node: u64, end: u64) {
+    if b.tree.nodes[node].first == NONE {
+        let to = token_at(b, end)
+        b.tree.nodes[node].from = b.next
+        b.tree.nodes[node].to = to
+        b.next = to
+    } else {
+        take_plain(mut b, node, end)
+    }
+    if b.tree.nodes[node].kind is .Expression(.Object { .. }) {
+        let shape = object_layout(b.tree, node, b.indent)
+        b.tree.nodes[node].kind = .Expression(shape)
+    }
+}
+
+/// The layout of an object, before any change. Without lines that show it, the
+/// space before an item is `otherwise`.
+priv fn object_layout(t: Tree, object: u64, otherwise: Gap) -> Shape {
+    let many_lines = false
+    let indent: Option<Gap> = .None
+    let at = t.nodes[object].first
+    while at != NONE {
+        many_lines = many_lines || has_line_break(t, at)
+        if t.nodes[at].kind is .Item { .. } {
+            let part = t.nodes[at].first
+            while part != NONE {
+                many_lines = many_lines || t.nodes[part].kind is .Plain && has_line_break(t, part)
+                part = t.nodes[part].after
+            }
+            let key = first_piece(t, key_of(t, at))
+            if indent.is_none() && key != NONE && starts_line(t, key) { indent = .Some(t.pieces[key].gap) }
+        }
+        at = t.nodes[at].after
+    }
+    if indent is .Some(g) { return .Object { many_lines, indent: g } }
+    let close = last_piece(t, object)
+    .Object { many_lines, indent: if starts_line(t, close) { deeper(t.pieces[close].gap, 2) } else { otherwise } }
+}
+
+/// Adds the key of an item, which has no structure other than its variables.
+priv fn build_key(mut b: Builder, move key: hcl.ExpressionView, item: u64) {
+    let range = key.range()
+    take_plain(mut b, item, range.start.byte)
+    let is_text = false
+    if key.kind() is .ObjectKey { wrapped, .. } { is_text = is_text_key(wrapped) }
+    let shape: Shape = if is_text { .Text } else { .Other }
+    let node = append(mut b.tree, item, .Expression(shape), 0, 0)
+    take_variables(mut b, node, key)
+    end_expression(mut b, node, range.end.byte)
+}
+
+priv fn is_text_key(move e: hcl.ExpressionView) -> bool { e.kind() is .Template && is_literal(e) }
+
+/// The name that a key gives to an item, or none if it is another expression.
+priv fn key_name(move key: hcl.ExpressionView) -> Option<str> from {} {
+    let .ObjectKey { wrapped, is_name } = key.kind() else { return .None }
+    if is_name { return .Some(normal(key.keyword() ?? { return .None })) }
+    if is_text_key(wrapped) { text_value(wrapped.to_expression()) } else { .None }
+}
+
+/// The value of an expression that is only text.
+priv fn text_value(e: hcl.Expression) -> Option<str> from {} {
+    let v = e.value(hcl.EvalContext.new()).value
+    if (try v.as_str()) is .Ok(text) { .Some(text.to_owned()) } else { .None }
+}
+
+/// The key of an item.
+priv fn key_of(t: Tree, item: u64) -> u64 { next_expression(t, t.nodes[item].first) }
+
+/// The value of an item.
+priv fn value_of(t: Tree, item: u64) -> u64 { next_expression(t, t.nodes[key_of(t, item)].after) }
+
+/// The first expression from a child on, among the children after it.
+priv fn next_expression(t: Tree, from: u64) -> u64 {
+    let at = from
+    while !(t.nodes[at].kind is .Expression(_)) { at = t.nodes[at].after }
+    at
+}

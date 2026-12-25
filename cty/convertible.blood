@@ -1,0 +1,368 @@
+/// Conversion between values and the types of the caller.
+namespace cty
+
+/// A type of the caller that values convert to and from.
+///
+/// ```blood
+/// @derive(cty.Convertible)
+/// pub struct Listener { pub port: u16, pub host: Option<str>, @cty.Convertible(name: "is-public") pub public: bool = false }
+/// let listener: Listener = value.decode()?
+/// let again = cty.Value.of(listener)?
+/// ```
+///
+/// | Type | Type of the value |
+/// | --- | --- |
+/// | `bool`, `str` | bool, string |
+/// | `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, [[Number]] | number |
+/// | `Vec<T>` | list, but a set also converts to it |
+/// | `Map<str, T>` | map |
+/// | `Option<T>` | the type of `T`; a null value is none |
+/// | [[Value]] | any type |
+/// | a struct with the derive | object |
+///
+/// In a struct with the derive, each field is an attribute with the name of the
+/// field, or with the one that `name` gives. A field with a default is an
+/// optional attribute: it has the default if the attribute is missing or null.
+/// The derive refuses a struct that contains itself, because no type of a value
+/// is infinite.
+///
+/// For another type, such as one that stands for a capsule, write the functions
+/// by hand. They must not call themselves for a deeper value.
+@deriver(cty.derive_convertible, attrs: cty.ConvertibleAttributes, uses: [
+    cty.attribute_type_for, cty.object_type_for, cty.wanted_attribute, cty.check_attributes, cty.read_attribute, cty.read_optional_attribute, cty.write_attribute, cty.object_from_attributes,
+    cty.replace_if_some,
+])
+pub trait Convertible {
+    /// The type that a value converts to before [[Convertible.from_value]].
+    fn implied_type() -> Type from {};
+
+    /// Makes a value of the caller from a value that has the implied type. It
+    /// accepts some others too, such as a set for a `Vec`.
+    fn from_value(move v: ValueView) -> Self from {} fails { PathError };
+
+    /// Makes a value of the implied type.
+    fn to_value(x: Self) -> Value from {} fails { PathError };
+
+    /// Whether [[Convertible.from_value]] has a use for a null value. If not, an
+    /// `Option` of the type is none for a null value.
+    fn keeps_null() -> bool { false }
+
+    /// The value for a field of a struct if the object has no such attribute. If
+    /// this is none, the attribute is required.
+    fn absent() -> Option<Self> from {} { .None }
+}
+
+/// What `@cty.Convertible(..)` can set on a field.
+pub struct ConvertibleAttributes {
+    /// The name of the attribute, if it is not that of the field.
+    pub name: str = "",
+}
+
+priv fn conversion_error(move message: str) -> PathError { PathError { path: Path.new(), message } }
+
+/// Puts a step before the path of an error.
+priv fn error_in(move step: PathStep, move e: PathError) -> PathError {
+    let PathError { path, message } = move e
+    let Path { steps } = move path
+    let all: Vec<PathStep> = Vec.with_capacity(steps.len() + 1)
+    all.push(move step)
+    all.append_move(move steps)
+    PathError { path: Path { steps: move all }, message }
+}
+
+/// The reason why a value does not give contents of the wanted kind.
+priv fn unsuitable(e: Error, wanted: str) -> PathError {
+    conversion_error(match e {
+        .Null => "the value must not be null",
+        .Unknown => "the value must be known",
+        .Marked => "the value must not have marks",
+        _ => "$wanted is required",
+    })
+}
+
+impl Convertible for bool {
+    fn implied_type() -> Type { .Bool }
+    fn from_value(move v: ValueView) -> bool fails { PathError } { v.as_bool() catch { e => fail unsuitable(e, "a bool") } }
+    fn to_value(x: bool) -> Value fails { PathError } { Value.bool(x) }
+}
+
+impl Convertible for str {
+    fn implied_type() -> Type { .String }
+    fn from_value(move v: ValueView) -> str fails { PathError } {
+        let text = v.as_str() catch { e => fail unsuitable(e, "a string") }
+        text.to_owned()
+    }
+    fn to_value(x: str) -> Value fails { PathError } { Value.string(x) }
+}
+
+impl Convertible for Number {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> Number fails { PathError } {
+        let n = v.as_number() catch { e => fail unsuitable(e, "a number") }
+        n.to_owned()
+    }
+    fn to_value(x: Number) -> Value fails { PathError } { Value.number(x.clone()) }
+}
+
+priv fn number_of(move v: ValueView) -> view Number from { v } fails { PathError } { v.as_number() catch { e => fail unsuitable(e, "a number") } }
+
+priv fn signed_from(move v: ValueView, least: i64, most: i64) -> i64 fails { PathError } {
+    if number_of(v)?.to_i64() is .Some(n) { if n >= least && n <= most { return n } }
+    fail conversion_error("the value must be a whole number from $least to $most")
+}
+
+priv fn unsigned_from(move v: ValueView, most: u64) -> u64 fails { PathError } {
+    if number_of(v)?.to_u64() is .Some(n) { if n <= most { return n } }
+    fail conversion_error("the value must be a whole number from 0 to $most")
+}
+
+impl Convertible for i8 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> i8 fails { PathError } { signed_from(v, -128, 127)?.to_i8() }
+    fn to_value(x: i8) -> Value fails { PathError } { Value.number(Number.from_i64(x.to_i64())) }
+}
+
+impl Convertible for i16 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> i16 fails { PathError } { signed_from(v, -32768, 32767)?.to_i16() }
+    fn to_value(x: i16) -> Value fails { PathError } { Value.number(Number.from_i64(x.to_i64())) }
+}
+
+impl Convertible for i32 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> i32 fails { PathError } { signed_from(v, -2147483648, 2147483647)?.to_i32() }
+    fn to_value(x: i32) -> Value fails { PathError } { Value.number(Number.from_i64(x.to_i64())) }
+}
+
+impl Convertible for i64 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> i64 fails { PathError } { signed_from(v, std.i64.MIN, std.i64.MAX)? }
+    fn to_value(x: i64) -> Value fails { PathError } { Value.number(Number.from_i64(x)) }
+}
+
+impl Convertible for u8 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> u8 fails { PathError } { unsigned_from(v, 255)?.to_u8() }
+    fn to_value(x: u8) -> Value fails { PathError } { Value.number(Number.from_u64(x.to_u64())) }
+}
+
+impl Convertible for u16 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> u16 fails { PathError } { unsigned_from(v, 65535)?.to_u16() }
+    fn to_value(x: u16) -> Value fails { PathError } { Value.number(Number.from_u64(x.to_u64())) }
+}
+
+impl Convertible for u32 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> u32 fails { PathError } { unsigned_from(v, 4294967295)?.to_u32() }
+    fn to_value(x: u32) -> Value fails { PathError } { Value.number(Number.from_u64(x.to_u64())) }
+}
+
+impl Convertible for u64 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> u64 fails { PathError } { unsigned_from(v, std.u64.MAX)? }
+    fn to_value(x: u64) -> Value fails { PathError } { Value.number(Number.from_u64(x)) }
+}
+
+/// The nearest float. An infinity must not come from a number that is only too
+/// large.
+impl Convertible for f64 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> f64 fails { PathError } {
+        let n = number_of(v)?
+        let x = n.to_f64()
+        if x.is_infinite() && !n.is_infinite() { fail conversion_error("the value is too large for a float with 64 bits") }
+        x
+    }
+    fn to_value(x: f64) -> Value fails { PathError } { Value.number(Number.from_f64(x) ?? { fail conversion_error("the value must be a number") }) }
+}
+
+/// The value is first rounded to an `f64`, as in Go.
+impl Convertible for f32 {
+    fn implied_type() -> Type { .Number }
+    fn from_value(move v: ValueView) -> f32 fails { PathError } {
+        let n = number_of(v)?
+        let x = n.to_f64().to_f32()
+        if x.is_infinite() && !n.is_infinite() { fail conversion_error("the value is too large for a float with 32 bits") }
+        x
+    }
+    fn to_value(x: f32) -> Value fails { PathError } { Convertible.to_value<f64>(x.to_f64())? }
+}
+
+/// The value itself, with its marks. It can also be null or unknown.
+impl Convertible for Value {
+    fn implied_type() -> Type { .Dynamic }
+    fn from_value(move v: ValueView) -> Value fails { PathError } { v.to_value() }
+    fn to_value(x: Value) -> Value fails { PathError } { x.clone() }
+    fn keeps_null() -> bool { true }
+}
+
+/// The type of the values that come from the type of the caller. Only a type for
+/// a conversion can have optional attributes.
+priv fn value_type<T: Convertible>() -> Type from {} { T.implied_type().without_optional_attributes() }
+
+/// A null value is none, if `T` has no use for it.
+impl<T: Convertible> Convertible for Option<T> {
+    fn implied_type() -> Type { T.implied_type() }
+    fn from_value(move v: ValueView) -> Option<T> fails { PathError } {
+        if v.is_null() && !v.is_marked() && !T.keeps_null() {
+            // As in Go, a null list or map must be for a type that is one.
+            let wanted = T.implied_type()
+            let fits = match v.ty { .Some(.List(_)) => wanted is .List(_), .Some(.Map(_)) => wanted is .Map(_), _ => true }
+            if !fits { fail conversion_error("${wanted.constraint_name()} is required") }
+            return .None
+        }
+        .Some(T.from_value(v)?)
+    }
+    fn to_value(x: Option<T>) -> Value fails { PathError } { match x { .Some(some) => T.to_value(some)?, .None => Value.null(value_type<T>()) } }
+    fn absent() -> Option<Option<T>> { .Some(.None) }
+}
+
+/// Whether the elements of a value of the caller can be read. A null value has
+/// none, as a null slice or map of Go. `fits` says if the type is right.
+priv fn has_readable_elements(v: ValueView, fits: bool, wanted: str) -> bool fails { PathError } {
+    if !fits || v.is_marked() || !v.is_known() { fail unsuitable(no_contents(v, fits), wanted) }
+    !v.is_null()
+}
+
+/// The elements of a list or a set. A null list has no elements.
+impl<T: Convertible> Convertible for Vec<T> {
+    fn implied_type() -> Type { .List(T.implied_type()) }
+    fn from_value(move v: ValueView) -> Vec<T> fails { PathError } {
+        let out: Vec<T> = []
+        let is_set = v.ty is .Some(.Set(_))
+        if !has_readable_elements(v, is_set || v.ty is .Some(.List(_)), "a list or a set")? {
+            if is_set { fail unsuitable(.Null, "a list or a set") }
+            return out
+        }
+        let n = v.count() catch { e => fail unsuitable(e, "a list or a set") }
+        out.reserve(n)
+        for i in 0..n {
+            let element = v.value_at(i) catch { e => fail unsuitable(e, "a list or a set") }
+            out.push(T.from_value(element) catch {
+                // As in Go, the path does not have the element of a set.
+                e => fail if is_set { e } else { error_in(.Index(Value.number(Number.from_u64(i))), move e) }
+            })
+        }
+        out
+    }
+    fn absent() -> Option<Vec<T>> { .Some([]) }
+    fn to_value(x: Vec<T>) -> Value fails { PathError } {
+        let elements: Vec<Value> = Vec.with_capacity(x.len())
+        for i in 0..x.len() { elements.push(T.to_value(x[i]) catch { e => fail error_in(.Index(Value.number(Number.from_u64(i))), move e) }) }
+        if elements.len() == 0 { return Value.list_of(value_type<T>(), []) catch { _ => fail mixed_elements() } }
+        Value.list(move elements) catch { _ => fail mixed_elements() }
+    }
+}
+
+priv fn mixed_elements() -> PathError { conversion_error("all the elements must have the same type") }
+
+/// A null map has no elements.
+impl<T: Convertible> Convertible for Map<str, T> {
+    fn implied_type() -> Type { .Map(T.implied_type()) }
+    fn from_value(move v: ValueView) -> Map<str, T> fails { PathError } {
+        let out: Map<str, T> = .new()
+        if !has_readable_elements(v, v.ty is .Some(.Map(_)), "a map")? { return out }
+        let keys = view_keys(v) catch { e => fail unsuitable(e, "a map") }
+        for i in 0..keys.len() {
+            let element = v.value_at(i) catch { e => fail unsuitable(e, "a map") }
+            out.insert(keys[i].clone(), T.from_value(element) catch { e => fail error_in(.Index(normal_string(keys[i])), move e) })
+        }
+        out
+    }
+    fn absent() -> Option<Map<str, T>> { .Some(.new()) }
+    fn to_value(x: Map<str, T>) -> Value fails { PathError } {
+        let elements: Vec<(str, Value)> = Vec.with_capacity(x.len())
+        for key in x.keys_view() {
+            let .Some(element) = x.get_view(key) else { continue }
+            elements.push((key.clone(), T.to_value(element) catch { e => fail error_in(.Index(Value.string(key)), move e) }))
+        }
+        if elements.len() == 0 { return Value.map_of(value_type<T>(), []) catch { _ => fail mixed_elements() } }
+        Value.map(move elements) catch { _ => fail mixed_elements() }
+    }
+}
+
+/// Makes a value of the caller. It first converts the value to the implied type,
+/// as [[Value.convert]] does.
+pub fn Value.decode<T: Convertible>(move v: Value) -> T from {} fails { PathError } {
+    let converted = (move v).convert(T.implied_type())?
+    T.from_value(converted.as_view())?
+}
+
+/// Makes a value from one of the caller. To get another type, such as a set for
+/// a `Vec`, use [[Value.convert]] on the result.
+pub fn Value.of<T: Convertible>(x: T) -> Value from {} fails { PathError } { T.to_value(x)? }
+
+/// An attribute of a struct with the derive.
+pub struct ConvertibleAttribute { priv name: str, priv ty: Type, priv optional: bool }
+
+/// Code that the derive writes calls this and the functions below.
+pub fn attribute_type_for<T: Convertible>(name: str, optional: bool) -> ConvertibleAttribute from {} { ConvertibleAttribute { name: name.clone(), ty: T.implied_type(), optional } }
+
+pub fn object_type_for(move attributes: Vec<ConvertibleAttribute>) -> Type {
+    let all: Vec<(str, Type)> = Vec.with_capacity(attributes.len())
+    let optional: Vec<str> = []
+    for a in move attributes {
+        let ConvertibleAttribute { name, ty, optional: is_optional } = move a
+        if is_optional { optional.push(name.clone()) }
+        all.push((name, ty))
+    }
+    Type.object_with_optional(move all, optional) ?? .Dynamic
+}
+
+/// The name of the attribute for a field, and whether an object must have it.
+pub struct WantedAttribute { priv name: str, priv required: bool }
+
+pub fn wanted_attribute<T: Convertible>(name: str, optional: bool) -> WantedAttribute from {} { WantedAttribute { name: name.clone(), required: !optional && T.absent().is_none() } }
+
+/// Makes sure that a value is an object with the necessary attributes and no
+/// others, or a tuple with an element for each field.
+pub fn check_attributes(move v: ValueView, wanted: [WantedAttribute]) fails { PathError } {
+    if v.is_marked() || !v.is_known() || v.is_null() { fail unsuitable(no_contents(v, true), "an object") }
+    let .Some(ty) = v.ty else { fail unsuitable(.WrongType, "an object") }
+    match ty {
+        .Object { names, .. } => {
+            for w in wanted { if w.required && find_name(names, w.name).is_none() { fail conversion_error("the attribute ${quoted(w.name)} is required") } }
+            for name in names { if !is_wanted(wanted, name) { fail error_in(.Attribute(name.clone()), conversion_error("there is no attribute ${quoted(name)}")) } }
+        },
+        .Tuple(types) => if types.len() != wanted.len() { fail conversion_error("a tuple must have ${wanted.len()} element(s)") },
+        _ => fail unsuitable(.WrongType, "an object"),
+    }
+}
+
+priv fn is_wanted(all: [WantedAttribute], name: str) -> bool {
+    for w in all { if w.name == name { return true } }
+    false
+}
+
+/// Lends the attribute or element for the field with the index `i`.
+priv fn attribute_for(move v: ValueView, name: str, i: u64) -> Option<ValueView> from { v } fails { PathError } {
+    let .Some(ty) = v.ty else { return .None }
+    let place = i
+    if ty is .Object { names, .. } { place = find_name(names, name) ?? { return .None } }
+    .Some(v.value_at(place) catch { e => fail unsuitable(e, "an object") })
+}
+
+priv fn field_step(v: ValueView, name: str, i: u64) -> PathStep from {} { if v.ty is .Some(.Tuple(_)) { .Index(Value.number(Number.from_u64(i))) } else { .Attribute(name.clone()) } }
+
+/// The value for a field without a default.
+pub fn read_attribute<T: Convertible>(move v: ValueView, name: str, i: u64) -> T from {} fails { PathError } {
+    let .Some(given) = attribute_for(v, name, i)? else { return T.absent() ?? { fail conversion_error("the attribute ${quoted(name)} is required") } }
+    T.from_value(given) catch { e => fail error_in(field_step(v, name, i), move e) }
+}
+
+/// The value for a field with a default. None stands for the default.
+pub fn read_optional_attribute<T: Convertible>(move v: ValueView, name: str, i: u64) -> Option<T> from {} fails { PathError } {
+    let .Some(given) = attribute_for(v, name, i)? else { return .None }
+    if given.is_null() && !given.is_marked() { return .None }
+    .Some(T.from_value(given) catch { e => fail error_in(field_step(v, name, i), move e) })
+}
+
+pub fn write_attribute<T: Convertible>(x: T, name: str) -> (str, Value) from {} fails { PathError } {
+    (name.clone(), T.to_value(x) catch { e => fail error_in(.Attribute(name.clone()), move e) })
+}
+
+pub fn object_from_attributes(move attributes: Vec<(str, Value)>) -> Value { Value.object(move attributes) }
+
+/// Changes `place` if there is a value for it.
+pub fn replace_if_some<T>(mut place: T, move found: Option<T>) { if found is .Some(x) { place = x } }

@@ -243,6 +243,14 @@ priv fn run_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scop
             let shows = reveal_call(mut ev, e, scope, call, hidden)
             fail_with_causes(mut ev, e, scope, node, shown_message(shows, message), Diagnostics { items: shown_causes(shows, move items) })
         },
+        .BadArgument(Diagnostics { items }) => {
+            let all: u64 = 0
+            for d in move items {
+                d.is_checked = false
+                all = add_problem(mut ev.problems, all, move d)
+            }
+            ev.results.push(unknown_with(all))
+        },
         .Evaluate { index, variables, state: next } => evaluate_argument<F>(mut ev, e, mut scope, mut steps, f, node, within, index, variables, next, hidden),
         .Body { id, state: next } => {
             let CallState { args, .. } = move next

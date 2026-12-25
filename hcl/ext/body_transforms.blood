@@ -90,7 +90,7 @@ pub fn Reported.new<B: hcl.AnyBody>(move body: B) -> Reported<B> {
 /// place of a body. Each read gives the diagnostics. If none of them is an error,
 /// there is one more that says that the body is missing.
 pub fn Reported.invalid<B: hcl.AnyBody>(move diagnostics: hcl.Diagnostics, missing_item: Option<hcl.Range>) -> Reported<B> {
-    if !diagnostics.has_errors() { diagnostics.items.push(problem("Missing body", "The application has no contents for this body, and it gave no reason.", missing_item.clone(), .None)) }
+    if !diagnostics.has_errors() { diagnostics.items.push(dynamic_problem("Missing body", "The application has no contents for this body, and it gave no reason.", missing_item.clone(), .None)) }
     Reported { diagnostics, body: .None, missing_item: missing_item.clone() }
 }
 

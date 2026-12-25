@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions and walks of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks and JSON of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -88,6 +88,17 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
 - In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
+
+### JSON
+
+- There is no limit on the nesting of JSON. Go accepts 10,000 levels.
+- For JSON that is not valid, the text of the error can differ from Go, and so can the choice of the error if the text has more than one problem. The end of the text always gives "unexpected end of JSON input".
+- If the elements of a list, map or set of the dynamic type have different types, the JSON gives an error with the path of the collection. Go panics.
+- A tuple with too few elements gives an error with the path of the tuple. Go gives the path of the value around the tuple, and panics if there is none.
+- In the path of an error, the key of an element of a set is an unknown value of the dynamic type. In Go, it is the element when Go writes JSON, and has the type of the elements when Go reads it. For nested sets, this would need memory for the square of the depth.
+- A value from JSON never has a type with optional attributes. In Go, a null value can have one.
+- The JSON of a type with an optional attribute that is not one of its attributes gives an error. Go panics.
+- The empty tuple type is always `["tuple",[]]`. Go writes `["tuple",null]` if the type was made from a nil slice.
 
 ### Native syntax
 

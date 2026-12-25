@@ -52,6 +52,7 @@ func main() {
 	for name, write := range map[string]func(path string) error{
 		"containers.tsv":     containers,
 		"conversions.tsv":    conversions,
+		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,

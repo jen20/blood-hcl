@@ -1,0 +1,341 @@
+namespace hcl.ext
+
+priv fn parsed(text: str) -> hcl.Body from {} fails { hcl.Diagnostics } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(text)
+    hcl.parse(bytes, "f").get()?
+}
+
+/// The specification for all sources. The function dynamicSpec in Go gives the
+/// same.
+priv fn dynamic_spec(depth: u64) -> hcl.Spec from {} {
+    let around: Option<hcl.Spec> = .None
+    for _ in 0..depth + 1 {
+        let parts: Vec<(str, hcl.Spec)> = [("x", hcl.Spec.attribute("x", .Dynamic)), ("n", hcl.Spec.attribute("n", .Number)), ("l", hcl.Spec.block_list("l", hcl.BlockCount {}, leaf_spec())), ("m", hcl.Spec.block_map("m", ["k"], leaf_spec())),
+            ("w", hcl.Spec.block_set("w", hcl.BlockCount {}, hcl.Spec.object([("n", hcl.Spec.attribute("n", .Number)), ("l", hcl.Spec.block_list("l", hcl.BlockCount {}, leaf_spec()))])))]
+        parts.push(("v", hcl.Spec.block_attributes("v", .String)))
+        if move around is .Some(next) {
+            parts.push(("t", hcl.Spec.block_tuple("t", hcl.BlockCount {}, next.clone())))
+            parts.push(("o", hcl.Spec.block_object("o", ["k", "l"], next.clone())))
+            parts.push(("b", hcl.Spec.block("b", move next)))
+        }
+        around = .Some(hcl.Spec.object(move parts))
+    }
+    around ?? hcl.Spec.object([])
+}
+
+priv fn leaf_spec() -> hcl.Spec from {} { hcl.Spec.object([("n", hcl.Spec.attribute("n", .Number)), ("s", hcl.Spec.attribute("s", .String))]) }
+
+/// The function sortedDiagnostics in Go does the same.
+priv fn all_in_text_order(d: hcl.Diagnostics) -> str { declared_in_text_order(d) }
+
+priv fn show_decoded(o: hcl.Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${program_for(o.value.as_view())?}\t${all_in_text_order(o.diagnostics)}" }
+
+priv fn decoded<B: hcl.AnyBody + std.Clone>(move body: B, spec: hcl.Spec, ctx: hcl.EvalContext) -> str fails { cty.TooManyDigits, cty.Error } { show_decoded(spec.decode<B>(move body, ctx))? }
+
+/// The check refuseSets in Go does the same.
+@derive(Copy)
+priv struct RefuseSets { unused: u8 = 0 }
+
+impl ForEachCheck for RefuseSets {
+    fn check(_c: RefuseSets, value: cty.Value, _e: hcl.Expression) -> hcl.Diagnostics {
+        if value.is_marked() { return hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Warning, summary: "Marked", detail: "", subject: .None, context: .None }] } }
+        if value.type_of() is .Set(_) { return hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Error, summary: "No sets", detail: "", subject: .None, context: .None }] } }
+        hcl.Diagnostics.new()
+    }
+}
+
+/// The transformer refuseBad in Go does the same.
+priv struct RefuseBad<B> { like: Option<B> }
+
+impl<B: hcl.AnyBody + std.Clone> BodyTransformer<Reported<B>> for RefuseBad<B> {
+    fn transform(_t: RefuseBad<B>, move body: Reported<B>) -> Reported<B> {
+        let schema = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "bad", required: false }, hcl.AttributeSchema { name: "s", required: false }], blocks: [] }
+        let hcl.Outcome { value: hcl.Partial { content, .. }, .. } = hcl.AnyBody.partial_content<Reported<B>>(body.clone(), schema)
+        for a in content.attributes { if a.name() == "bad" { return Reported.invalid<B>(hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Error, summary: "Bad", detail: "", subject: .Some(a.name_range()), context: .None }] }, .None) } }
+        for a in content.attributes { if a.name() == "s" { return body.report(hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Warning, summary: "Has s", detail: "", subject: .Some(a.name_range()), context: .None }] }) } }
+        body
+    }
+}
+
+priv fn refused<B: hcl.AnyBody + std.Clone>(move body: B) -> Transformed<Reported<B>, RefuseBad<B>> {
+    let t: RefuseBad<B> = RefuseBad { like: .None }
+    transform_bodies(Reported.new(move body), move t)
+}
+
+priv fn show_walk_labels(labels: [hcl.Label]) -> str {
+    let out = ""
+    for l in labels {
+        let bytes: [u8] = l.text
+        out.push(" \"${hex_of(bytes)}\" ${show_declared_range(.Some(l.span.in_file("f")))}")
+    }
+    out
+}
+
+/// The functions bodyWalk and contentWalk in Go do the same.
+priv fn walk_body<B: hcl.AnyBody>(mut reading: hcl.Reading<hcl.NoFunctions>, move body: B, mut out: str) fails { cty.TooManyDigits, cty.Error } {
+    out.push("{")
+    let first = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "x", required: false }], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }, hcl.BlockSchema { type_name: "m", label_names: ["k"] }] }
+    let second = hcl.BodySchema {
+        attributes: [hcl.AttributeSchema { name: "n", required: false }, hcl.AttributeSchema { name: "s", required: false }],
+        blocks: [hcl.BlockSchema { type_name: "l", label_names: [] }, hcl.BlockSchema { type_name: "w", label_names: [] }, hcl.BlockSchema { type_name: "b", label_names: [] }, hcl.BlockSchema { type_name: "o", label_names: ["k", "l"] }],
+    }
+    let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = reading.partial_content<hcl.NoFunctions, B>(move body, first)
+    walk_content(mut reading, move content, diagnostics, mut out)?
+    out.push("+")
+    let hcl.Outcome { value: left, diagnostics: more } = reading.content<hcl.NoFunctions, B>(move rest, second)
+    walk_content(mut reading, move left, more, mut out)?
+    out.push("}")
+}
+
+priv fn walk_content<B: hcl.AnyBody>(mut reading: hcl.Reading<hcl.NoFunctions>, move content: hcl.Content<B>, diagnostics: hcl.Diagnostics, mut out: str) fails { cty.TooManyDigits, cty.Error } {
+    out.push(all_in_text_order(diagnostics))
+    let hcl.Content { attributes, blocks } = move content
+    let rows: Vec<str> = []
+    for a in attributes {
+        let found = a.value(reading.context())
+        rows.push(" ${a.name()}@${show_declared_range(.Some(a.expression().range()))}=${program_for(found.value.as_view())?}@${all_in_text_order(found.diagnostics)}")
+    }
+    rows.sort()
+    for r in rows { out.push(r) }
+    for block in move blocks {
+        out.push(" ${block.type_name}@${show_declared_range(.Some(block.definition_span.in_file("f")))}@${show_declared_range(.Some(block.type_span.in_file("f")))}${show_walk_labels(block.labels)}")
+        let hcl.Block { body, .. } = move block
+        walk_body(mut reading, move body, mut out)?
+    }
+}
+
+priv fn show_used(all: Vec<hcl.Traversal>) -> str fails { cty.TooManyDigits, cty.Error } {
+    let rows: Vec<str> = []
+    for t in all {
+        let out = "${t.root}@${show_declared_range(.Some(t.root_span.in_file("f")))}"
+        for s in t.steps {
+            match s {
+                .Attribute { name, .. } => out.push(" .$name"),
+                .Index { key, .. } => out.push(" [${program_for(key.as_view())?}]"),
+                .Splat { .. } => out.push(" [*]"),
+            }
+            out.push("@${show_declared_range(.Some(s.span().in_file("f")))}")
+        }
+        rows.push(move out)
+    }
+    rows.sort()
+    joined_or_none(rows)
+}
+
+/// The cells of a row, as dynamicText in Go writes them.
+priv fn dynamic_cells<B: hcl.AnyBody + std.Clone, M: hcl.AnyBody + std.Clone>(move raw: B, move files: Vec<M>, spec: hcl.Spec, ctx: hcl.EvalContext) -> Vec<str> from {} fails { cty.TooManyDigits, cty.Error } {
+    let base = decoded(expand(raw.clone()), spec, ctx)?
+    let cells: Vec<str> = [base.clone()]
+    let hcl.Outcome { value: hcl.PartialValue { value, .. }, diagnostics } = spec.decode_partial(expand(raw.clone()), ctx)
+    cells.push(show_decoded(hcl.Outcome { value, diagnostics })?)
+    cells.push(decoded(expand_with(raw.clone(), RefuseSets {}), spec, ctx)?)
+    cells.push(decoded(refused(raw.clone()), spec, ctx)?)
+    cells.push(decoded(refused(expand(raw.clone())), spec, ctx)?)
+    let expanded: Vec<Expanded<M, AnyCollection>> = []
+    for file in move files { expanded.push(expand(move file)) }
+    let merged = hcl.Merged.new(move expanded)
+    cells.push(decoded(merged.clone(), spec, ctx)?)
+    for i in 1..cells.len() { cells[i] = if cells[i] == base { "=" } else { cells[i].replace("\t", "~") } }
+    cells.push(show_used(dynamic_variables(raw.clone(), spec, .All))?)
+    cells.push(show_used(dynamic_variables(raw.clone(), spec, .ExpansionOnly))?)
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let walk = ""
+    walk_body(mut reading, move merged, mut walk)?
+    cells.push(move walk)
+    let literal = decoded(expand(move raw), spec, hcl.EvalContext.literal())?
+    cells.push(if literal == base { "=" } else { literal.replace("\t", "~") })
+    cells
+}
+
+/// Leaves out the long types at the start of a value.
+priv fn after_type(text: str) -> str { if text.len() < 700 { text.clone() } else { "..${std.text.from_utf8_lossy(std.bytes.of_str(text)[600..])}" } }
+
+test "dynamic blocks, their variables and transforms agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/ext/testdata/dynamic_blocks.tsv")?
+        let variables: Map<str, cty.Value> = .new()
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+        }
+        let ctx = hcl.EvalContext.of(move variables)
+        let spec = dynamic_spec(3)
+        let rows: u64 = 0
+        let wrong: Vec<str> = []
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] != "body" { continue }
+            let files: Vec<hcl.file.FileBody> = []
+            for source in f[1].split("||") {
+                if source.starts_with("{") { files.push(.Json(hcl.parse_json(std.bytes.of_str(source), "f").get()?)) } else { files.push(.Native(parsed("${source.replace("|", "\n")}\n")?)) }
+            }
+            let got = if files.len() > 1 { dynamic_cells(hcl.Merged.new(files.clone()), move files, spec, ctx)? } else { dynamic_cells(files[0].clone(), move files, spec, ctx)? }
+            let want: Vec<str> = ["${f[2]}\t${f[3]}"]
+            for cell in f[4..] { want.push(cell.clone()) }
+            // Go writes the last cell only for one file in JSON.
+            if want.len() < got.len() { let _ = got.try_pop() }
+            // Go gives another result in these rows.
+            for i in [4u64, 6, 7] { if want[i] == "?" { got[i] = "?" } }
+            for i in 0..want.len() { if got[i] != want[i] { wrong.push("cell $i of ${f[1]}\n  got ${after_type(got[i])}\n want ${after_type(want[i])}") } }
+            rows = rows + 1
+        }
+        if wrong.len() > 0 { let _ = dbg("${wrong.len()} wrong\n${std.text.join(wrong[..std.num.min(wrong.len(), 12)].to_vec(), "\n")}") }
+        assert wrong.len() == 0
+        assert rows > 0
+    }
+}
+
+priv fn context_with(variables: [(str, str)]) -> hcl.EvalContext from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    let all: Map<str, cty.Value> = .new()
+    for (name, program) in variables { all.insert(name.clone(), value_of_program(program)?) }
+    hcl.EvalContext.of(move all)
+}
+
+/// The errors of a decode with [[dynamic_spec]].
+priv fn dynamic_errors(text: str, ctx: hcl.EvalContext) -> Vec<str> from {} fails { hcl.Diagnostics } { ["$d" for d in dynamic_spec(2).decode(expand(parsed(text)?), ctx).diagnostics.items] }
+
+/// The text in the content of a dynamic block with a marked collection.
+priv fn in_marked(inner: str) -> str { "dynamic \"t\" {\n for_each = keys\n iterator = it\n content {\n$inner\n }\n}\n" }
+
+test "no diagnostic shows the contents of a marked collection" {
+    // Each row is a use of a marked collection that gives an error.
+    let ctx = context_with([("keys", "s:zebra s:zebra {quokka,walrus} mark/m"), ("one", "n:1 <quokka> mark/m"), ("deep", "s:zebra n:1 <quokka> [1] <walrus> mark/m")])?
+    let sources: Vec<str> = [
+        "dynamic \"m\" {\n for_each = keys\n labels = [m.value]\n content {\n }\n}\n",
+        "dynamic \"o\" {\n for_each = keys\n labels = [\"a\", o.value]\n content {\n }\n}\n",
+        "dynamic \"o\" {\n for_each = keys\n labels = [\"a\", substr(o.value)]\n content {\n }\n}\n",
+        // The labels of the inner blocks come from the outer collection.
+        in_marked("  dynamic \"m\" {\n for_each = [1, 2]\n labels = [it.value]\n content {\n }\n}\n"),
+        in_marked("  dynamic \"o\" {\n for_each = [it.key, it.key]\n labels = [\"a\", o.value]\n content {\n }\n}\n"),
+        in_marked("  b {\n dynamic \"m\" {\n for_each = [1, 2]\n labels = [it.key]\n content {\n }\n}\n }\n"),
+        in_marked("  dynamic \"b\" {\n for_each = [1]\n content {\n dynamic \"m\" {\n for_each = [1, 2]\n labels = [it.key]\n content {\n }\n}\n }\n}\n"),
+        in_marked("  n = it.value"),
+        in_marked("  x = it.value.other"),
+        in_marked("  x = it[it.key]"),
+        in_marked("  x = keys[it.value]"),
+        in_marked("  x = it.value + 1"),
+        in_marked("  dynamic \"t\" {\n for_each = it.key\n content {\n }\n}\n"),
+        "dynamic \"t\" {\n for_each = one\n content {\n x = {} [t.key]\n }\n}\n",
+        "dynamic \"t\" {\n for_each = [one]\n content {\n x = t.value.other\n }\n}\n",
+        "dynamic \"t\" {\n for_each = deep\n content {\n x = t.value[0].other\n n = t.value\n }\n}\n",
+        "dynamic \"t\" {\n for_each = deep\n content {\n x = t.value[0].quoka\n }\n}\n",
+    ]
+    let leaks: Vec<str> = []
+    for source in sources {
+        let writer = hcl.DiagnosticWriter.new(.None, false)
+        writer.add("f", hcl.SourceFile.new(std.bytes.of_str(source)))
+        let body = parsed(source)?
+        let found = dynamic_spec(3).decode(expand(move body), ctx).diagnostics
+        assert found.has_errors()
+        for d in found.items {
+            // The source itself never has these words, apart from the wrong name.
+            let shown = "$d ${d.detail} ${writer.text(hcl.Diagnostics { items: [d.clone()] })}"
+            for word in ["zebra", "quokka", "walrus"] { if shown.contains(word) { leaks.push("$source: $shown") } }
+        }
+    }
+    assert std.text.join(leaks, "\n") == ""
+}
+
+test "a duplicate label shows only if no collection around it has marks" {
+    let ctx = context_with([("open", "s:zebra s:zebra [2]"), ("secret", "s:zebra [1] mark/m")])?
+    let text = "dynamic \"m\" {\n for_each = open\n labels = [m.value]\n content {\n }\n}\n"
+    assert dynamic_errors(text, ctx)? == ["f:1,1-12: Duplicate m block; A block for m \"zebra\" was already defined. The m labels must be unique."]
+    let hidden = "dynamic \"t\" {\n for_each = secret\n content {\n  dynamic \"m\" {\n   for_each = [1, 2]\n   labels = [t.value]\n   content {\n   }\n  }\n }\n}\n"
+    assert dynamic_errors(hidden, ctx)? == ["f:4,3-14: Duplicate m block; A block for m with the same labels was already defined. The m labels must be unique."]
+}
+
+test "a dynamic block of an unknown type gets a suggestion" {
+    let found = dynamic_spec(1).decode(expand(parsed("dynamic \"tt\" {\n for_each = [1]\n content {\n }\n}\n")?), hcl.EvalContext.new()).diagnostics
+    let plain = dynamic_spec(1).decode(parsed("tt {\n}\n")?, hcl.EvalContext.new()).diagnostics
+    assert found.items.len() == 1
+    assert found.items[0].detail == plain.items[0].detail
+    assert found.items[0].detail.contains("Did you mean")
+}
+
+test "the rest of a partial read does not repeat errors and attributes" {
+    let ctx = context_with([("l", "s:a [1]")])?
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let body = expand(parsed("a = 1\nb = 2\nm {\n}\ndynamic \"m\" {\n for_each = null\n labels = [1]\n content {\n }\n}\ndynamic \"t\" {\n for_each = l\n content {\n  x = t.value\n }\n}\n")?)
+    let first = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "a", required: true }], blocks: [hcl.BlockSchema { type_name: "m", label_names: ["k"] }] }
+    let hcl.Outcome { value: hcl.Partial { rest, .. }, diagnostics } = reading.partial_content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(move body, first)
+    assert diagnostics.items.len() == 2
+    let second = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "b", required: true }], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }] }
+    let left = reading.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(move rest, second)
+    assert left.diagnostics.items.len() == 0
+    assert [a.name().to_owned() for a in left.value.attributes] == ["b"]
+    assert left.value.blocks.len() == 1
+}
+
+test "a collection and labels use the functions of the caller" {
+    let ctx = context_with([("l", "n:1 n:2 [2]")])?
+    let body = expand(parsed("dynamic \"m\" {\n for_each = pack(l...)\n labels = [\"k${"$"}{add(m.value, 1)}\"]\n content {\n  n = add(m.value, 10)\n }\n}\n")?)
+    let spec = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))
+    let actions = hcl.NoActions {}
+    let got = spec.decode_with(move body, ctx, base_functions(), mut actions).get()?
+    assert got == value_of_program("n:11 n:12 {k2,k3}")?
+}
+
+test "a body that nothing prepared expands without variables" {
+    let schema = hcl.BodySchema { attributes: [], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }] }
+    let text = "dynamic \"t\" {\n for_each = [1, 2]\n content {\n }\n}\ndynamic \"t\" {\n for_each = l\n content {\n }\n}\n"
+    let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<Expanded<hcl.Body, AnyCollection>>(expand(parsed(text)?), schema)
+    assert value.blocks.len() == 2
+    assert [d.summary.clone() for d in diagnostics.items] == ["Variables not allowed"]
+}
+
+test "an attribute with an iterator needs the context of the reading" {
+    let ctx = hcl.EvalContext.new()
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let schema = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "x", required: false }], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }] }
+    let body = expand(parsed("dynamic \"t\" {\n for_each = [5]\n content {\n  x = t.value\n }\n}\n")?)
+    let hcl.Content { blocks, .. } = reading.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(move body, schema).get()?
+    for block in move blocks {
+        let hcl.Block { body: inner, .. } = move block
+        let content = reading.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(move inner, schema).get()?
+        assert content.attributes[0].value(reading.context()).get()? == whole_number(5)
+        assert [d.summary.clone() for d in content.attributes[0].value(ctx).diagnostics.items] == ["Missing iterators"]
+    }
+}
+
+priv fn describe_numbered(block: Option<str>, around: u64) -> Option<BodyDescription> {
+    // Only the numbers 0 to 2 are bodies.
+    if block.is_some() && around > 2 { return .None }
+    let schema = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "a", required: true }], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }, hcl.BlockSchema { type_name: "m", label_names: ["k"] }] }
+    .Some(BodyDescription { schema, number: around + 1 })
+}
+
+test "a caller lists the variables of dynamic blocks with its own schemas" {
+    let body = parsed("a = v1\ndynamic \"t\" {\n for_each = v2\n iterator = it\n content {\n  a = [it.value, t.value, v3]\n  dynamic \"m\" {\n   for_each = it.value\n   labels = [m.key, v4]\n   content {\n    a = v5\n   }\n  }\n }\n}\ndynamic \"other\" {\n for_each = v6\n content {\n }\n}\n")?
+    // As in Go, the search reads all dynamic blocks, because it does not know which
+    // ones have an error.
+    assert [t.root.clone() for t in variables_in_blocks(body.clone(), .All, describe_numbered)] == ["v1", "v2", "v6", "t", "v3", "v4", "v5"]
+    assert [t.root.clone() for t in variables_in_blocks(move body, .ExpansionOnly, describe_numbered)] == ["v2", "v6", "v4"]
+}
+
+test "an invalid body without an error still gives one" {
+    let body: Reported<hcl.Body> = Reported.invalid(hcl.Diagnostics.new(), .None)
+    let found = hcl.AnyBody.just_attributes<Reported<hcl.Body>>(move body)
+    assert [d.summary.clone() for d in found.diagnostics.items] == ["Missing body"]
+}
+
+/// Adds a warning with a name to each body.
+@derive(Copy)
+priv struct Note { name: u8 }
+
+impl BodyTransformer<Reported<hcl.Body>> for Note {
+    fn transform(t: Note, move body: Reported<hcl.Body>) -> Reported<hcl.Body> { body.report(hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Warning, summary: "note ${t.name}", detail: "", subject: .None, context: .None }] }) }
+}
+
+test "a pair of transformers applies the first one first" {
+    let pair = TransformerPair { first: Note { name: 1 }, second: Note { name: 2 } }
+    let body = transform_bodies(Reported.new(parsed("t {\n}\n")?), move pair)
+    let found = dynamic_spec(1).decode(move body, hcl.EvalContext.new()).diagnostics
+    assert [d.summary.clone() for d in found.items] == ["note 2", "note 1", "note 2", "note 1"]
+}
+
+test "the variables of a block with only attributes are in the list" {
+    let body = parsed("v {\n a = x1\n b = x2.c\n}\ndynamic \"v\" {\n for_each = x3\n iterator = it\n content {\n  a = [x4, it.value]\n }\n}\n")?
+    assert [t.root.clone() for t in dynamic_variables(body.clone(), dynamic_spec(0), .All)] == ["x3", "x1", "x2", "x4"]
+    assert [t.root.clone() for t in dynamic_variables(move body, dynamic_spec(0), .ExpansionOnly)] == ["x3"]
+}

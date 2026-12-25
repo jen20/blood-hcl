@@ -1,0 +1,15 @@
+namespace examples.dynamic
+
+@derive(hcl.Decode)
+struct Rule { @hcl.Decode(label) name: str, port: u16 }
+
+@derive(hcl.Decode)
+struct Firewall { @hcl.Decode(block) rule: Vec<Rule> }
+
+/// Decodes a file that can make rules with dynamic blocks.
+fn read_firewall(src: [u8], ports: cty.Value) -> Firewall from {} fails { hcl.Diagnostics } {
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("ports", ports.clone())
+    let body = hcl.parse(src, "main.hcl").get()?
+    hcl.decode<Firewall, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(hcl.ext.expand(move body), hcl.EvalContext.of(move variables)).get()?
+}

@@ -43,7 +43,7 @@ pub struct Declarations<B> { pub functions: DeclaredFunctions, pub rest: B }
 ///
 /// A function with an error is not in the result. If a block has a wrong number
 /// of labels, there are no functions at all.
-pub fn declared_functions<B: hcl.AnyBody>(move body: B, block_type: str) -> hcl.Outcome<Declarations<B>> from {} {
+pub fn declared_functions<B: hcl.AnyBody>(move body: B, block_type: str) -> hcl.Outcome<Declarations<B>> from { body } {
     let schema = hcl.BodySchema { attributes: [], blocks: [hcl.BlockSchema { type_name: block_type.clone(), label_names: ["name"] }] }
     let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = B.partial_content(move body, schema)
     let functions = DeclaredFunctions { all: [], places: Map.new() }

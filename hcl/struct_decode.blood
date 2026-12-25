@@ -47,7 +47,7 @@ pub struct NoStruct {}
 @derive(Copy, Eq)
 pub struct KeptBody { priv id: u64 }
 
-/// The bodies that structs of one decode keep.
+/// The bodies that structs of one decode keep. See also [[decode_in]].
 pub struct KeptBodies<B> { priv bodies: Vec<Option<B>> }
 
 /// No bodies, for a caller that makes a result without a decode.
@@ -92,7 +92,17 @@ pub fn decode<T: Decode + std.Storable, B: AnyBody + std.Clone>(move body: B, ct
 
 /// The same as [[decode]], but the expressions of the body can call functions.
 pub fn decode_with<T: Decode + std.Storable, B: AnyBody + std.Clone, F: Functions>(move body: B, ctx: EvalContext, functions: F) -> DecodedStruct<T, B> from { body } {
-    let (d, kept) = open_decoder<B, F>(plans_for<T>(), move body, ctx, functions)
+    let reading = Reading.new(ctx, functions)
+    decode_in<T, B, F>(move body, mut reading)
+}
+
+/// The same as [[decode_with]], but with a [[Reading]] of the caller.
+///
+/// A struct can keep bodies and expressions for later. In a dynamic block, these
+/// can use its iterators, which only this reading has. So decode the kept bodies
+/// with the same reading, and evaluate the expressions with [[Reading.context]].
+pub fn decode_in<T: Decode + std.Storable, B: AnyBody + std.Clone, F: Functions>(move body: B, mut reading: Reading<F>) -> DecodedStruct<T, B> from { body } {
+    let (d, kept) = open_decoder<B, F>(plans_for<T>(), move body, mut reading)
     let roots: Vec<u64> = [0]
     let made = structs_from<T>(mut d, move roots)
     let value: Option<T> = .None
@@ -158,11 +168,11 @@ priv fn value_from<T: cty.Convertible>(mut given: AttributeValue, e: Expression,
 }
 
 /// Reads the bodies and evaluates their attributes.
-priv fn open_decoder<B: AnyBody + std.Clone, F: Functions>(move planner: DecodePlanner, move body: B, ctx: EvalContext, f: F) -> (StructDecoder, KeptBodies<B>) from { body } {
+priv fn open_decoder<B: AnyBody + std.Clone, F: Functions>(move planner: DecodePlanner, move body: B, mut reading: Reading<F>) -> (StructDecoder, KeptBodies<B>) from { body } {
     let problems = Problems { items: [], shared: 0 }
-    let AllBodies { bodies, kept } = read_all_bodies<B>(planner.plans, move body, mut problems)
+    let AllBodies { bodies, kept } = read_all_bodies<F, B>(planner.plans, move body, mut problems, mut reading)
     let hidden = refuse_bodies(planner, mut bodies, mut problems)
-    let values = evaluate_bodies<F>(planner, bodies, hidden, ctx, f, mut problems)
+    let values = evaluate_bodies<F>(planner, bodies, hidden, reading.context(), reading.functions, mut problems)
     let all: Vec<Option<B>> = Vec.with_capacity(kept.len())
     for b in move kept { all.push(.Some(move b)) }
     (StructDecoder { planner, bodies, values, problems, at: 0, found: 0, failed: false }, KeptBodies { bodies: all })

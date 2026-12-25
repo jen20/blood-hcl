@@ -49,3 +49,10 @@ test "uses functions that the file declares" {
     let src = b"function \"twice\" {\n  params = [x]\n  result = x * 2\n}\nresult = try(missing, convert(twice(4), string))\n"
     assert extensions.result_of(src)? == cty.Value.string("8")
 }
+
+test "makes rules with a dynamic block" {
+    let ports = cty.Value.map([("ssh", cty.Value.number(cty.Number.from_i64(22))), ("web", cty.Value.number(cty.Number.from_i64(443)))])?
+    let src = b"dynamic \"rule\" {\n  for_each = ports\n  labels   = [rule.key]\n  content {\n    port = rule.value\n  }\n}\n"
+    let rules = dynamic.read_firewall(src, ports)?.rule
+    assert [r.name.clone() for r in rules] == ["ssh", "web"] && [r.port for r in rules] == [22, 443]
+}

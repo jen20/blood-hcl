@@ -1,0 +1,271 @@
+/// The variables that an extension adds to a part of a body, such as the
+/// iterator of a dynamic block.
+///
+/// A body can be deep, and each level can add a variable. So a scope does not
+/// have a copy of the variables around it. All of them are in one table,
+/// [[Iterators]], and each one knows the one around it. An expression only has
+/// the places of those that it uses.
+namespace hcl
+
+/// The variables that the extensions of one [[Reading]] added.
+pub struct Iterators {
+    /// The scope with the number `n` is the item `n - 1`.
+    priv entries: Vec<IteratorEntry>,
+    /// The place where the table is now, and the inner variable with each name
+    /// there. A read goes from a body to the ones in it, so the way from one place
+    /// to the next is short.
+    priv current: u64,
+    priv latest: Map<str, u64>,
+}
+
+priv struct IteratorEntry {
+    around: u64,
+    depth: u64,
+    name: str,
+    value: cty.Value,
+    /// The variable with the same name that this one hides, or 0.
+    before: u64,
+    secrecy: IteratorSecrecy,
+    /// A number from the contents of this entry and of those around it. A scope has
+    /// it too, so the table finds out if a scope is from another table.
+    check: u64,
+    /// Whether the scope around it was from another table.
+    lost: bool,
+}
+
+/// What diagnostics must not show of a variable that an extension adds.
+@derive(Copy, Eq)
+pub enum IteratorSecrecy {
+    /// Nothing is secret, apart from marked values.
+    Open,
+    /// The value shares its type with a marked value, so the names of attributes
+    /// can be secret.
+    Names,
+    /// The value had marks that it does not have now.
+    Hidden,
+}
+
+/// A place in a body: the variables that extensions added there.
+///
+/// It is of use only with the table that gave it. With another one, expressions in
+/// it give an error.
+@derive(Copy, Eq)
+pub struct IteratorScope { priv id: u64, priv check: u64 }
+
+/// The place without such variables.
+pub fn IteratorScope.none() -> IteratorScope { IteratorScope { id: 0, check: 0 } }
+
+pub fn IteratorScope.is_none(s: IteratorScope) -> bool { s.id == 0 }
+
+/// What an expression in such a place needs. See [[Iterators.place]].
+priv struct Placement {
+    scope: u64,
+    /// The variables that the expression uses, in the order of their names.
+    uses: Vec<IteratorUse>,
+    /// Marks for the value of the expression.
+    marks: cty.Marks,
+    /// The strictest rule of the variables that the expression uses.
+    secrecy: IteratorSecrecy,
+    /// Whether a variable can be one of a scope that the table does not have.
+    lost: bool,
+}
+
+priv struct IteratorUse { name: str, id: u64, check: u64 }
+
+/// A table without variables. A [[Reading]] makes its own.
+pub fn Iterators.new() -> Iterators { Iterators { entries: [], current: 0, latest: .new() } }
+
+priv fn depth_of(t: Iterators, id: u64) -> u64 { if id == 0 { 0 } else { t.entries[id - 1].depth } }
+
+/// Whether the scope is one of this table.
+priv fn is_known(t: Iterators, scope: IteratorScope) -> bool { scope.id == 0 || scope.id <= t.entries.len() && t.entries[scope.id - 1].check == scope.check }
+
+/// Whether a scope around this one, or this one, is from another table.
+priv fn is_lost_scope(t: Iterators, scope: IteratorScope) -> bool { !is_known(t, scope) || scope.id > 0 && t.entries[scope.id - 1].lost }
+
+/// Moves the table to a scope. A scope of another table counts as none.
+priv fn go_to(mut t: Iterators, scope: IteratorScope) {
+    let target = if is_known(t, scope) { scope.id } else { 0 }
+    let down: Vec<u64> = []
+    let at = target
+    while depth_of(t, at) > depth_of(t, t.current) { down.push(at); at = t.entries[at - 1].around }
+    while at != t.current {
+        if depth_of(t, at) == depth_of(t, t.current) { down.push(at); at = t.entries[at - 1].around }
+        leave_current(mut t)
+    }
+    while down.try_pop() is .Some(id) {
+        t.latest.insert(t.entries[id - 1].name.clone(), id)
+        t.current = id
+    }
+}
+
+priv fn leave_current(mut t: Iterators) {
+    let i = t.current - 1
+    let name = t.entries[i].name.clone()
+    if t.entries[i].before == 0 { let _ = t.latest.remove(name) } else { t.latest.insert(name, t.entries[i].before) }
+    t.current = t.entries[i].around
+}
+
+/// Adds a variable to a scope, and gives the scope with it. It hides a variable
+/// with the same name in the scope around it, and in the context of the caller.
+pub fn Iterators.add(mut t: Iterators, around: IteratorScope, name: str, move value: cty.Value, secrecy: IteratorSecrecy) -> IteratorScope {
+    go_to(mut t, around)
+    let depth = depth_of(t, t.current) + 1
+    let before = t.latest.lookup_str(name) ?? 0
+    let above: u64 = if t.current == 0 { 0 } else { t.entries[t.current - 1].check }
+    let kind: u64 = match secrecy { .Open => 0, .Names => 1, .Hidden => 2 }
+    let check = (std.hash.crc32("$above:$kind:$name").to_u64() << 32) ^ value.fingerprint()
+    let lost = is_lost_scope(t, around)
+    t.entries.push(IteratorEntry { around: t.current, depth, name: name.clone(), value, before, secrecy, check, lost })
+    IteratorScope { id: t.entries.len(), check }
+}
+
+/// Lends the value of a variable in a scope.
+pub fn Iterators.value(mut t: Iterators, scope: IteratorScope, name: str) -> Option<view cty.Value> from { t } {
+    go_to(mut t, scope)
+    let id = t.latest.lookup_str(name) ?? { return .None }
+    .Some(t.entries[id - 1].value)
+}
+
+/// Whether a variable has the name in a scope.
+pub fn Iterators.has(mut t: Iterators, scope: IteratorScope, name: str) -> bool {
+    go_to(mut t, scope)
+    t.latest.lookup_str(name).is_some()
+}
+
+/// The rule of the last variable that was added to a scope.
+pub fn Iterators.secrecy(t: Iterators, scope: IteratorScope) -> IteratorSecrecy { if scope.id == 0 { .Open } else if is_lost_scope(t, scope) { .Hidden } else { t.entries[scope.id - 1].secrecy } }
+
+/// Puts an expression into a scope. An evaluation then finds the variables
+/// there, if its context comes from the same [[Reading]], and adds the marks to
+/// the value. [[Expression.variables]] no longer gives the variables of the
+/// scope.
+pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expression, marks: cty.Marks) -> Expression {
+    if scope.id == 0 && marks.is_empty() { return e }
+    go_to(mut t, scope)
+    let lost = is_lost_scope(t, scope)
+    let names: Map<str, bool> = .new()
+    if t.latest.len() > 0 || lost {
+        let no_limit: u64 = 18446744073709551615
+        for i in variable_nodes(e, e.root, mut no_limit) { if e.nodes[i].kind is .Variable { name, .. } { names.insert(name.clone(), true) } }
+    }
+    let uses: Vec<IteratorUse> = []
+    let secrecy: IteratorSecrecy = .Open
+    let all = names.keys_view().to_vec()
+    all.sort()
+    let misses = false
+    for name in move all {
+        let id = t.latest.lookup_str(name) ?? {
+            misses = true
+            continue
+        }
+        secrecy = stricter(secrecy, t.entries[id - 1].secrecy)
+        push_exact(mut uses, IteratorUse { name, id, check: t.entries[id - 1].check })
+    }
+    e.placement = [Placement { scope: t.current, uses, marks: marks.clone(), secrecy, lost: lost && misses }]
+    e
+}
+
+/// The same as [[Iterators.place]], for the expression of an attribute.
+pub fn Iterators.place_attribute(mut t: Iterators, scope: IteratorScope, move a: Attribute, marks: cty.Marks) -> Attribute {
+    let e = std.mem.replace(mut a.expression, empty_expression())
+    a.expression = t.place(scope, move e, marks)
+    a
+}
+
+/// Stands for an expression that an operation takes out.
+priv fn empty_expression() -> Expression { Expression { filename: "", nodes: [], root: 0, errors: [] } }
+
+priv fn stricter(a: IteratorSecrecy, b: IteratorSecrecy) -> IteratorSecrecy { if a == .Hidden || b == .Hidden { .Hidden } else if a == .Names { a } else { b } }
+
+/// The place of a variable in `uses`.
+priv fn use_of(p: Placement, name: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = p.uses.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if p.uses[middle].name == name { return .Some(p.uses[middle].id) }
+        if p.uses[middle].name < name { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+/// The variables that extensions added around an expression.
+@derive(Copy)
+priv struct AroundExpression { table: view Iterators, placement: view Placement }
+
+/// The placement of an expression, and the table for it from the context.
+priv fn around_expression(e: Expression, ctx: EvalContext) -> Option<AroundExpression> from { e, ctx } {
+    if e.placement.len() == 0 { return .None }
+    let table = iterators_in(ctx) ?? { return .None }
+    .Some(AroundExpression { table, placement: e.placement[0] })
+}
+
+/// The table of the nearest context that has one.
+priv fn iterators_in(ctx: EvalContext) -> Option<view Iterators> from { ctx } {
+    let at: view EvalContext = ctx
+    while true {
+        if at.iterators is .Some(t) { return .Some(t) }
+        let .Some(up) = at.parent else { return .None }
+        at = up
+    }
+    .None
+}
+
+/// Whether the context has the variables of the scope of the expression.
+priv fn fits_context(e: Expression, ctx: EvalContext) -> bool {
+    if e.placement.len() == 0 { return true }
+    if e.placement[0].lost { return false }
+    if e.placement[0].uses.len() == 0 { return true }
+    let table = iterators_in(ctx) ?? { return false }
+    for u in e.placement[0].uses { if u.id > table.entries.len() || table.entries[u.id - 1].check != u.check { return false } }
+    true
+}
+
+/// The result of an evaluation with the context of another reading.
+priv fn wrong_context(e: Expression) -> Outcome<cty.Value> from {} {
+    let detail = "The application evaluates this expression without the variables that the block around it has. It must use the context of the reading that gave the expression."
+    let error = Diagnostic { severity: .Error, summary: "Missing iterators", detail, subject: .Some(e.range()), context: .None }
+    Outcome { value: cty.Value.unknown(.Dynamic).with_marks(marks_around(e)), diagnostics: Diagnostics { items: [move error] } }
+}
+
+/// The marks that the value of an expression gets.
+priv fn marks_around(e: Expression) -> cty.Marks from {} { if e.placement.len() == 0 { cty.Marks.new() } else { e.placement[0].marks.clone() } }
+
+/// Whether the scope of the expression gives it this variable.
+priv fn is_around(e: Expression, name: str) -> bool { e.placement.len() > 0 && use_of(e.placement[0], name).is_some() }
+
+/// The strictest rule of the variables that the expression has from its scope.
+priv fn secrecy_of(e: Expression) -> IteratorSecrecy { if e.placement.len() == 0 { .Open } else { e.placement[0].secrecy } }
+
+/// The value of a variable that an extension added.
+priv fn value_around(move a: AroundExpression, name: str) -> Option<view cty.Value> from { a } {
+    let id = use_of(a.placement, name) ?? { return .None }
+    .Some(a.table.entries[id - 1].value)
+}
+
+/// Whether the scope has variables of an extension, also if the expression uses
+/// none of them.
+priv fn is_in_iterator(s: Scope) -> bool { if s.around is .Some(a) { a.placement.scope > 0 } else { false } }
+
+/// Whether the strings of JSON are text. As in Go, that is never so in a place
+/// with variables of an extension.
+priv fn is_literal_at(s: Scope) -> bool { s.context.is_literal && !is_in_iterator(s) }
+
+/// The rule for a variable that an extension added, or none for another one.
+priv fn secrecy_in(s: Scope, name: str) -> Option<IteratorSecrecy> {
+    let a = s.around ?? { return .None }
+    let id = use_of(a.placement, name) ?? { return .None }
+    .Some(a.table.entries[id - 1].secrecy)
+}
+
+/// The name of an iterator that is almost the same, from the nearest one.
+priv fn similar_iterator(a: AroundExpression, name: str, mut budget: u64) -> Option<str> {
+    let at = a.placement.scope
+    while at > 0 && budget > 0 {
+        let entry = a.table.entries[at - 1]
+        if first_similar(name, [entry.name.clone()], mut budget) is .Some(other) { return .Some(other) }
+        at = entry.around
+    }
+    .None
+}

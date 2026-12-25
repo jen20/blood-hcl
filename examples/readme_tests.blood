@@ -19,7 +19,7 @@ test "the README shows the code of the examples" {
     provide { std.sys.Host } {
         let readme = std.sys.Fs.read_text("README.md")?
         let sources: Vec<str> = []
-        for name in ["start", "evaluate", "functions", "spec", "edit", "generate", "values", "extensions"] { sources.push(std.sys.Fs.read_text("examples/$name.blood")?) }
+        for name in ["start", "evaluate", "functions", "spec", "dynamic", "edit", "generate", "values", "extensions"] { sources.push(std.sys.Fs.read_text("examples/$name.blood")?) }
         let blocks = blocks_of(readme, "blood")
         let unknown = [b.clone() for b in blocks if !sources.any(|s| s.contains(b))]
         assert unknown == []

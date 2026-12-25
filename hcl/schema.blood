@@ -37,10 +37,10 @@ pub struct Partial<B> { pub content: Content<B>, pub rest: B }
 /// If there is an error, a read still gives everything without errors.
 pub trait AnyBody {
     /// Reads all of the body. A part that the schema does not name is an error.
-    fn content(move b: Self, schema: BodySchema) -> Outcome<Content<Self>> from {}
+    fn content(move b: Self, schema: BodySchema) -> Outcome<Content<Self>> from { b }
 
     /// Reads the part of the body that the schema names.
-    fn partial_content(move b: Self, schema: BodySchema) -> Outcome<Partial<Self>> from {}
+    fn partial_content(move b: Self, schema: BodySchema) -> Outcome<Partial<Self>> from { b }
 
     /// Reads all of the body as attributes, without a schema. A block is an
     /// error, if the syntax can tell a block from an attribute.
@@ -57,6 +57,19 @@ pub trait AnyBody {
     /// Marks for the value that a specification makes from the body, if it is that
     /// of a block in a list, tuple, set, map or object of blocks.
     fn value_marks(_b: Self) -> cty.Marks from {} { cty.Marks.new() }
+
+    /// Whether a diagnostic must not show the labels of the block with this body,
+    /// because they can come from a marked value.
+    fn hides_labels(_b: Self) -> bool from {} { false }
+
+    /// Gives the expressions that the body needs for the next read, in which
+    /// `partial` says whether this is [[AnyBody.partial_content]]. [[Reading]]
+    /// calls this first without answers. As long as there are questions, it calls
+    /// this again with an answer to each of them, in the same order. Then it calls
+    /// the read itself. A body that needs nothing keeps the default.
+    ///
+    /// A body that contains another one must pass this on.
+    fn prepare(mut _b: Self, _schema: BodySchema, _partial: bool, move _answers: Vec<QuestionAnswer>, mut _iterators: Iterators) -> Vec<Question> from {} { [] }
 }
 
 impl AnyBody for Body {
@@ -144,6 +157,10 @@ priv fn unsupported_block(name: str, move place: Range, schema: BodySchema) -> D
     }
     schema_error("Unsupported block type", move detail, .Some(place))
 }
+
+/// The error for a block of a type that the schema does not name, for a body that
+/// makes blocks from other syntax.
+pub fn BodySchema.unsupported_block(schema: BodySchema, type_name: str, place: Range) -> Diagnostic from {} { unsupported_block(type_name, place.clone(), schema) }
 
 /// The error for a block with too many or too few labels.
 priv fn wrong_labels<B>(b: Block<B>, names: [str]) -> Option<Diagnostic> from {} {

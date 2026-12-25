@@ -5,7 +5,11 @@ namespace hcl
 ///
 /// The bodies must not have attributes with the same name. A body made from
 /// one other body is the same as that body.
-pub struct Merged<B> { priv bodies: Vec<B> }
+pub struct Merged<B> {
+    priv bodies: Vec<B>,
+    /// How many questions each body had last. See [[AnyBody.prepare]].
+    priv asked: Vec<u64> = [],
+}
 
 /// Merges the bodies. Without bodies, the result has no contents.
 pub fn Merged.new<B: AnyBody>(move bodies: Vec<B>) -> Merged<B> { Merged { bodies } }
@@ -19,7 +23,7 @@ impl<B: AnyBody> AnyBody for Merged<B> {
     fn partial_content(move b: Merged<B>, schema: BodySchema) -> Outcome<Partial<Merged<B>>> { read_bodies(move b, schema, true) }
 
     fn just_attributes(move b: Merged<B>) -> Outcome<Vec<Attribute>> {
-        let Merged { bodies } = move b
+        let Merged { bodies, .. } = move b
         let diagnostics = Diagnostics.new()
         let attributes: Vec<Attribute> = []
         let names: Map<str, u64> = .new()
@@ -40,6 +44,29 @@ impl<B: AnyBody> AnyBody for Merged<B> {
         false
     }
 
+    fn hides_labels(b: Merged<B>) -> bool {
+        for one in b.bodies { if one.hides_labels() { return true } }
+        false
+    }
+
+    fn prepare(mut b: Merged<B>, schema: BodySchema, partial: bool, move answers: Vec<QuestionAnswer>, mut iterators: Iterators) -> Vec<Question> {
+        let starts = answers.len() == 0
+        if starts { b.asked = Vec.filled(b.bodies.len(), 0u64) }
+        let each = schema_for_each(b.bodies.len(), schema)
+        answers.reverse()
+        let out: Vec<Question> = []
+        for i in 0..b.bodies.len() {
+            // A body without questions is ready.
+            if !starts && b.asked[i] == 0 { continue }
+            let own: Vec<QuestionAnswer> = []
+            for _ in 0..b.asked[i] { if answers.try_pop() is .Some(a) { own.push(a) } }
+            let more = B.prepare(mut b.bodies[i], each, partial, move own, mut iterators)
+            b.asked[i] = more.len()
+            out.append_move(move more)
+        }
+        out
+    }
+
     fn value_marks(b: Merged<B>) -> cty.Marks {
         let all = cty.Marks.new()
         for one in b.bodies { all.add(one.value_marks()) }
@@ -47,13 +74,19 @@ impl<B: AnyBody> AnyBody for Merged<B> {
     }
 }
 
-/// Reads all the bodies. Only a partial read gives the rest.
-priv fn read_bodies<B: AnyBody>(move b: Merged<B>, schema: BodySchema, partial: bool) -> Outcome<Partial<Merged<B>>> from {} {
-    let Merged { bodies } = move b
-    // Any of the bodies can have a required attribute.
-    let single = bodies.len() == 1
+/// The schema for each of `n` bodies. Any of several bodies can have a required
+/// attribute.
+priv fn schema_for_each(n: u64, schema: BodySchema) -> BodySchema from {} {
     let each = schema.clone()
-    if !single { for a in mut each.attributes { a.required = false } }
+    if n != 1 { for a in mut each.attributes { a.required = false } }
+    each
+}
+
+/// Reads all the bodies. Only a partial read gives the rest.
+priv fn read_bodies<B: AnyBody>(move b: Merged<B>, schema: BodySchema, partial: bool) -> Outcome<Partial<Merged<B>>> from { b } {
+    let Merged { bodies, .. } = move b
+    let single = bodies.len() == 1
+    let each = schema_for_each(bodies.len(), schema)
 
     let diagnostics = Diagnostics.new()
     let content: Content<Merged<B>> = Content { attributes: [], blocks: [] }

@@ -140,11 +140,11 @@ priv fn json_traversal(e: Expression, node: u64, splats: bool) -> Option<Travers
 
 /// Adds the step for the template in a string.
 priv fn prepare_json_string(s: JsonString, scope: Scope, mut steps: Vec<EvalStep>) {
-    if s.template is .Some(node) { if !scope.context.is_literal { steps.push(EvalStep.Prepare(node)) } }
+    if s.template is .Some(node) { if !is_literal_at(scope) { steps.push(EvalStep.Prepare(node)) } }
 }
 
 priv fn apply_json_string(mut ev: Evaluator, e: Expression, scope: Scope, s: JsonString) -> Found from {} {
-    if !scope.context.is_literal {
+    if !is_literal_at(scope) {
         if s.template.is_some() { return pop_result(mut ev) }
         if s.end > s.first { return syntax_errors(mut ev, e, s.first, s.end) }
     }

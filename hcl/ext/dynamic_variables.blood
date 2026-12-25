@@ -1,0 +1,140 @@
+/// The variables that a body with dynamic blocks needs, before an expansion.
+///
+/// A caller finds them first, makes an [[hcl.EvalContext]] with their values, and
+/// then expands and reads the body. The iterators are not among them.
+namespace hcl.ext
+
+/// Which variables a search gives.
+@derive(Copy, Eq, Show)
+pub enum DynamicVariables {
+    /// Those that a read of the expanded body needs, with all its attributes.
+    All,
+    /// Only those that the expansion needs, in `for_each` and `labels`.
+    ExpansionOnly,
+}
+
+/// What a caller knows about a body in [[variables_in_blocks]].
+pub struct BodyDescription {
+    pub schema: hcl.BodySchema,
+    /// A number of the caller for this body. The search gives it back for each
+    /// block in the body.
+    pub number: u64,
+}
+
+/// Stands for the specification of a block that has only attributes.
+priv const ONLY_ATTRIBUTES: u64 = 18446744073709551615
+
+/// The variables that a decode of the expanded body needs, with the steps after
+/// each one. Use this in place of [[hcl.Spec.variables]].
+///
+/// For each body, these are first those of the attributes, then those of the
+/// dynamic blocks in it, and then those of the blocks in it.
+pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: DynamicVariables) -> Vec<hcl.Traversal> from {} {
+    // The specifications of the bodies that the search found. They are different
+    // parts of `spec`, so there are not more of them than parts.
+    let specs: Vec<hcl.SpecView> = [spec.as_view()]
+    let children: Vec<Option<Map<str, u64>>> = [.None]
+    let schemas: Vec<hcl.BodySchema> = [spec.implied_schema()]
+    let search = new_search(move body, which)
+    let out: Vec<hcl.Traversal> = []
+    while search.waiting.try_pop() is .Some(next) {
+        let WaitingBody { body: at, scope, type_name, number } = move next
+        let place = number
+        if move type_name is .Some(name) {
+            if children[number].is_none() {
+                let found: Map<str, u64> = .new()
+                for inner in specs[number].blocks() {
+                    let .Some(content) = inner.content else {
+                        found.insert(inner.type_name.to_owned(), ONLY_ATTRIBUTES)
+                        continue
+                    }
+                    found.insert(inner.type_name.to_owned(), specs.len())
+                    specs.push(content)
+                    children.push(.None)
+                    schemas.push(content.implied_schema())
+                }
+                children[number] = .Some(move found)
+            }
+            let .Some(known) = children[number] else { continue }
+            place = known.lookup_str(name) ?? { continue }
+            if place == ONLY_ATTRIBUTES {
+                if which == .All { for a in hcl.AnyBody.just_attributes<B>(move at).value { add_variables(mut search.iterators, scope, a.expression(), mut out) } }
+                continue
+            }
+        }
+        visit(mut search.iterators, mut search.waiting, move at, scope, schemas[place], place, which, mut out)
+    }
+    out
+}
+
+/// The variables that a read of the expanded body needs, for a caller without a
+/// specification.
+///
+/// `describe` gives the schema for a body. It gets the type of the block with the
+/// body, and the number that it gave for the body around that block. For the
+/// first body, these are none and 0. The search leaves out a body that has no
+/// description.
+pub fn variables_in_blocks<B: hcl.AnyBody>(move body: B, which: DynamicVariables, describe: |Option<str>, u64| -> Option<BodyDescription>) -> Vec<hcl.Traversal> from {} {
+    let search = new_search(move body, which)
+    let out: Vec<hcl.Traversal> = []
+    while search.waiting.try_pop() is .Some(next) {
+        let WaitingBody { body: at, scope, type_name, number } = move next
+        let .Some(d) = describe(type_name, number) else { continue }
+        visit(mut search.iterators, mut search.waiting, move at, scope, d.schema, d.number, which, mut out)
+    }
+    out
+}
+
+priv struct Search<B> { waiting: Vec<WaitingBody<B>>, iterators: hcl.Iterators }
+
+/// A body that the search did not visit yet. `number` is that of the body around
+/// it.
+priv struct WaitingBody<B> { body: B, scope: hcl.IteratorScope, type_name: Option<str>, number: u64 }
+
+priv fn new_search<B: hcl.AnyBody>(move body: B, _which: DynamicVariables) -> Search<B> {
+    let waiting: Vec<WaitingBody<B>> = [WaitingBody { body: move body, scope: .none(), type_name: .None, number: 0 }]
+    Search { waiting, iterators: hcl.Iterators.new() }
+}
+
+/// Adds the variables in a body, and the bodies in it.
+priv fn visit<B: hcl.AnyBody>(mut iterators: hcl.Iterators, mut waiting: Vec<WaitingBody<B>>, move body: B, scope: hcl.IteratorScope, schema: hcl.BodySchema, number: u64, which: DynamicVariables, mut out: Vec<hcl.Traversal>) {
+    let hcl.Outcome { value: hcl.Partial { content: hcl.Content { attributes, blocks }, .. }, .. } = B.partial_content(move body, with_dynamic(schema))
+    if which == .All { for a in attributes { add_variables(mut iterators, scope, a.expression(), mut out) } }
+    let inside: Vec<WaitingBody<B>> = []
+    for block in move blocks {
+        let hcl.Block { type_name, labels, body: inner, .. } = move block
+        if type_name != "dynamic" { inside.push(WaitingBody { body: move inner, scope, type_name: .Some(type_name), number }); continue }
+        if labels.len() == 0 { continue }
+        let made = labels[0].text.clone()
+        // As in Go, a dynamic block with an error can still have variables.
+        let hcl.Outcome { value: hcl.Partial { content: hcl.Content { attributes: arguments, blocks: contents }, .. }, .. } = B.partial_content(move inner, dynamic_schema())
+        let name = made.clone()
+        let is_valid = true
+        for a in arguments {
+            if a.name() == "iterator" { match try a.expression().as_traversal() { .Ok(t) => { name = t.root.clone() }, .Err(_) => { is_valid = false } } }
+        }
+        if !is_valid { continue }
+        let own = iterators.add(scope, name, cty.Value.bool(true), .Open)
+        for a in arguments { if a.name() == "for_each" { add_variables(mut iterators, scope, a.expression(), mut out) } }
+        for a in arguments { if a.name() == "labels" { add_variables(mut iterators, own, a.expression(), mut out) } }
+        for content in move contents {
+            let hcl.Block { body: next, .. } = move content
+            inside.push(WaitingBody { body: move next, scope: own, type_name: .Some(made.clone()), number })
+        }
+    }
+    // The first one comes out of the list first.
+    inside.reverse()
+    waiting.append_move(move inside)
+}
+
+/// Adds the variables of an expression that are not iterators.
+priv fn add_variables(mut iterators: hcl.Iterators, scope: hcl.IteratorScope, e: hcl.Expression, mut out: Vec<hcl.Traversal>) { for t in move e.variables() { if !iterators.has(scope, t.root) { out.push(move t) } } }
+
+/// The arguments of a dynamic block. None is required, so that the search finds
+/// as much as it can.
+priv fn dynamic_schema() -> hcl.BodySchema {
+    hcl.BodySchema {
+        attributes: [hcl.AttributeSchema { name: "for_each", required: false }, hcl.AttributeSchema { name: "labels", required: false }, hcl.AttributeSchema { name: "iterator", required: false }],
+        blocks: [hcl.BlockSchema { type_name: "content", label_names: [] }],
+    }
+}

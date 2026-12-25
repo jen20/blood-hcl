@@ -17,7 +17,7 @@ Go HCL and go-cty define what the results are, and the tests compare more than 1
 | `hcl.file` | decode a file to a struct in one call |
 | `hcl` | parse the native syntax and the JSON syntax, evaluate expressions, decode bodies, and write diagnostics |
 | `hcl.write` | edit and format files, and write values and structs as source |
-| `hcl.ext` | add `try`, `can`, `convert`, type expressions, and functions that a file declares |
+| `hcl.ext` | add dynamic blocks, `try`, `can`, `convert`, type expressions, and functions that a file declares |
 | `cty` | work with types and values, convert them, and read and write them as JSON |
 | `cty.stdlib` | give expressions functions such as `upper`, `merge`, `format` and `regex` |
 | `cty.msgpack` | read and write values as MessagePack |
@@ -166,6 +166,40 @@ fn read_rules(src: [u8]) -> cty.Value from {} fails { hcl.Diagnostics } {
     spec.decode(move body, hcl.EvalContext.new()).get()?
 }
 ```
+
+## Dynamic blocks
+
+A file can make blocks from the elements of a collection:
+
+```hcl
+dynamic "rule" {
+  for_each = ports
+  labels   = [rule.key]
+  content {
+    port = rule.value
+  }
+}
+```
+
+`hcl.ext.expand` wraps a body, and then each decode sees the blocks that the dynamic blocks make:
+
+```blood
+@derive(hcl.Decode)
+struct Rule { @hcl.Decode(label) name: str, port: u16 }
+
+@derive(hcl.Decode)
+struct Firewall { @hcl.Decode(block) rule: Vec<Rule> }
+
+/// Decodes a file that can make rules with dynamic blocks.
+fn read_firewall(src: [u8], ports: cty.Value) -> Firewall from {} fails { hcl.Diagnostics } {
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("ports", ports.clone())
+    let body = hcl.parse(src, "main.hcl").get()?
+    hcl.decode<Firewall, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(hcl.ext.expand(move body), hcl.EvalContext.of(move variables)).get()?
+}
+```
+
+If `ports` is the map `{ ssh = 22, web = 443 }`, there are two rules.
 
 ## Functions that a file declares
 
@@ -524,7 +558,7 @@ These are the differences from the package `gocty`.
 - Two parts can need the same required attribute. In Go, the attribute then gives the error "Missing required argument" also if it is there.
 - A map of blocks with several labels has its implied type also if there are no blocks. In Go, the empty map then has only one level.
 - The source range of a label in a map or an object of blocks is that of the label. Go gives the range of another label.
-- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks. Go shows all of these.
+- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks, or if a label can come from a marked collection. Go shows all of these.
 - A constant has no source range. Go gives a range in a file with the name `<unknown>`.
 - The type of a value never has optional attributes. In Go, the type of an empty list, map or set of blocks keeps them.
 - A value that does not agree with the limits of `Spec.refine` gives an error. Go panics.
@@ -543,11 +577,11 @@ These are the differences from the package `gohcl`.
 - A field of the type `hcl.Attribute` is a required attribute. In Go, `*hcl.Attribute` is always optional. `Option<hcl.Attribute>` is the same as in Go.
 - If there is an error, the result has all the diagnostics but no struct. Go gives a struct with the parts that did decode.
 - The diagnostics about the body itself come first, then those of the attributes, and then those of the blocks, each in the order of the fields. In Go, the order is random.
-- A field cannot hold a body, because the body can be of any kind. It holds a `KeptBody`, and `KeptBodies.take` of the same result gives the body.
+- A field cannot hold a body, because the body can be of any kind. It holds a `KeptBody`, and `KeptBodies.take` of the same result gives the body. If the body can have dynamic blocks, decode with `hcl.decode_in`.
 - A field with `body` needs a copy of the whole body. If each level of a deep struct has one, the time is quadratic.
 - A range for something that is not there is none, or the place where it is missing if the field is not an `Option`. Go gives a range without a file.
 - A value with marks gives an error, except for a field of the type `cty.Value`, which keeps them. The reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
-- A body with marks or an unknown body gives the error "Unsuitable body", because a struct has no marks and cannot be unknown. Only a body from an extension, such as dynamic blocks, can be so. Go ignores both, so the marks are lost. `Merged` is unknown if one of its bodies is, and has the marks of all of them.
+- A body with marks or an unknown body gives the error "Unsuitable body", because a struct has no marks and cannot be unknown. Only a body from an extension can be so, for example the content of a dynamic block with a marked or an unknown `for_each`. Go ignores both, so the marks are lost. `Merged` is unknown if one of its bodies is, and has the marks of all of them.
 - A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. Do not derive `Eq` or `Show` for such a struct: the derived `==` and the text call themselves for each level, so a deep value can overflow the stack. A copy and the release of the value are safe. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
 - The struct for a `remain` or `body` field cannot have a label, because only a block has labels. In Go, the field for the label stays as it was.
 - If a block field is optional and the body has no such block, the field has its default, also if the default has blocks.
@@ -656,6 +690,24 @@ These differences are between `File.from_struct`, `File.set_contents` and `File.
 - `hcl.ext.WithFunctions` adds the functions to those of a caller, which chooses their names. In Go, they are values of the type `function.Function`.
 - If the type in a call of `convert` has an error, only the errors of the type are in the result. If the value has errors too, only those of the value are. Go gives both.
 - `try` and `can` look at each part of a result to find something unknown. If each of many nested calls adds a level to the value, the time grows with the square of the number of calls, as for all functions.
+
+#### Dynamic blocks
+
+- `hcl.ext.expand` is `dynblock.Expand`, but it takes no context. The values of `for_each` and `labels` come from the context and the functions that the caller gives to the decoder, so they are the same for the whole decode. A decoder that is not a specification reads the bodies with `hcl.Reading`, and evaluates the attributes with `Reading.context`. In another context, an attribute that uses an iterator gives the error "Missing iterators".
+- The rest of a partial read does not repeat the errors for blocks of the types that the read took, and it does not have the attributes that the read took. Go gives both again. This is a fix of `swift-hcl`.
+- A dynamic block of a type that the schema does not name gives an error that suggests a similar type, as a static block does. Go gives no suggestion. This is a fix of `swift-hcl`.
+- `hcl.ext.expand_with` takes one check of the collections, a type with the trait `ForEachCheck`. The check does not get the context.
+- No diagnostic has the contents of a marked collection. The iterator values have no marks, as in Go, but diagnostics hide them, and also the labels that come from them. Go shows them.
+- To read several files, expand each body and merge the results. If you expand a merged body and read it in parts, blocks that the first read left can come in another order than the files.
+- `dynamic_variables` is `VariablesHCLDec`, and `ExpandVariablesHCLDec` with `ExpansionOnly`. `variables_in_blocks` is for `WalkVariables` and `WalkExpandVariables`. It asks the caller for the schema of each body. The list also has the variables of a block that `Spec.block_attributes` reads. Go leaves them out, so a decode with only the listed variables fails.
+- A struct or a caller can keep a body or an expression from a dynamic block for later. It then needs the iterators of the read that gave it. So use `hcl.decode_in` or `Spec.decode_in` with one `Reading` for all of these. With another reading, the result is the error "Missing iterators". In Go, the body has its context.
+- Each element gets a copy of the content, and each iterator has a copy of its element. In Go, the elements share them.
+
+#### Transforms of bodies
+
+- `transform_bodies` is `transform.Deep`. For `transform.Shallow`, call the transformer. A `TransformerPair` is a `transform.Chain` of two.
+- A transformer gives a body of the type that it takes. For the bodies with diagnostics of Go, use the type `Reported`: `Reported.invalid` is `NewErrorBody`, and `Reported.report` is `BodyWithDiagnostics`.
+- A transformed body tells that it is unknown, and gives its marks. In Go, a transform hides this, so an unknown dynamic block gives one block with unknown attributes.
 
 ### `hclfmt`
 

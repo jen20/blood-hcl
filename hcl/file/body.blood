@@ -27,6 +27,23 @@ impl hcl.AnyBody for FileBody {
     fn is_unknown(b: FileBody) -> bool { match b { .Native(body) => body.is_unknown(), .Json(body) => body.is_unknown() } }
 
     fn value_marks(b: FileBody) -> cty.Marks { match b { .Native(body) => body.value_marks(), .Json(body) => body.value_marks() } }
+
+    fn prepare(mut b: FileBody, schema: hcl.BodySchema, partial: bool, move answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> {
+        match move b {
+            .Native(body) => {
+                let questions = hcl.AnyBody.prepare<hcl.Body>(mut body, schema, partial, move answers, mut iterators)
+                b = .Native(move body)
+                questions
+            },
+            .Json(body) => {
+                let questions = hcl.AnyBody.prepare<hcl.JsonBody>(mut body, schema, partial, move answers, mut iterators)
+                b = .Json(move body)
+                questions
+            },
+        }
+    }
+
+    fn hides_labels(b: FileBody) -> bool { match b { .Native(body) => body.hides_labels(), .Json(body) => body.hides_labels() } }
 }
 
 priv fn content_in_file<B: hcl.AnyBody + InFile>(move body: B, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<FileBody>> from { body } {

@@ -1,0 +1,92 @@
+/// Decodes of dynamic blocks to structs, and of the bodies that they keep.
+namespace hcl.ext
+
+@derive(hcl.Decode)
+priv struct Rule { @hcl.Decode(label) name: str, port: i64 = 0, @hcl.Decode(block, name: "rule") rules: Vec<Rule> }
+
+@derive(hcl.Decode)
+priv struct Rules { @hcl.Decode(block, name: "rule") all: Vec<Rule> }
+
+@derive(hcl.Decode)
+priv struct Lazy { formula: hcl.Expression, @hcl.Decode(remain) rest: hcl.KeptBody }
+
+@derive(hcl.Decode)
+priv struct LazyAll { @hcl.Decode(block, name: "rule") all: Vec<Lazy> }
+
+priv fn rule_of(collection: str, content: str) -> str { "dynamic \"rule\" {\n for_each = $collection\n labels = [\"r-$${rule.key}\"]\n content {\n$content\n }\n}\n" }
+
+priv fn all_messages(d: hcl.Diagnostics) -> Vec<str> { ["$x" for x in d.items] }
+
+test "a struct decodes nested dynamic blocks of both syntaxes" {
+    let ctx = context_with([("ports", "n:80 n:443 [2]")])?
+    let native = rule_of("ports", "  port = rule.value\n${rule_of("[rule.value + 1]", "  port = rule.value")}")
+    let json = "{\"dynamic\": {\"rule\": {\"for_each\": \"$${ports}\", \"labels\": [\"r-$${rule.key}\"], \"content\": {\"port\": \"$${rule.value}\", \"dynamic\": {\"rule\": {\"for_each\": [\"$${rule.value + 1}\"], \"labels\": [\"r-$${rule.key}\"], \"content\": {\"port\": \"$${rule.value}\"}}}}}}}"
+    let bodies: Vec<hcl.file.FileBody> = [.Native(parsed(native)?), .Json(hcl.parse_json(std.bytes.of_str(json), "f").get()?)]
+    let made: Rules = hcl.decode<Rules, Expanded<hcl.Merged<hcl.file.FileBody>, AnyCollection>>(expand(hcl.Merged.new(move bodies)), ctx).get()?
+    assert ["${r.name} ${r.port} ${r.rules[0].name} ${r.rules[0].port}" for r in made.all] == ["r-0 80 r-0 81", "r-1 443 r-0 444", "r-0 80 r-0 81", "r-1 443 r-0 444"]
+}
+
+priv fn rule_errors(collection: str, content: str, ctx: hcl.EvalContext) -> Vec<str> from {} fails { hcl.Diagnostics } {
+    let d = hcl.decode<Rules, Expanded<hcl.Body, AnyCollection>>(expand(parsed(rule_of(collection, content))?), ctx)
+    if d.value.is_some() == d.diagnostics.has_errors() { return ["a value and errors do not agree"] }
+    all_messages(d.diagnostics)
+}
+
+test "a struct refuses blocks from a marked or an unknown collection" {
+    let ctx = context_with([("secret", "n:80 <zebra> mark/m"), ("unknown", "number list unknown"), ("both", "number list unknown mark/m"), ("part", "n:80 mark/m [1]")])?
+    // The error is at the dynamic block, and no message has the text "zebra".
+    let marked = "f:1,1-15: Unsuitable body; The body must not have marks."
+    let unknown = "f:1,1-15: Unsuitable body; The body must be known."
+    let marked_value = "Unsuitable value type; Unsuitable value: the value must not have marks."
+    assert rule_errors("secret", "  port = rule.value", ctx)? == [marked.clone(), "f:5,10-20: $marked_value"]
+    let nested = rule_errors("secret", "  port = rule.value.zebr\n${rule_of("[1]", "  port = rule.value")}", ctx)?
+    assert nested[0] == marked && !std.text.join(nested, " ").contains("zebra")
+    // A mark on one element is not a mark on the body.
+    assert rule_errors("part", "  port = rule.value", ctx)? == ["f:5,10-20: $marked_value"]
+    for (collection, first) in [("unknown", unknown), ("both", marked)] {
+        // Without this label, the label is the error, because its value is not known.
+        let text = rule_of(collection, "  port = rule.value").replace("r-$${rule.key}", "r")
+        let d = hcl.decode<Rules, Expanded<hcl.Body, AnyCollection>>(expand(parsed(text)?), ctx)
+        assert d.value.is_none() && all_messages(d.diagnostics)[0] == first && d.diagnostics.items.len() == 2
+        assert rule_errors(collection, "  port = 1", ctx)? == ["f:3,12-27: Invalid dynamic block label; This value is not known yet. The value of a label must be known at once."]
+    }
+}
+
+test "a specification takes the same blocks" {
+    let ctx = context_with([("secret", "n:80 <zebra> mark/m"), ("unknown", "number list unknown"), ("both", "number list unknown mark/m")])?
+    let spec = hcl.Spec.block_list("rule", hcl.BlockCount {}, hcl.Spec.object([("name", hcl.Spec.label(0, "name")), ("port", hcl.Spec.attribute("port", .Number))]))
+    let decoded_from: Vec<str> = []
+    for collection in ["secret", "unknown", "both"] {
+        let text = rule_of(collection, "  port = rule.value").replace("r-$${rule.key}", "r")
+        let hcl.Outcome { value, diagnostics } = spec.decode(expand(parsed(text)?), ctx)
+        assert diagnostics.items.len() == 0
+        decoded_from.push(program_for(value.as_view())?)
+    }
+    // As in Go, a list with a block from an unknown collection is unknown.
+    let unknown = "string number object/name,port list unknown"
+    assert decoded_from == ["s:r n:80 mark/m <name,port> mark/m [1]", unknown.clone(), unknown]
+}
+
+test "kept bodies and expressions decode with the same reading" {
+    let ctx = context_with([("ports", "n:80 n:443 [2]")])?
+    let text = "dynamic \"rule\" {\n for_each = ports\n content {\n  formula = rule.value + 1\n  port = rule.value\n  dynamic \"rule\" {\n   for_each = [rule.value + 5]\n   labels = [\"x\"]\n   content {\n    port = rule.value\n   }\n  }\n }\n}\n"
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let hcl.DecodedStruct { value, kept, .. } = hcl.decode_in<LazyAll, Expanded<hcl.Body, AnyCollection>, hcl.NoFunctions>(expand(parsed(text)?), mut reading)
+    let made = value ?? { assert false; return }
+    let spec = hcl.Spec.object([("port", hcl.Spec.attribute("port", .Number)), ("rule", hcl.Spec.block_list("rule", hcl.BlockCount {}, hcl.Spec.tuple([hcl.Spec.label(0, "name"), hcl.Spec.attribute("port", .Number)])))])
+    let found: Vec<str> = []
+    let actions = hcl.NoActions {}
+    for one in made.all {
+        assert one.formula.decode<i64>(ctx).diagnostics.items[0].summary == "Missing iterators"
+        let n: Option<i64> = one.formula.decode<i64>(reading.context()).value
+        let body = kept.take(one.rest) ?? { assert false; return }
+        // Another reading does not have the iterators, also not after it has some.
+        let wrong = spec.decode(body.clone(), ctx).diagnostics
+        assert ["${d.summary}" for d in wrong.items].contains("Missing iterators")
+        let other = hcl.Reading.new(ctx, hcl.NoFunctions {})
+        let _ = hcl.decode_in<Rules, Expanded<hcl.Body, AnyCollection>, hcl.NoFunctions>(expand(parsed(rule_of("[1, 2, 3]", "  port = rule.value"))?), mut other)
+        assert ["${d.summary}" for d in spec.decode_in(body.clone(), mut other, mut actions).diagnostics.items].contains("Missing iterators")
+        found.push("${n ?? 0} ${program_for(spec.decode_in(move body, mut reading, mut actions).get()?.as_view())?}")
+    }
+    assert found == ["81 n:80 s:x n:85 (2) [1] <port,rule>", "444 n:443 s:x n:448 (2) [1] <port,rule>"]
+}

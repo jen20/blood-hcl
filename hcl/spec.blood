@@ -320,12 +320,18 @@ pub trait SpecActions {
 
     /// Checks the value for a [[Spec.validate]]. A diagnostic without a subject
     /// gets the source of the value.
+    ///
+    /// The decoder does not change the text of the diagnostics. So the text must
+    /// not have contents of the value if it has marks.
     fn validate(mut _a: Self, _name: str, _v: cty.Value) -> Diagnostics from {} { Diagnostics.new() }
 
     /// Decodes the expression of an attribute whose type is the capsule type with
     /// this name, or gives none if the decoder must evaluate it as any other. This
     /// is what the package `customdecode` of Go does. For example, it can keep a
     /// copy of the expression in a table and give a capsule with the index.
+    ///
+    /// The decoder does not change the text of the diagnostics. So the text must
+    /// not have contents of values with marks, such as the variables of the context.
     fn decode_expression(mut _a: Self, _type_name: str, _e: Expression, _ctx: EvalContext) -> Option<Outcome<cty.Value>> from {} { .None }
 }
 

@@ -60,6 +60,7 @@ func main() {
 		"integers.tsv":       integers,
 		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
+		"msgpack.tsv":        messagePack,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,
 		"primitives.tsv":     primitives,

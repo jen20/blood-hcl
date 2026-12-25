@@ -1,0 +1,68 @@
+/// The type of MessagePack that comes with no type.
+namespace cty.msgpack
+
+/// The reason why bytes imply no type.
+@derive(Eq)
+pub struct FormatError { pub message: str }
+
+impl std.Show for FormatError {
+    fn show(e: FormatError, mut out: str) { out.push(e.message) }
+}
+
+/// An array or map whose types the loop reads.
+priv struct OpenType { is_map: bool, count: u64, names: Vec<str>, types: Vec<cty.Type> }
+
+/// The type that the structure of the bytes implies.
+///
+/// A string, number or bool gives the type of the same name. An array gives a tuple
+/// type, and a map gives an object type. If a map has a key more than once, the last
+/// one counts. Nil and unknown values give the dynamic type, because they have no
+/// type here. The bytes must be exactly one value.
+pub fn implied_type(bytes: [u8]) -> cty.Type fails { FormatError } {
+    let r = msgpack.Reader.with_options(bytes, reader_options()) ?? { fail FormatError { message: "the input is too long" } }
+    let ty = read_type(mut r) catch { e => { let Problem { message } = move e; fail FormatError { message: move message } } }
+    if !r.is_empty() { fail FormatError { message: "extra bytes after msgpack value" } }
+    ty
+}
+
+priv fn read_type(mut r: msgpack.Reader) -> cty.Type from {} fails { Problem } {
+    let open: Vec<OpenType> = []
+    while true {
+        let done: Option<cty.Type> = .None
+        // As in Go, binary data has no type.
+        if (r.peek_kind() ?? .Nil) is .Bin { fail problem("binary data has no type") }
+        match next_item(mut r) {
+            .Nil | .Extension { .. } => { done = .Some(.Dynamic) },
+            .Bool(_) => { done = .Some(.Bool) },
+            .Int(_) | .Uint(_) | .Float(_) => { done = .Some(.Number) },
+            .Text(_) => { done = .Some(.String) },
+            .Array(n) => open.push(OpenType { is_map: false, count: n, names: [], types: [] }),
+            .Map(n) => open.push(OpenType { is_map: true, count: n, names: [], types: [] }),
+            .Bad(e) => fail problem(e),
+        }
+        while true {
+            if move done is .Some(ty) {
+                if open.len() == 0 { return ty }
+                open[open.len() - 1].types.push(move ty)
+            }
+            let last = open.len() - 1
+            if open[last].types.len() < open[last].count { break }
+            done = .Some(closed_type(open.pop() ?? { break }))
+        }
+        let last = open.len() - 1
+        if open[last].is_map { open[last].names.push(cty.normalize_bytes(read_text(mut r, OBJECT_KEY)?)) }
+    }
+    .Dynamic
+}
+
+priv fn closed_type(move t: OpenType) -> cty.Type {
+    let OpenType { is_map, names, types, .. } = move t
+    if !is_map { return .Tuple(move types) }
+    let pairs = Vec.with_capacity<(str, cty.Type)>(types.len())
+    for ty in move types {
+        let name = ""
+        std.mem.swap(mut names[pairs.len()], mut name)
+        pairs.push((move name, move ty))
+    }
+    cty.Type.object(move pairs)
+}

@@ -1,0 +1,6 @@
+/// The type of a value where the type is dynamic, as JSON.
+namespace cty.msgpack
+
+priv fn type_from_json(json: [u8]) -> cty.Type from {} fails { Problem } {
+    cty.Type.from_json(json) catch { e => fail problem(e.message) }
+}

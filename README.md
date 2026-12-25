@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It writes diagnostics as text with the source lines and the variables. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It writes diagnostics as text with the source lines and the variables. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -124,6 +124,19 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The empty tuple type is always `["tuple",[]]`. Go writes `["tuple",null]` if the type was made from a nil slice.
 - A capsule has no JSON, because its data is in a table of the caller. A capsule value gives an error with its path, and so does JSON other than null for a capsule type. Go writes and reads the data itself. Use `Value.transform` to replace the capsules first.
 - For a capsule type in the type of an object or tuple, the error is "type not allowed" and the name of the type. In Go, it also has the names of Go functions in front.
+
+### MessagePack
+
+- A tuple or object with a wrong number of elements, a map with a key that is not a string, and a list, map or set with elements of different types give an error. Go accepts some of this input, and gives a value that does not have its type, or it panics.
+- An array or map that is longer than the rest of the input gives an error with the path of the array or map. In Go, the error has the path of the first missing element, and Go can first use gigabytes of memory for a false length.
+- `implied_type` gives an error if the input ends in the length of an array or map. Go ignores this error, and gives the dynamic type.
+- In one input, the lengths of unknown lists make at most 1024 unknown elements in all. After that, such a list stays unknown, but its length is known.
+- An unknown refinement and its value have no effect. Go does not skip the value, and reads it as the next refinement.
+- Refinements that do not agree with each other or with the type, and a bound that is not a number, give an error. Go panics.
+- An infinite bound that says nothing goes away. Go keeps it.
+- A null, unknown or empty value of an object type with optional attributes has the type without them. In Go, the type of the value still has them.
+- The type of an empty tuple in a dynamic value is always `["tuple",[]]`. Go writes `["tuple",null]` if the Go slice of the types is `nil`. Both forms can be read.
+- In the path of an error of `encode`, the key of a step into a set is an unknown value of the dynamic type. In Go, it is the element.
 
 ### Native syntax
 

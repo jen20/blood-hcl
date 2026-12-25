@@ -1,0 +1,44 @@
+/// Tests of decodes to the structs of a caller.
+namespace hcl
+
+@derive(Decode)
+priv struct Check { @hcl.Decode(label) kind: str, path: str = "/", @hcl.Decode(skip) seen: u64 = 7 }
+
+@derive(Decode)
+priv struct Service {
+    @hcl.Decode(label) name: str,
+    port: u16,
+    host: str = "localhost",
+    note: Option<str>,
+    @hcl.Decode(block, name: "check") checks: Vec<Check>,
+    @hcl.Decode(block) backup: Option<Check>,
+    @hcl.Decode(label_range: "name") name_place: Range,
+    @hcl.Decode(value_range: "note") note_place: Option<Range>,
+}
+
+@derive(Decode)
+priv struct Services { @hcl.Decode(block, name: "service") all: Vec<Service>, @hcl.Decode(remain) others: Map<str, i64> }
+
+/// A struct that contains itself in both ways.
+@derive(Decode)
+priv struct Tree { value: i64 = 0, @hcl.Decode(block) child: Vec<Tree>, @hcl.Decode(block) next: Option<Box<Tree>> }
+
+priv fn config(source: str) -> Body { parse(std.bytes.of_str(source).view_of(), "a.hcl").value }
+
+test "a body decodes to a struct" {
+    let made: Services = decode<Services, Body>(config("service \"web\" {\n  port = \"80\"\n  check \"http\" {\n    path = \"/up\"\n  }\n  check \"tcp\" {}\n}\nretries = 1 + 2\n"), EvalContext.new()).get()?
+    assert made.all.len() == 1
+    assert made.all[0].name == "web" && made.all[0].port == 80 && made.all[0].host == "localhost"
+    assert made.all[0].note.is_none() && made.all[0].backup.is_none() && made.all[0].note_place.is_none()
+    assert made.all[0].checks.len() == 2
+    assert made.all[0].checks[0].path == "/up" && made.all[0].checks[1].path == "/" && made.all[0].checks[1].kind == "tcp"
+    assert made.all[0].checks[0].seen == 7
+    assert made.others.lookup_str("retries") == .Some(3)
+}
+
+test "a struct can contain itself" {
+    let made: Tree = decode<Tree, Body>(config("value = 1\nchild {\n  value = 2\n  next {\n    value = 3\n  }\n}\nchild {\n  value = 4\n}\n"), EvalContext.new()).get()?
+    assert made.value == 1 && made.child.len() == 2 && made.next.is_none()
+    assert made.child[0].value == 2 && made.child[1].value == 4
+    assert made.child[0].next is .Some(_)
+}

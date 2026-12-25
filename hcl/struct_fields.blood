@@ -1,0 +1,336 @@
+/// How the decoder makes structs from bodies, and the functions that the derive
+/// of [[Decode]] calls for each field.
+///
+/// A function for a field gives none if there is no value for it: because of an
+/// error, or because a field with a default keeps the default. The derive calls
+/// [[finish_struct]] after all of the fields, and it fails if there was an error.
+/// So all the diagnostics of the fields come together.
+namespace hcl
+
+/// The structs that the blocks in a body gave, for the fields with blocks of the
+/// same type as the struct around them.
+pub struct OwnBlocks<T> {
+    /// For each such field, its reader and its blocks. The last one is that of the
+    /// first field.
+    priv groups: Vec<OwnGroup<T>>,
+}
+
+priv struct OwnGroup<T> { reader: u64, values: Vec<T>, problems: u64, failed: bool }
+
+/// The struct from one body, or none if there is an error.
+priv struct MadeStruct<T> { value: Option<T>, problems: u64, failed: bool }
+
+/// Makes the struct for each of the bodies, whose plan is that of the type. If
+/// one of them has an error, the result is none. The decoder notes the
+/// diagnostics of all of them as those of the current struct.
+///
+/// This calls itself through [[Decode.from_body]], but only for other types.
+priv fn structs_from<T: Decode + std.Storable>(mut d: StructDecoder, move roots: Vec<u64>) -> Option<Vec<T>> from {} {
+    if roots.len() == 0 { return .Some([]) }
+    let own = d.bodies[roots[0]].plan
+    let order = same_type_bodies(d, own, roots)
+    // The struct of a body is here until the body around it needs it. The blocks
+    // of one body are together, and the last one is at the end.
+    let done: Vec<MadeStruct<T>> = []
+    let outer = (d.at, d.found, d.failed)
+    while (try order.pop()) is .Ok(at) {
+        let blocks: OwnBlocks<T> = OwnBlocks { groups: [] }
+        let r = d.planner.plans[own].readers.len()
+        while r > 0 {
+            r = r - 1
+            if d.planner.plans[own].readers[r].plan != own || d.bodies[at].repeated.contains(r) { continue }
+            let n = d.bodies[at].blocks[r].len()
+            let (group, others) = take_group<T>(mut d.problems, move done, r, n)
+            blocks.groups.push(move group)
+            done = move others
+        }
+        d.at = at
+        d.found = d.bodies[at].problems
+        d.failed = d.bodies[at].failed
+        let value = (try Decode.from_body<T>(mut d, mut blocks)).ok()
+        done.push(MadeStruct { value, problems: d.found, failed: d.failed })
+    }
+    d.at = outer.0
+    d.found = outer.1
+    d.failed = outer.2
+    let (all, _) = take_group<T>(mut d.problems, move done, 0, roots.len())
+    let OwnGroup { values, problems, failed, .. } = move all
+    note(mut d, problems, failed)
+    if failed { .None } else { .Some(move values) }
+}
+
+/// All the bodies of one type in the given ones, also at any depth through blocks
+/// of the same type. The bodies in a body come after it, the last one first.
+priv fn same_type_bodies(d: StructDecoder, own: u64, roots: [u64]) -> Vec<u64> from {} {
+    let order: Vec<u64> = []
+    let work: Vec<u64> = roots.to_vec()
+    while (try work.pop()) is .Ok(at) {
+        order.push(at)
+        for r in 0..d.planner.plans[own].readers.len() {
+            // As in Go, blocks that are there too often do not decode.
+            if d.planner.plans[own].readers[r].plan != own || d.bodies[at].repeated.contains(r) { continue }
+            for child in d.bodies[at].blocks[r] { work.push(child) }
+        }
+    }
+    order
+}
+
+/// Takes the last `n` structs, and gives the others back.
+priv fn take_group<T: Decode + std.Storable>(mut p: Problems, move done: Vec<MadeStruct<T>>, reader: u64, n: u64) -> (OwnGroup<T>, Vec<MadeStruct<T>>) from { done } {
+    let out: OwnGroup<T> = OwnGroup { reader, values: Vec.with_capacity(n), problems: 0, failed: false }
+    for _ in 0..n {
+        let MadeStruct { value, problems, failed } = done.pop() ?? { break }
+        out.problems = join_problems(mut p, problems, out.problems)
+        out.failed = out.failed || failed
+        if value is .Some(x) { out.values.push(x) }
+    }
+    out.values.reverse()
+    (move out, move done)
+}
+
+priv fn last_of<T: std.Storable>(move all: Vec<T>) -> Option<T> from { all } { (try all.pop()).ok() }
+
+/// Adds diagnostics to those of the current struct.
+priv fn note(mut d: StructDecoder, problems: u64, failed: bool) {
+    d.found = join_problems(mut d.problems, d.found, problems)
+    d.failed = d.failed || failed
+}
+
+priv fn note_error(mut d: StructDecoder, move error: Diagnostic) {
+    let list = new_problem(mut d.problems, move error)
+    note(mut d, list, true)
+}
+
+/// Fails if a field of the current struct has an error.
+pub fn finish_struct(d: StructDecoder) fails { NoStruct } { if d.failed { fail NoStruct {} } }
+
+/// The value of a field that must have one.
+pub fn field_value<T>(move found: Option<T>) -> T from { found } fails { NoStruct } { found ?? { fail NoStruct {} } }
+
+/// Changes `place` if there is a value for it.
+pub fn set_field<T>(mut place: T, move found: Option<T>) { if found is .Some(x) { place = x } }
+
+/// The place of an item that is missing in the current body.
+priv fn missing_place(d: StructDecoder) -> Range from {} { d.bodies[d.at].missing_item.clone() ?? nowhere().in_file("") }
+
+/// The place of an attribute among those of the current body.
+priv fn attribute_place(d: StructDecoder, slot: u64) -> Option<u64> { d.bodies[d.at].found[slot] }
+
+/// The value of an attribute. The slot is the number of attributes in the plan
+/// before this one.
+pub fn attribute_field<T: cty.Convertible>(mut d: StructDecoder, slot: u64, has_default: bool) -> Option<T> from {} {
+    let at = d.at
+    let .Some(i) = attribute_place(d, slot) else { return if has_default { .None } else { T.absent() } }
+    let made = value_from<T>(mut d.values[at][slot], d.bodies[at].attributes[i].expression, mut d.problems)
+    let problems = d.values[at][slot].problems
+    let failed = d.values[at][slot].failed
+    note(mut d, problems, failed)
+    made
+}
+
+priv fn no_expression() -> Expression { Expression.constant(cty.Value.null(.Dynamic), nowhere().in_file("")) }
+
+priv fn take_expression(mut d: StructDecoder, i: u64) -> Expression from {} {
+    let at = d.at
+    std.mem.replace(mut d.bodies[at].attributes[i].expression, no_expression())
+}
+
+/// The expression of an attribute. If there is none, this is an expression whose
+/// value is null.
+pub fn expression_field(mut d: StructDecoder, slot: u64, has_default: bool) -> Option<Expression> from {} {
+    if attribute_place(d, slot) is .Some(i) { return .Some(take_expression(mut d, i)) }
+    if has_default { .None } else { .Some(Expression.constant(cty.Value.null(.Dynamic), missing_place(d))) }
+}
+
+pub fn optional_expression_field(mut d: StructDecoder, slot: u64, has_default: bool) -> Option<Option<Expression>> from {} {
+    if attribute_place(d, slot) is .Some(i) { return .Some(.Some(take_expression(mut d, i))) }
+    if has_default { .None } else { .Some(.None) }
+}
+
+/// The attribute with its name and its places.
+pub fn whole_attribute_field(mut d: StructDecoder, slot: u64, _has_default: bool) -> Option<Attribute> from {} {
+    let .Some(i) = attribute_place(d, slot) else { return .None }
+    let Attribute { name, span, name_span, equals_span, .. } = d.bodies[d.at].attributes[i].clone()
+    .Some(Attribute { name, expression: take_expression(mut d, i), span, name_span, equals_span })
+}
+
+pub fn optional_whole_attribute_field(mut d: StructDecoder, slot: u64, has_default: bool) -> Option<Option<Attribute>> from {} {
+    let found = whole_attribute_field(mut d, slot, has_default)
+    if found.is_none() && has_default { .None } else { .Some(move found) }
+}
+
+/// A label of the block. As in Go, it is empty for a body that is not in a block.
+pub fn label_field(d: StructDecoder, slot: u64) -> Option<str> from {} {
+    let read = d.bodies[d.at]
+    .Some(if slot < read.labels.len() { read.labels[slot].text.clone() } else { "" })
+}
+
+/// What a field for a range can be about. The derive writes the number.
+priv const DEFINITION_RANGE: u64 = 0
+
+priv const TYPE_RANGE: u64 = 1
+
+priv const LABEL_RANGE: u64 = 2
+
+priv const ATTRIBUTE_RANGE: u64 = 3
+
+priv const NAME_RANGE: u64 = 4
+
+priv const VALUE_RANGE: u64 = 5
+
+/// The range, if the body has the item that it is about.
+pub fn optional_range_field(d: StructDecoder, about: u64, slot: u64) -> Option<Option<Range>> from {} {
+    let read = d.bodies[d.at]
+    if about <= LABEL_RANGE {
+        // Only the body of a block has a file here.
+        if !read.in_block || about == LABEL_RANGE && slot >= read.labels.len() { return .Some(.None) }
+        let span = if about == DEFINITION_RANGE { read.definition } else if about == TYPE_RANGE { read.type_span } else { read.labels[slot].span }
+        return .Some(.Some(span.in_file(read.filename)))
+    }
+    let .Some(i) = read.found[slot] else { return .Some(.None) }
+    let a = read.attributes[i]
+    .Some(.Some(if about == ATTRIBUTE_RANGE { a.range() } else if about == NAME_RANGE { a.name_range() } else { a.expression.range() }))
+}
+
+/// The same, but without the item this is the place where an item is missing.
+pub fn range_field(d: StructDecoder, about: u64, slot: u64) -> Option<Range> from {} {
+    if optional_range_field(d, about, slot) is .Some(.Some(r)) { return .Some(r) }
+    .Some(missing_place(d))
+}
+
+/// The structs for all blocks of a type. The reader is the number of types of
+/// blocks in the plan before this one.
+pub fn blocks_field<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64, has_default: bool) -> Option<Vec<T>> from {} {
+    let at = d.at
+    let children = std.mem.take(mut d.bodies[at].blocks[reader])
+    if children.len() == 0 && has_default { return .None }
+    structs_from<T>(mut d, move children)
+}
+
+/// The struct for the only block of a type, if there is one. There is an error if
+/// there are more.
+priv fn only_struct<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64) -> Option<T> from {} {
+    if has_repeated_block(mut d, reader) { return .None }
+    let at = d.at
+    let children = std.mem.take(mut d.bodies[at].blocks[reader])
+    let made = structs_from<T>(mut d, move children)
+    let .Some(all) = made else { return .None }
+    last_of<T>(move all)
+}
+
+/// Adds an error if there is more than one block for a field that takes one.
+priv fn has_repeated_block(mut d: StructDecoder, reader: u64) -> bool {
+    let read = d.bodies[d.at]
+    let .Some(place) = read.repeated.lookup(reader) else { return false }
+    let type_name = d.planner.plans[read.plan].types.names[reader]
+    let detail = "Only one $type_name block is allowed. Another was defined at ${definition_of(d.bodies[read.blocks[reader][0]])}."
+    let error = schema_error("Duplicate $type_name block", detail, .Some(place))
+    note_error(mut d, move error)
+    true
+}
+
+/// Adds an error if there is no block for a field that must have one.
+priv fn need_block(mut d: StructDecoder, reader: u64) {
+    let read = d.bodies[d.at]
+    if read.blocks[reader].len() > 0 { return }
+    let type_name = d.planner.plans[read.plan].types.names[reader]
+    let error = schema_error("Missing $type_name block", "A $type_name block is required.", read.missing_item.clone())
+    note_error(mut d, move error)
+}
+
+pub fn block_field<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64, has_default: bool) -> Option<T> from {} {
+    if !has_default { need_block(mut d, reader) }
+    only_struct<T>(mut d, reader)
+}
+
+pub fn optional_block_field<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64, has_default: bool) -> Option<Option<T>> from {} {
+    let found = only_struct<T>(mut d, reader)
+    if found.is_none() && has_default { .None } else { .Some(move found) }
+}
+
+pub fn boxed_block_field<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64, has_default: bool) -> Option<Box<T>> from {} {
+    match block_field<T>(mut d, reader, has_default) { .Some(x) => .Some(Box.new(x)), .None => .None }
+}
+
+pub fn optional_boxed_block_field<T: Decode + std.Storable>(mut d: StructDecoder, reader: u64, has_default: bool) -> Option<Option<Box<T>>> from {} {
+    match only_struct<T>(mut d, reader) { .Some(x) => .Some(.Some(Box.new(x))), .None => if has_default { .None } else { .Some(.None) } }
+}
+
+/// The structs for the blocks of the same type as the struct itself.
+pub fn own_blocks_field<T: Decode + std.Storable>(mut d: StructDecoder, mut own: OwnBlocks<T>, reader: u64, has_default: bool) -> Option<Vec<T>> from {} {
+    if has_repeated_block(mut d, reader) { return .None }
+    // `take` and not `pop`: the result of `pop` borrows `own` for the compiler.
+    let last = own.groups.len() - 1
+    let values = std.mem.take(mut own.groups[last].values)
+    let problems = own.groups[last].problems
+    let failed = own.groups[last].failed
+    own.groups.truncate(last)
+    note(mut d, problems, failed)
+    if values.len() == 0 && has_default { .None } else { .Some(move values) }
+}
+
+/// The struct for the only block of the same type as the struct itself.
+pub fn own_block_field<T: Decode + std.Storable>(mut d: StructDecoder, mut own: OwnBlocks<T>, reader: u64, has_default: bool) -> Option<Option<Box<T>>> from {} {
+    let .Some(all) = own_blocks_field<T>(mut d, mut own, reader, has_default) else { return .None }
+    match last_of<T>(move all) { .Some(x) => .Some(.Some(Box.new(x))), .None => .Some(.None) }
+}
+
+/// The place of the rest of the current body, or of all of it.
+priv fn used_body(d: StructDecoder, whole: bool) -> Option<u64> { if whole { d.bodies[d.at].whole } else { d.bodies[d.at].rest } }
+
+/// The number of the body for [[KeptBodies]].
+pub fn kept_body_field(d: StructDecoder, whole: bool) -> Option<KeptBody> { if used_body(d, whole) is .Some(id) { .Some(KeptBody { id }) } else { .None } }
+
+/// Makes another struct from the body.
+pub fn body_field<T: Decode + std.Storable>(mut d: StructDecoder, whole: bool) -> Option<T> from {} {
+    let .Some(i) = used_body(d, whole) else { return .None }
+    let roots: Vec<u64> = [i]
+    let made = structs_from<T>(mut d, move roots)
+    let .Some(all) = made else { return .None }
+    last_of<T>(move all)
+}
+
+/// The attributes of the body.
+pub fn body_attributes_field(mut d: StructDecoder, whole: bool) -> Option<Vec<Attribute>> from {} {
+    let .Some(i) = used_body(d, whole) else { return .None }
+    let problems = d.bodies[i].problems
+    let failed = d.bodies[i].failed
+    note(mut d, problems, failed)
+    .Some(std.mem.take(mut d.bodies[i].attributes))
+}
+
+/// The attributes of the body by their names.
+pub fn body_attribute_map_field(mut d: StructDecoder, whole: bool) -> Option<Map<str, Attribute>> from {} {
+    let .Some(all) = body_attributes_field(mut d, whole) else { return .None }
+    let out: Map<str, Attribute> = .new()
+    for a in move all { out.insert(a.name.clone(), move a) }
+    .Some(move out)
+}
+
+/// The expressions of the attributes of the body by their names.
+pub fn body_expression_map_field(mut d: StructDecoder, whole: bool) -> Option<Map<str, Expression>> from {} {
+    let .Some(all) = body_attributes_field(mut d, whole) else { return .None }
+    let out: Map<str, Expression> = .new()
+    for a in move all {
+        let Attribute { name, expression, .. } = move a
+        out.insert(move name, move expression)
+    }
+    .Some(move out)
+}
+
+/// The values of the attributes of the body by their names.
+pub fn body_values_field<T: cty.Convertible>(mut d: StructDecoder, whole: bool) -> Option<Map<str, T>> from {} {
+    let .Some(i) = used_body(d, whole) else { return .None }
+    let .Some(all) = body_attributes_field(mut d, whole) else { return .None }
+    let out: Map<str, T> = .new()
+    let slot: u64 = 0
+    for a in move all {
+        let made = value_from<T>(mut d.values[i][slot], a.expression, mut d.problems)
+        let problems = d.values[i][slot].problems
+        let failed = d.values[i][slot].failed
+        note(mut d, problems, failed)
+        if made is .Some(x) { out.insert(a.name.clone(), x) }
+        slot = slot + 1
+    }
+    .Some(move out)
+}

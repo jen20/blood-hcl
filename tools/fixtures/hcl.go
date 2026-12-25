@@ -44,6 +44,7 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                      hclDiagnostics,
 		"tree.tsv":                             hclTree,
 		"specs.tsv":                            hclSpecs,
+		"decode.tsv":                           hclDecode,
 		"json.tsv":                             hclJSON,
 		"json_bodies.tsv":                      hclJSONBodies,
 		"json_specs.tsv":                       hclJSONSpecs,

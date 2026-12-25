@@ -166,6 +166,12 @@ The decoder works on any `AnyBody`, and has two parts:
 1. `read_all_bodies` reads a body and all the bodies in it. A `BodyPlan` gives the schema for one body, and names the plans for the blocks in it by their index. So the plan of a struct that contains itself can name itself. The result is a flat list, where a body comes before the bodies in it. This part does not know what a specification is, and `@derive(hcl.Decode)` uses it too.
 2. A loop from the last body to the first one makes the values. So the results of the blocks are ready before the body that contains them.
 
+For `@derive(hcl.Decode)`, each struct type has one plan. The derive writes three functions for a type: one gives its name, one adds its fields to a plan, and one makes the struct from a body that was read. The trait is not generic, because Blood 0.0.22 cannot derive a generic trait. So a function of the trait does not know the kind of the body or the functions of the caller. The decoder thus evaluates all attributes and converts them to their types before the first struct. A field cannot have a body as its value for the same reason, so it holds the number of one.
+
+The attributes of a struct convert with the trait `cty.Convertible`, which works in both directions. It has a derive too, for objects.
+
+A test cannot hold code that the compiler refuses. The script `refusals/run.sh` thus compiles wrong uses of the two derives, and compares the messages.
+
 A specification is a flat table of nodes, as an expression is. A node names the nodes in it by their index. A function that puts one specification into another adds a node to the same table. If several specifications become one, the largest table stays where it is, so deep nesting costs no more than flat text.
 
 A value of Blood cannot keep a function. So a specification has the names of functions, and the trait `SpecActions` runs them.
@@ -202,7 +208,11 @@ Code that follows the nesting of its input must not call itself, directly or thr
 
 A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator permits 1,000 active bodies, because a function that calls itself never ends, and each active call can hold a copy of a large value. More of them end the whole evaluation with one diagnostic. A function such as `try` cannot catch it: if each level tried two calls, the evaluation would need 2^1,000 of them. Calls in the arguments of other calls do not count.
 
-A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
+A struct that contains itself is a special case for `@derive(hcl.Decode)`. If it contains itself directly, as `Vec<Self>` or `Option<Box<Self>>` blocks, it decodes without recursion. The decoder lists the bodies of this type, and makes the structs from the last one to the first one. A finished struct waits in a `Vec` until the body around it needs it. For a block of another type, the decoder calls itself, but only as many times as there are types in the program.
+
+A cycle through several types has no such limit. The decoder would need one list with structs of different types, and Blood has no type for that. So the derive refuses each other way in which a struct contains itself, with a message that names the field. `cty.Convertible` refuses each struct that contains itself, because the type of its value is infinite.
+
+The automatic release and `.clone()` of a value do not use the stack for each level. The derived `==` does, so do not derive `Eq` for a struct that contains itself.
 
 The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. The parser of `regex` is recursive too, but it refuses groups that nest more than about 30 deep. `cty.stdlib` reads each pattern itself without recursion, and gives `regex` a pattern without the groups that change nothing.
 

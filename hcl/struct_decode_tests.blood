@@ -1,0 +1,135 @@
+/// Tests of decodes to the structs of a caller.
+namespace hcl
+
+@derive(Decode)
+priv struct Check { @hcl.Decode(label) kind: str, path: str = "/", @hcl.Decode(skip) seen: u64 = 7 }
+
+@derive(Decode)
+priv struct Service {
+    @hcl.Decode(label) name: str,
+    port: u16,
+    host: str = "localhost",
+    note: Option<str>,
+    @hcl.Decode(block, name: "check") checks: Vec<Check>,
+    @hcl.Decode(block) backup: Option<Check>,
+    @hcl.Decode(label_range: "name") name_place: Range,
+    @hcl.Decode(value_range: "note") note_place: Option<Range>,
+}
+
+@derive(Decode)
+priv struct Services { @hcl.Decode(block, name: "service") all: Vec<Service>, @hcl.Decode(remain) others: Map<str, i64> }
+
+/// A struct that contains itself in both ways.
+@derive(Decode)
+priv struct Tree { value: i64 = 0, @hcl.Decode(block) child: Vec<Tree>, @hcl.Decode(block) next: Option<Box<Tree>> }
+
+priv fn config(source: str) -> Body { parse(std.bytes.of_str(source).view_of(), "a.hcl").value }
+
+test "a body decodes to a struct" {
+    let made: Services = decode<Services, Body>(config("service \"web\" {\n  port = \"80\"\n  check \"http\" {\n    path = \"/up\"\n  }\n  check \"tcp\" {}\n}\nretries = 1 + 2\n"), EvalContext.new()).get()?
+    assert made.all.len() == 1
+    assert made.all[0].name == "web" && made.all[0].port == 80 && made.all[0].host == "localhost"
+    assert made.all[0].note.is_none() && made.all[0].backup.is_none() && made.all[0].note_place.is_none()
+    assert made.all[0].checks.len() == 2
+    assert made.all[0].checks[0].path == "/up" && made.all[0].checks[1].path == "/" && made.all[0].checks[1].kind == "tcp"
+    assert made.all[0].checks[0].seen == 7
+    assert made.others.lookup_str("retries") == .Some(3)
+}
+
+test "a struct can contain itself" {
+    let made: Tree = decode<Tree, Body>(config("value = 1\nchild {\n  value = 2\n  next {\n    value = 3\n  }\n}\nchild {\n  value = 4\n}\n"), EvalContext.new()).get()?
+    assert made.value == 1 && made.child.len() == 2 && made.next.is_none()
+    assert made.child[0].value == 2 && made.child[1].value == 4
+    assert made.child[0].next is .Some(_)
+}
+
+/// The messages of the diagnostics in their order, each after its line.
+priv fn messages(d: Diagnostics) -> Vec<str> { ["${if x.subject is .Some(r) { r.start.line } else { 0 }}: ${x.summary}: ${x.detail}" for x in d.items] }
+
+@derive(Decode, Copy)
+priv struct Bounds { least: i64, most: Option<u8> }
+
+@derive(Decode)
+priv struct Shapes {
+    needed: Attribute,
+    formula: Option<Expression>,
+    @hcl.Decode(block) first: Box<Bounds>,
+    @hcl.Decode(block) second: Bounds = usual_bounds(),
+    @hcl.Decode(block) third: Vec<Bounds> = [usual_bounds()],
+    @hcl.Decode(remain) rest: Map<str, Attribute>,
+}
+
+priv fn usual_bounds() -> Bounds { Bounds { least: 5, most: .None } }
+
+test "fields can have each of the types" {
+    let short: Shapes = decode<Shapes, Body>(config("needed = 1\nfirst {\n  least = 1\n}\nmore = 3\n"), EvalContext.new()).get()?
+    assert short.needed.name == "needed" && short.formula.is_none() && short.first.view().least == 1
+    assert short.second.least == 5 && short.third.len() == 1
+    assert short.rest.len() == 1 && short.rest.contains("more")
+    let long: Shapes = decode<Shapes, Body>(config("needed = 1\nformula = a.b\nfirst {\n  least = 1\n}\nsecond {\n  least = 2\n}\nthird {\n  least = 3\n  most = 9\n}\nthird {\n  least = 4\n}\n"), EvalContext.new()).get()?
+    assert long.formula is .Some(_)
+    assert long.second.least == 2 && long.third.len() == 2 && long.third[1].least == 4 && long.third[0].most == .Some(9)
+}
+
+test "a decode reports all the errors of a body in the order of the fields" {
+    let source = "first {\n  most = 256\n}\nsecond {\n  least = \"x\"\n  other = 1\n}\nthird {\n  least = nope\n}\n"
+    let d = decode<Shapes, Body>(config(source), EvalContext.new())
+    assert d.value.is_none()
+    let found = messages(d.diagnostics)
+    assert found.len() == 7
+    assert found[0].contains("Missing required argument") && found[0].contains("needed")
+    assert found[1].contains("Missing required argument") && found[1].contains("least")
+    assert found[2] == "2: Unsuitable value type: Unsuitable value: the value must be a whole number from 0 to 255."
+    assert found[3].contains("Unsupported argument")
+    assert found[4] == "5: Unsuitable value type: Unsuitable value: a number is required."
+    assert found[5].contains("Variables not allowed")
+    // As in Go, an expression with an error also gives this.
+    assert found[6] == "9: Unsuitable value type: Unsuitable value: the value must be known."
+}
+
+@derive(Decode)
+priv struct Secretive { port: u16, names: Vec<str> = [] }
+
+test "a diagnostic of a decode does not show a value with marks" {
+    let ctx = EvalContext.of(fixture_variables("variable\tsecret\ts:treasure mark/m\nvariable\tdeep\ts:treasure mark/m [1]\nvariable\tmap\ts:x mark/m <treasure>")?)
+    for source in ["port = secret", "port = 1\nnames = deep", "port = 1\nnames = map", "port = [for x in deep : x][0]", "port = { (secret) = 1 }", "port = map"] {
+        let d = decode<Secretive, Body>(config("$source\n"), ctx)
+        assert d.value.is_none() && d.diagnostics.has_errors()
+        assert !std.text.join(messages(d.diagnostics), " ").contains("treasure")
+    }
+}
+
+@derive(Decode, Copy)
+priv struct Kept { @hcl.Decode(body) all: KeptBody, @hcl.Decode(remain) rest: KeptBody, a: i64 }
+
+test "a struct can keep bodies of any kind" {
+    let parts: Vec<Body> = [config("a = 1\n"), config("b = 2\n")]
+    let merged = Merged.new(move parts)
+    let DecodedStruct { value, kept, .. } = decode<Kept, Merged<Body>>(move merged, EvalContext.new())
+    let made = value ?? { assert false; return }
+    let .Some(rest) = kept.take(made.rest) else { assert false; return }
+    let d = decode_attributes<i64, Merged<Body>>(move rest, EvalContext.new())
+    let .Some(numbers) = d.value else { assert false; return }
+    assert numbers.len() == 1 && numbers.lookup_str("b") == .Some(2)
+    assert kept.take(made.rest).is_none()
+    let .Some(all) = kept.take(made.all) else { assert false; return }
+    let .Some(both) = decode_attributes<i64, Merged<Body>>(move all, EvalContext.new()).value else { assert false; return }
+    assert both.len() == 2
+}
+
+test "an expression decodes to a value of the caller" {
+    let e = parse_expression(std.bytes.of_str("[1, 2 + n]").view_of(), "a.hcl", .initial()).get()?
+    let ctx = EvalContext.of(fixture_variables("variable\tn\tn:3")?)
+    assert e.decode<Vec<i64>>(ctx).value == .Some([1, 5])
+    let wrong = e.decode<str>(ctx)
+    assert wrong.value.is_none() && messages(wrong.diagnostics)[0].contains("Unsuitable value type")
+    assert decode_attributes<bool, Body>(config("a = 1\n"), ctx).value.is_none()
+}
+
+test "a struct gives the schema of its body" {
+    let ImpliedSchema { schema, is_partial } = implied_schema<Services>()
+    assert is_partial && show_schema(schema) == "service:name"
+    let inner = implied_schema<Service>()
+    assert !inner.is_partial && show_schema(inner.schema) == "host;note;port!;backup:kind;check:kind"
+    assert !implied_schema<Tree>().is_partial && show_schema(implied_schema<Tree>().schema) == "value;child:;next:"
+}

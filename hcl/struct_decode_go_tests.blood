@@ -1,0 +1,181 @@
+/// The decodes in hcl/testdata/decode.tsv, which tools/fixtures/hcl_decode.go
+/// describes. The structs and their texts are the same as there.
+namespace hcl
+
+@derive(Decode)
+priv struct GoCheck { @hcl.Decode(label) kind: str, path: str = "" }
+
+@derive(Decode)
+priv struct GoService {
+    @hcl.Decode(label) name: str,
+    port: u16,
+    host: str = "",
+    note: Option<str>,
+    tags: Vec<str> = [],
+    @hcl.Decode(block, name: "check") checks: Vec<GoCheck>,
+    @hcl.Decode(block) backup: Option<GoCheck>,
+}
+
+/// The default of `host` is different from that of [[GoService]].
+@derive(Decode)
+priv struct GoLocalService {
+    @hcl.Decode(label) name: str,
+    port: u16,
+    host: str = "localhost",
+    note: Option<str>,
+    tags: Vec<str> = [],
+    @hcl.Decode(block, name: "check") checks: Vec<GoCheck>,
+    @hcl.Decode(block) backup: Option<Box<GoCheck>>,
+}
+
+@derive(Decode)
+priv struct GoServices { @hcl.Decode(block, name: "service") all: Vec<GoService>, @hcl.Decode(remain) others: Map<str, i64> }
+
+@derive(Decode)
+priv struct GoTree { value: i64 = 0, @hcl.Decode(block) child: Vec<GoTree>, @hcl.Decode(block) next: Option<Box<GoTree>> }
+
+@derive(Decode)
+priv struct GoItem {
+    @hcl.Decode(label) name: str,
+    @hcl.Decode(label) key: str,
+    value: Option<str>,
+    @hcl.Decode(definition_range) whole: Range,
+    @hcl.Decode(type_range) type_place: Option<Range>,
+    @hcl.Decode(label_range: "name") name_place: Range,
+    @hcl.Decode(label_range: "key") key_place: Option<Range>,
+    @hcl.Decode(attribute_range: "value") attribute: Option<Range>,
+    @hcl.Decode(name_range: "value") value_name: Option<Range>,
+    @hcl.Decode(value_range: "value") value_place: Option<Range>,
+}
+
+@derive(Decode)
+priv struct GoPlaces { @hcl.Decode(block) item: Vec<GoItem> }
+
+@derive(Decode)
+priv struct GoLimit { n: cty.Value }
+
+@derive(Decode)
+priv struct GoRaw { expression: Expression, attribute: Option<Attribute>, maybe: Option<Attribute>, @hcl.Decode(block) limit: GoLimit, @hcl.Decode(remain) rest: Vec<Attribute> }
+
+@derive(Decode)
+priv struct GoShared { a: i64, b: Option<str> }
+
+@derive(Decode)
+priv struct GoGroup { @hcl.Decode(label) name: str, @hcl.Decode(body) all: Map<str, Expression>, @hcl.Decode(remain) kept: KeptBody, c: bool = false }
+
+@derive(Decode)
+priv struct GoBodies { @hcl.Decode(block) group: Vec<GoGroup>, d: Map<str, str> = Map.new(), @hcl.Decode(remain) shared: GoShared }
+
+priv fn listed(all: Vec<str>) -> str { "[${std.text.join(all, " ")}]" }
+
+priv fn optional_text(x: Option<str>) -> str { if x is .Some(t) { t.clone() } else { "none" } }
+
+priv fn optional_place(x: Option<Range>) -> str { if x is .Some(r) { show_range(r) } else { "none" } }
+
+priv fn show_check(c: GoCheck) -> str { "${c.kind}(${c.path})" }
+
+priv fn show_service(s: GoService) -> str {
+    let backup = if s.backup is .Some(c) { show_check(c) } else { "none" }
+    "${s.name}{${s.port} ${s.host} ${optional_text(s.note)} ${listed(s.tags)} ${listed([show_check(c) for c in s.checks])} $backup}"
+}
+
+/// The entries in the order of their names.
+priv fn mapped(move entries: Vec<str>) -> str {
+    entries.sort()
+    "{${std.text.join(entries, " ")}}"
+}
+
+priv fn show_services(s: GoServices) -> str { "${listed([show_service(x) for x in s.all])}${mapped(["$name=${s.others.lookup_str(name) ?? 0}" for name in s.others.keys()])}" }
+
+priv fn show_go_tree(t: GoTree) -> str {
+    let next = if t.next is .Some(n) { show_go_tree(n.view()) } else { "none" }
+    "${t.value}${listed([show_go_tree(c) for c in t.child])}($next)"
+}
+
+priv fn show_item(i: GoItem) -> str {
+    let places: Vec<str> = [show_range(i.whole), optional_place(i.type_place), show_range(i.name_place), optional_place(i.key_place), optional_place(i.attribute), optional_place(i.value_name), optional_place(i.value_place)]
+    "${i.name},${i.key}=${optional_text(i.value)}@${std.text.join(places, ",")}"
+}
+
+priv fn show_attribute(a: Attribute) -> str { "${a.name}@${show_range(a.range())}@${show_range(a.expression.range())}" }
+
+priv fn optional_attribute(x: Option<Attribute>) -> str { if x is .Some(a) { show_attribute(a) } else { "none" } }
+
+priv fn show_raw(r: GoRaw) -> str fails { cty.TooManyDigits, cty.Error } {
+    "${show_range(r.expression.range())} ${optional_attribute(r.attribute)} ${optional_attribute(r.maybe)} ${program_for(r.limit.n.as_view())?} ${mapped(["${a.name}=${show_attribute(a)}" for a in r.rest])}"
+}
+
+priv fn show_group(g: GoGroup, mut kept: KeptBodies<Body>) -> str {
+    let rest = if kept.take(g.kept) is .Some(b) { b.just_attributes().value } else { [] }
+    "${g.name}${mapped(["$name=${optional_place(if g.all.lookup_str(name) is .Some(e) { Option.Some(e.range()) } else { .None })}" for name in g.all.keys()])}${mapped(["${a.name}=${show_attribute(a)}" for a in rest])}${g.c}"
+}
+
+priv fn decoded_text(target: str, source: str, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } {
+    let body = config(source)
+    let problems = ""
+    let value = "none"
+    match target {
+        "services" => {
+            let d = decode<GoServices, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) { value = show_services(x) }
+        },
+        "service" => {
+            let d = decode<GoLocalService, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) {
+                let backup: Option<GoCheck> = if x.backup is .Some(c) { .Some(GoCheck { kind: c.view().kind.clone(), path: c.view().path.clone() }) } else { .None }
+                let checks = [GoCheck { kind: c.kind.clone(), path: c.path.clone() } for c in x.checks]
+                value = show_service(GoService { name: x.name.clone(), port: x.port, host: x.host.clone(), note: x.note.clone(), tags: x.tags.clone(), checks, backup })
+            }
+        },
+        "tree" => {
+            let d = decode<GoTree, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) { value = show_go_tree(x) }
+        },
+        "places" => {
+            let d = decode<GoPlaces, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) { value = listed([show_item(i) for i in x.item]) }
+        },
+        "raw" => {
+            let d = decode<GoRaw, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) { value = show_raw(x)? }
+        },
+        _ => {
+            let DecodedStruct { value: made, kept, diagnostics } = decode<GoBodies, Body>(move body, ctx)
+            problems = sorted_diagnostics(diagnostics)
+            if made is .Some(x) {
+                let groups: Vec<str> = []
+                for g in x.group { groups.push(show_group(g, mut kept)) }
+                value = "${listed(groups)}${mapped(["$name=${x.d.lookup_str(name) ?? ""}" for name in x.d.keys()])}${x.shared.a},${optional_text(x.shared.b)}"
+            }
+        },
+    }
+    "$problems\t$value"
+}
+
+test "decodes to structs agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/decode.tsv")?
+        let ctx = EvalContext.of(fixture_variables(text)?)
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] != "decode" { continue }
+            rows = rows + 1
+            let got = decoded_text(f[1], f[2].replace("|", "\n"), ctx)?
+            // Go panics for a value with marks. Here that is an error.
+            let ok = if f[3] == "error" { got.contains("Unsuitable value type") && got.ends_with("\tnone") } else { got == "${f[3]}\t${f[4]}" }
+            if !ok {
+                wrong = wrong + 1
+                dbg("$line\n GOT $got")
+            }
+        }
+        assert rows > 2500
+        assert wrong == 0
+    }
+}

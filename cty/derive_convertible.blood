@@ -1,0 +1,87 @@
+/// The derive of [[Convertible]].
+namespace cty
+
+/// Whether a value of the type can hold a value of the type that has the derive.
+pub fn holds_target(s: std.meta.Schema, start: std.meta.Ty) -> bool {
+    let work: Vec<std.meta.Ty> = [start]
+    let seen: Vec<u64> = []
+    while (try work.pop()) is .Ok(t) {
+        if std.meta.is_target_ty(s, t) || std.meta.is_self(s, t) { return true }
+        match std.meta.ty_node(s, t) {
+            .Named { def, args } => {
+                for a in args { work.push(a) }
+                if seen.contains(def.id) { continue }
+                seen.push(def.id)
+                match std.meta.def_info(s, def).shape {
+                    .Struct { fields, .. } => for f in fields { work.push(f.ty) },
+                    .Enum { variants, .. } => for v in variants { for f in v.fields { work.push(f.ty) } },
+                    _ => (),
+                }
+            },
+            .Tuple { items } => for t in items { work.push(t) },
+            .Buf { elem } | .Slice { elem } | .Array { elem, .. } => work.push(elem),
+            _ => (),
+        }
+    }
+    false
+}
+
+priv fn refuse(field: str, move reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason } }
+
+/// The deriver of [[Convertible]].
+@budget(max_steps: 20000000)
+pub fn derive_convertible(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        std.meta.check_target_non_linear(s)?
+        if !(std.meta.def_info(s, s.target).shape is .Struct { .. }) { fail refuse("", "only a struct can derive `cty.Convertible`") }
+        let b = std.meta.builder(s)
+        let type_for = std.meta.declared_use(s, "cty.attribute_type_for")?
+        let object_type = std.meta.declared_use(s, "cty.object_type_for")?
+        let wanted = std.meta.declared_use(s, "cty.wanted_attribute")?
+        let check = std.meta.declared_use(s, "cty.check_attributes")?
+        let read = std.meta.declared_use(s, "cty.read_attribute")?
+        let read_optional = std.meta.declared_use(s, "cty.read_optional_attribute")?
+        let write = std.meta.declared_use(s, "cty.write_attribute")?
+        let object = std.meta.declared_use(s, "cty.object_from_attributes")?
+        let replace = std.meta.declared_use(s, "cty.replace_if_some")?
+        let input = std.meta.param(mut b, 0)
+        let made = std.meta.local(mut b, "made")
+        let names: Vec<str> = []
+        let keys: Vec<std.meta.Expr> = []
+        let types: Vec<std.meta.Expr> = []
+        let writes: Vec<std.meta.Expr> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        let steps: Vec<std.meta.Step> = []
+        for f in s.fields() {
+            if holds_target(s, f.ty) { fail refuse(f.name, "the field contains `${std.meta.def_info(s, s.target).name}` again, and no type of a value is infinite") }
+            if !std.meta.has_impl(s, f.ty) { fail refuse(f.name, "the type of the field does not implement `cty.Convertible`") }
+            let name = std.meta.attr_str(f.attrs, "name", f.name)?
+            // A type has the names of its attributes in NFC.
+            name = normalize(name)
+            if name == "" { fail refuse(f.name, "the name of an attribute must not be empty") }
+            if names.contains(name) { fail refuse(f.name, "another field has the attribute `$name` already") }
+            let at = std.meta.u64_lit(mut b, names.len())
+            let key = std.meta.str_lit(mut b, name)
+            let ty = f.ty
+            let optional = std.meta.bool_lit(mut b, !(f.default is .Required))
+            keys.push(quote { $(wanted)<$(ty)>($key, $optional) })
+            types.push(quote { $(type_for)<$(ty)>($key, $optional) })
+            writes.push(quote { $(write)<$(ty)>($input.$(f.name), $key)? })
+            if f.default is .Required {
+                inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(read)<$(ty)>($input, $key, $at)? } })
+            } else {
+                steps.push(std.meta.Step.Do { expr: quote { $(replace)<$(ty)>(mut $made.$(f.name), $(read_optional)<$(ty)>($input, $key, $at)?) } })
+            }
+            names.push(name)
+        }
+        let record = std.meta.quote_record(mut b, s.target, inits)
+        let own = std.meta.push_ty(mut b, std.meta.TyNode.SelfType)
+        let all: Vec<std.meta.Step> = [std.meta.Step.Do { expr: quote { $(check)($input, [..$keys])? } }, std.meta.Step.Let { name: "made", ty: own, value: record }]
+        all.append_move(move steps)
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "implied_type", overflow: .Default, body: quote { $(object_type)([..$types]) } },
+            std.meta.ImplFn { name: "from_value", overflow: .Default, body: std.meta.seq(mut b, all, made) },
+            std.meta.ImplFn { name: "to_value", overflow: .Default, body: quote { $(object)([..$writes]) } },
+        ])
+    } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

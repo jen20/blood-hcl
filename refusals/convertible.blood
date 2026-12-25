@@ -1,0 +1,33 @@
+/// Types that `@derive(cty.Convertible)` refuses.
+namespace refused
+
+/// A type without the trait.
+pub struct Plain { a: i64 }
+
+// refused: only a struct can derive `cty.Convertible`
+@derive(cty.Convertible)
+pub enum Choice { A, B }
+
+// refused: a: the type of the field does not implement `cty.Convertible`
+@derive(cty.Convertible)
+pub struct Holder { a: Plain }
+
+// refused: b: another field has the attribute `a` already
+@derive(cty.Convertible)
+pub struct SameName { a: i64, @cty.Convertible(name: "a") b: i64 }
+
+// refused: a: the name of an attribute must not be empty
+@derive(cty.Convertible)
+pub struct NoName { @cty.Convertible(name: "") a: i64 }
+
+// refused: next: the field contains `Chain` again, and no type of a value is infinite
+@derive(cty.Convertible)
+pub struct Chain { next: Vec<Chain> }
+
+// refused: up: the field contains `Deep` again, and no type of a value is infinite
+@derive(cty.Convertible)
+pub struct Deep { up: Option<Up> }
+
+// refused: down: the field contains `Up` again, and no type of a value is infinite
+@derive(cty.Convertible)
+pub struct Up { down: Map<str, Deep> }

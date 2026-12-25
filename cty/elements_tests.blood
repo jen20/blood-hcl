@@ -1,0 +1,131 @@
+namespace cty
+
+priv fn v(program: str) -> Value { value_of_program(program) ?? Value.string("a wrong program") }
+
+priv fn shown(value: Result<Value, Error>) -> str {
+    match value { .Ok(x) => program_for(x.as_view()) ?? "no program", .Err(e) => "$e" }
+}
+
+test "pick copies the elements at some places" {
+    assert shown(try v("s:a s:b mark/m s:c [3]").pick([2, 1, 1])) == "s:c s:b mark/m s:b mark/m [3]"
+    assert shown(try v("s:a s:b {x,y}").pick([1])) == "s:b [1]"
+    assert shown(try v("n:1 n:2 #2").pick([1, 0])) == "n:2 n:1 [2]"
+    assert shown(try v("s:a n:1 (2)").pick([1])) == "n:1 (1)"
+    assert shown(try v("s:a n:1 <x,y>").pick([1, 0])) == "n:1 s:a (2)"
+    assert shown(try v("s:a [1]").pick([])) == "string emptylist"
+    assert (try v("s:a [1]").pick([1])) is .Err(.NoSuchElement)
+    assert (try v("s:a [1] mark/m").pick([0])) is .Err(.Marked)
+    assert (try v("string list unknown").pick([])) is .Err(.Unknown)
+    assert (try v("string list null").pick([])) is .Err(.Null)
+    assert (try v("string number tuple/2 unknown").pick([0])) is .Err(.Unknown)
+    assert (try v("s:a").pick([])) is .Err(.WrongType)
+}
+
+test "with_keys makes a map or an object" {
+    assert shown(try v("n:1 n:2 n:3 [3]").with_keys(["b", "a", "b"])) == "n:2 n:3 {a,b}"
+    assert shown(try v("n:1 s:x (2)").with_keys(["b", "a"])) == "s:x n:1 <a,b>"
+    assert shown(try v("string emptylist").with_keys([])) == "string emptymap"
+    assert shown(try v("(0)").with_keys([])) == "<>"
+    assert (try v("n:1 [1]").with_keys([])) is .Err(.NoSuchElement)
+    assert (try v("n:1 {a}").with_keys(["a"])) is .Err(.WrongType)
+    assert (try v("n:1 [1] mark/m").with_keys(["a"])) is .Err(.Marked)
+}
+
+test "split_list and join_lists are opposites" {
+    let list = v("n:1 n:2 n:3 mark/m n:4 n:5 [5]")
+    let parts = list.clone().split_list(2)?
+    assert shown(.Ok(parts.clone())) == "n:1 n:2 [2] n:3 mark/m n:4 [2] n:5 [1] [3]"
+    let marks = Marks.new()
+    assert parts.join_lists(mut marks)? == list && marks.is_empty()
+    assert shown(try v("string emptylist").split_list(1)) == "string list emptylist"
+    assert (try v("n:1 [1]").split_list(0)) is .Err(.Undefined)
+    assert (try v("n:1 (1)").split_list(1)) is .Err(.WrongType)
+    assert shown(try v("n:1 [1] mark/a n:2 n:3 [2] mark/b [2]").join_lists(mut marks)) == "n:1 n:2 n:3 [3]"
+    assert marks == Marks.of(["a", "b"])
+    assert shown(try v("n:1 #1 n:1 n:2 #2 [2]").join_lists(mut marks)) == "n:1 n:1 n:2 [3]"
+    assert (try v("n:1 [1] number list unknown [2]").join_lists(mut marks)) is .Err(.Unknown)
+    assert (try v("n:1 [1] number list null [2]").join_lists(mut marks)) is .Err(.Null)
+    assert (try v("n:1 [1]").join_lists(mut marks)) is .Err(.WrongType)
+}
+
+test "distinct compares as equals does" {
+    assert shown(try v("n:1 n:0 n:-0 n:1 n:2 [5]").distinct()) == "n:1 n:0 n:2 [3]"
+    assert shown(try v("string null s:a string null [3]").distinct()) == "string null s:a [2]"
+    assert (try v("s:a string unknown [2]").distinct()) is .Err(.Unknown)
+    assert (try v("s:a mark/m [1]").distinct()) is .Err(.Marked)
+    assert (try v("s:a (1)").distinct()) is .Err(.WrongType)
+}
+
+test "combine_sets does the operations of ValueSet, one after the other" {
+    let sets = ["n:1 n:2 n:3 #3", "n:2 n:3 n:4 #3", "n:3 n:4 n:5 #3", "number emptyset", "n:1 number unknown #2", "n:0 n:-0 number null #3", "n:-0 n:3 #2"]
+    for i in 0..sets.len() {
+        for j in 0..sets.len() {
+            for k in 0..sets.len() {
+                let list = Value.list([v(sets[i]), v(sets[j]), v(sets[k])])?
+                let a = v(sets[i]).to_value_set()?
+                let b = v(sets[j]).to_value_set()?
+                let c = v(sets[k]).to_value_set()?
+                assert list.clone().combine_sets(.Union)? == a.union(b)?.union(c)?.into_value()
+                assert list.clone().combine_sets(.Intersection)? == a.intersection(b)?.intersection(c)?.into_value()
+                assert list.clone().combine_sets(.Subtraction)? == a.subtracting(b)?.subtracting(c)?.into_value()
+                assert list.combine_sets(.SymmetricDifference)? == a.symmetric_difference(b)?.symmetric_difference(c)?.into_value()
+            }
+        }
+    }
+    assert (try v("n:1 #1 number set unknown [2]").combine_sets(.Union)) is .Err(.Unknown)
+    assert (try v("n:1 #1 number set null [2]").combine_sets(.Union)) is .Err(.Null)
+    assert (try v("n:1 #1 mark/m [1]").combine_sets(.Union)) is .Err(.Marked)
+    assert (try v("number set emptylist").combine_sets(.Union)) is .Err(.NoSuchElement)
+    assert (try v("n:1 [1] [1]").combine_sets(.Union)) is .Err(.WrongType)
+}
+
+test "a product changes the last element first" {
+    let product = Value.product([v("n:1 n:2 [2]"), v("s:a s:b mark/m [2]")])? ?? { assert false; return }
+    assert shown(.Ok(move product)) == "n:1 s:a (2) n:1 s:b mark/m (2) n:2 s:a (2) n:2 s:b mark/m (2) [4]"
+    let empty = Value.product([v("n:1 [1]"), v("string emptylist")])? ?? { assert false; return }
+    assert shown(.Ok(move empty)) == "number string tuple/2 emptylist"
+    assert shown(.Ok(Value.product([])? ?? { assert false; return })) == "(0) [1]"
+    assert (try Value.product([v("n:1 #1")])) is .Err(.WrongType)
+}
+
+test "a product that is too large has no result" {
+    // 10^100 tuples, whose number is no u64.
+    let ten = Vec.filled(10, Value.bool(true))
+    let lists: Vec<Value> = []
+    for _ in 0..100 { lists.push(Value.list(ten.clone())?) }
+    assert Value.product(lists.clone())?.is_none()
+    // An empty list makes even that one empty.
+    lists.push(Value.list_of(.Bool, [])?)
+    let empty = Value.product(move lists)? ?? { assert false; return }
+    assert empty.count()? == 0
+    // A few tuples with a large element. The two lists need 11 MB, and the product
+    // needs 10 GB.
+    let long = Value.list([Value.string(std.text.repeat("x", 10000000))])?
+    let many = Value.list(Vec.filled(1000, Value.bool(true)))?
+    assert Value.product([move long, move many])?.is_none()
+}
+
+test "has_equal gives the result of a comparison with each element" {
+    let elements = ["n:1", "n:-0", "number unknown", "number notnull >=5", "number null", "dynamic unknown", "dynamic null", "s:1", "string unknown ^b", "n:1 [1]", "number unknown [1]", "dynamic unknown [1]", "number list unknown", "dynamic list unknown", "n:1 (1)", "dynamic unknown (1)", "n:1 #1", "number unknown #1", "n:1 <a>", "dynamic null <a>", "number emptylist"]
+    let checked: u64 = 0
+    for p in elements {
+        let x = v(p)
+        if !x.is_known() { continue }
+        for q in elements {
+            let y = v(q)
+            let want = x.equals(y)
+            for list in [Value.list([y.clone()])?, Value.tuple([y.clone()]), Value.object([("a", y.clone())]), Value.map([("a", y.clone())])?] {
+                if list.has_equal(x)? != want { dbg("$p in $q: ${shown(try list.has_equal(x))}, want ${shown(.Ok(want.clone()))}"); assert false }
+                checked = checked + 1
+            }
+        }
+    }
+    assert checked > 1000
+    assert v("n:1 number unknown n:2 [3]").has_equal(v("n:2"))?.as_bool()?
+    assert !v("n:1 number unknown n:2 [3]").has_equal(v("n:3"))?.is_known()
+    assert (try v("n:1 mark/m [1]").has_equal(v("n:1"))) is .Err(.Marked)
+    assert (try v("n:1 [1]").has_equal(v("n:1 mark/m"))) is .Err(.Marked)
+    assert (try v("n:1 [1]").has_equal(v("number unknown"))) is .Err(.Unknown)
+    assert (try v("number list unknown").has_equal(v("n:1"))) is .Err(.Unknown)
+    assert (try v("n:1").has_equal(v("n:1"))) is .Err(.WrongType)
+}

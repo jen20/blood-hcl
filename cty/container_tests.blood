@@ -1,0 +1,144 @@
+namespace cty
+
+/// Runs the programs of containers.tsv. tools/fixtures/containers.go describes
+/// their words.
+priv struct Machine { types: Vec<Type>, values: Vec<Value> }
+
+priv fn names_in(list: str) -> Vec<str> { if list == "" { [] } else { list.split(",") } }
+
+priv fn Machine.pop_type(mut m: Machine) -> Type { m.types.pop() ?? Type.Dynamic }
+
+priv fn Machine.pop_types(mut m: Machine, n: u64) -> Vec<Type> {
+    let out: Vec<Type> = []
+    for _ in 0..n { out.push(m.pop_type()) }
+    out.reverse()
+    out
+}
+
+priv fn Machine.step(mut m: Machine, word: str) fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    if word == "string" { m.types.push(Type.String); return }
+    if word == "number" { m.types.push(Type.Number); return }
+    if word == "bool" { m.types.push(Type.Bool); return }
+    if word == "dynamic" { m.types.push(Type.Dynamic); return }
+    if word == "list" { let e = m.pop_type(); m.types.push(Type.List(move e)); return }
+    if word == "map" { let e = m.pop_type(); m.types.push(Type.Map(move e)); return }
+    if word.starts_with("tuple/") {
+        let types = m.pop_types(std.num.parse_u64(word[6..])?)
+        m.types.push(Type.Tuple(move types))
+        return
+    }
+    if word.starts_with("object/") {
+        let names = names_in(word[7..].clone())
+        let types = m.pop_types(names.len())
+        let pairs: Vec<(str, Type)> = []
+        let optional: Vec<str> = []
+        for ty in move types {
+            let name = names[pairs.len()].clone()
+            if name.ends_with("?") {
+                name = name[..name.len() - 1].clone()
+                optional.push(name.clone())
+            }
+            pairs.push((move name, move ty))
+        }
+        m.types.push(Type.object_with_optional(move pairs, optional)?)
+        return
+    }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn type_of_program(program: str) -> Type fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let m = Machine { types: [], values: [] }
+    for word in program.split(" ") { m.step(word)? }
+    m.pop_type()
+}
+
+/// The words in reverse order.
+priv fn program_of(move words: Vec<str>) -> str {
+    words.reverse()
+    std.text.join(words, " ")
+}
+
+@derive(Copy)
+priv struct TypeAt { ty: view Type }
+
+priv fn push_type_words(root: Type, mut words: Vec<str>) {
+    let steps: Vec<TypeAt> = [TypeAt { ty: root }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        words.push(type_word(step.ty))
+        push_types_at(step.ty, mut steps)
+    }
+}
+
+priv fn push_types_at(t: Type, mut steps: Vec<TypeAt>) from { steps, t } {
+    if t.element_type() is .Some(e) { steps.push(TypeAt { ty: e }) }
+    if t is .Tuple(types) { for e in types { steps.push(TypeAt { ty: e }) } }
+    if t.attribute_types() is .Some(types) { for e in types { steps.push(TypeAt { ty: e }) } }
+}
+
+priv fn type_word(t: Type) -> str {
+    if t is .List(_) { return "list" }
+    if t is .Map(_) { return "map" }
+    if t is .Tuple(types) { return "tuple/${types.len()}" }
+    let .Some(names) = t.attribute_names() else { return t.name() }
+    let marked: Vec<str> = []
+    for name in names { marked.push(if t.is_optional(name) { "$name?" } else { name.clone() }) }
+    "object/${std.text.join(marked, ",")}"
+}
+
+/// A program that builds the type.
+priv fn program_for_type(t: Type) -> str {
+    let words: Vec<str> = []
+    push_type_words(t, mut words)
+    program_of(move words)
+}
+
+/// Compares every row of one kind with the result from go-cty.
+priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let text = std.sys.Fs.read_text("cty/testdata/containers.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let got = ""
+        if kind == "type" {
+            let t = type_of_program(f[1])?
+            got = "${f[1]}\t${program_for_type(t)}\t${t.name()}\t${t.constraint_name()}"
+        } else if kind == "sametype" {
+            got = "${f[1]}\t${f[2]}\t${type_of_program(f[1])? == type_of_program(f[2])?}"
+        }
+        if got != line[kind.len() + 1..] {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "types match go-cty: contents and names" { provide { std.sys.Host } { compare_containers("type", 30)? } }
+test "types match go-cty: equality" { provide { std.sys.Host } { compare_containers("sametype", 900)? } }
+
+test "an optional attribute must be one of the attributes" {
+    assert (try Type.object_with_optional([("a", .String)], ["b"])) is .Err(.NoSuchElement)
+}
+
+test "a type gives its parts" {
+    let t = Type.object([("b", .Bool), ("a", .List(.String)), ("b", .Number)])
+    assert t.is_object() && !Type.Dynamic.is_object()
+    assert t.attribute_type("b") is .Some(.Number)
+    assert t.attribute_type("c").is_none()
+    assert Type.object([("\u{E9}", .Bool)]).attribute_type("e\u{301}") is .Some(.Bool)
+    let .Some(a) = t.attribute_type("a") else { assert false; return }
+    assert a.element_type() is .Some(.String)
+    assert Type.String.element_type().is_none()
+}
+
+test "a type can lose its optional attributes at any depth" {
+    let inner = Type.object_with_optional([("x", .Bool), ("y", .Dynamic)], ["y"])?
+    let t = Type.object_with_optional([("m", .Map(.List(inner.clone()))), ("t", .Tuple([.String, move inner, .Number]))], ["m", "t"])?
+    let plain = Type.object([("x", .Bool), ("y", .Dynamic)])
+    assert t.without_optional_attributes() == Type.object([("m", .Map(.List(plain.clone()))), ("t", .Tuple([.String, plain.clone(), .Number]))])
+}

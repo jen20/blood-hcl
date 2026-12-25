@@ -13,24 +13,271 @@ pub enum Type {
     Bool,
     /// The type of a value whose type is not known yet.
     Dynamic,
+    /// A list. The elements all have one type.
+    List(Type),
+    /// A map from strings. The elements all have one type.
+    Map(Type),
+    /// A list with a fixed length, where each element has its own type.
+    Tuple(Vec<Type>),
+    /// Named attributes, where each has its own type. [[Type.object]] makes
+    /// it. The names are in NFC and in the order of their bytes, and `types`
+    /// has the same order. `optional` is a part of the names, in that order.
+    Object { priv names: Vec<str>, priv types: Vec<Type>, priv optional: Vec<str> },
 }
 
-/// The name of the type in messages, such as `string`.
-pub fn Type.name(t: Type) -> str { type_name(t, "dynamic") }
+/// Puts the names in NFC and sorts the pairs by name. The last of the pairs
+/// with the same name stays.
+priv fn sorted_by_name<T>(move pairs: Vec<(str, T)>) -> Vec<(str, T)> from { pairs } {
+    let out = Vec.with_capacity<(str, T)>(pairs.len())
+    for pair in move pairs {
+        let (name, x) = move pair
+        out.push((normalize(name), move x))
+    }
+    out.reverse()
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out.dedup_by { a, b => a.0 == b.0 }
+    out
+}
+
+/// The place of a name in sorted names, such as those of an object type.
+priv fn find_name(names: [str], name: str) -> Option<u64> {
+    if nfc_prefix(name) != name.len() { return find_normal_name(names, normalize(name)) }
+    find_normal_name(names, name)
+}
+
+priv fn find_normal_name(names: [str], name: str) -> Option<u64> {
+    let from: u64 = 0
+    let to = names.len()
+    while from < to {
+        let at = from + (to - from) / 2
+        if names[at] < name { from = at + 1 } else { to = at }
+    }
+    if from < names.len() && names[from] == name { .Some(from) } else { .None }
+}
+
+/// The object type with these attributes. If a name occurs more than once,
+/// the last one counts. The type has the names in NFC.
+pub fn Type.object(move attributes: Vec<(str, Type)>) -> Type {
+    let names = Vec.with_capacity<str>(attributes.len())
+    let types = Vec.with_capacity<Type>(attributes.len())
+    let sorted = sorted_by_name<Type>(move attributes)
+    for pair in move sorted {
+        let (name, ty) = move pair
+        names.push(move name)
+        types.push(move ty)
+    }
+    .Object { names: move names, types: move types, optional: [] }
+}
+
+/// The object type with these attributes, some of which are optional. This
+/// matters only for a conversion to the type: it adds a null value for an
+/// optional attribute that is missing. A value never has such a type: see
+/// [[Type.without_optional_attributes]].
+pub fn Type.object_with_optional(move attributes: Vec<(str, Type)>, optional: [str]) -> Type fails { Error } {
+    let marked = Vec.with_capacity<(str, bool)>(optional.len())
+    for name in optional { marked.push((name.clone(), true)) }
+    let list = Vec.with_capacity<str>(optional.len())
+    let sorted = sorted_by_name<bool>(move marked)
+    for pair in move sorted {
+        let (name, _) = move pair
+        list.push(move name)
+    }
+    match Type.object(move attributes) {
+        .Object { names, types, .. } => {
+            for name in list { if find_name(names, name).is_none() { fail Error.NoSuchElement } }
+            .Object { names: move names, types: move types, optional: move list }
+        },
+        other => move other,
+    }
+}
+
+pub fn Type.is_object(t: Type) -> bool { t is .Object { .. } }
+
+/// Lends the names of the attributes of an object type, in the order of their
+/// bytes.
+pub fn Type.attribute_names(t: Type) -> Option<[str]> from { t } {
+    match t { .Object { names, .. } => .Some(names), _ => .None }
+}
+
+/// Lends the types of the attributes of an object type, in the order of
+/// [[Type.attribute_names]].
+pub fn Type.attribute_types(t: Type) -> Option<[Type]> from { t } {
+    match t { .Object { types, .. } => .Some(types), _ => .None }
+}
+
+/// Lends the type of an attribute, if the type is an object type that has it.
+pub fn Type.attribute_type(t: Type, name: str) -> Option<view Type> from { t } {
+    let .Object { names, types, .. } = t else { return .None }
+    let .Some(i) = find_name(names, name) else { return .None }
+    .Some(types[i])
+}
+
+/// Whether the type is an object type with an optional attribute of that name.
+pub fn Type.is_optional(t: Type, name: str) -> bool {
+    match t { .Object { optional, .. } => find_name(optional, name).is_some(), _ => false }
+}
+
+/// Lends the type of the elements of a list or map.
+pub fn Type.element_type(t: Type) -> Option<view Type> from { t } {
+    match t { .List(e) => .Some(e), .Map(e) => .Some(e), _ => .None }
+}
+
+/// The name of the type in messages, such as `list of string`.
+pub fn Type.name(t: Type) -> str { type_name(t, false) }
 
 /// The name of the type in a message about the type that a value must have.
 /// It differs from [[Type.name]] for the dynamic type, which is `any type`.
-pub fn Type.constraint_name(t: Type) -> str { type_name(t, "any type") }
+pub fn Type.constraint_name(t: Type) -> str { type_name(t, true) }
 
-priv fn type_name(t: Type, dynamic: str) -> str {
-    match t {
-        .String => "string",
-        .Number => "number",
-        .Bool => "bool",
-        .Dynamic => dynamic.clone(),
+priv fn type_name(t: Type, constraint: bool) -> str {
+    let out = ""
+    let at: view Type = t
+    while true {
+        match at {
+            .String => out.push("string"),
+            .Number => out.push("number"),
+            .Bool => out.push("bool"),
+            .Dynamic => out.push(if !constraint { "dynamic" } else if out == "" { "any type" } else { "any single type" }),
+            .Tuple(_) => out.push("tuple"),
+            .Object { .. } => out.push("object"),
+            .List(e) => {
+                out.push("list of ")
+                at = e
+                continue
+            },
+            .Map(e) => {
+                out.push("map of ")
+                at = e
+                continue
+            },
+        }
+        break
     }
+    out
 }
 
 impl std.Show for Type {
     fn show(t: Type, mut out: str) { out.push(t.name()) }
+}
+
+/// A type that a loop still has to visit.
+@derive(Copy)
+priv struct TypeStep { ty: view Type }
+
+/// Adds the types directly in a type.
+priv fn push_types(t: Type, mut steps: Vec<TypeStep>) from { steps, t } {
+    match t {
+        .List(e) => steps.push(TypeStep { ty: e }),
+        .Map(e) => steps.push(TypeStep { ty: e }),
+        .Tuple(types) => for e in types { steps.push(TypeStep { ty: e }) },
+        .Object { types, .. } => for e in types { steps.push(TypeStep { ty: e }) },
+        _ => (),
+    }
+}
+
+/// Whether the type is the dynamic type or contains it.
+priv fn has_dynamic(t: Type) -> bool {
+    let steps: Vec<TypeStep> = [TypeStep { ty: t }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        if step.ty is .Dynamic { return true }
+        push_types(step.ty, mut steps)
+    }
+    false
+}
+
+@derive(Copy)
+priv struct TypePair { given: view Type, want: view Type }
+
+/// Whether the types themselves agree. Adds the pairs of types in them.
+priv fn same_shape(given: Type, want: Type, mut pairs: Vec<TypePair>) -> bool from { pairs, given, want } {
+    match want {
+        .Dynamic => true,
+        .String => given is .String,
+        .Number => given is .Number,
+        .Bool => given is .Bool,
+        .List(w) => {
+            let .List(g) = given else { return false }
+            pairs.push(TypePair { given: g, want: w })
+            true
+        },
+        .Map(w) => {
+            let .Map(g) = given else { return false }
+            pairs.push(TypePair { given: g, want: w })
+            true
+        },
+        .Tuple(ws) => {
+            let .Tuple(gs) = given else { return false }
+            if gs.len() != ws.len() { return false }
+            for i in 0..ws.len() { pairs.push(TypePair { given: gs[i], want: ws[i] }) }
+            true
+        },
+        .Object { names, types, .. } => {
+            let .Object { names: others, types: gs, .. } = given else { return false }
+            if others != names { return false }
+            for i in 0..types.len() { pairs.push(TypePair { given: gs[i], want: types[i] }) }
+            true
+        },
+    }
+}
+
+/// Whether the types are equal, where the dynamic type in `want` stands for
+/// any type.
+priv fn conforms(given: Type, want: Type) -> bool {
+    let pairs: Vec<TypePair> = [TypePair { given, want }]
+    while pairs.len() > 0 {
+        let pair = pairs.pop() ?? { break }
+        if !same_shape(pair.given, pair.want, mut pairs) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum RebuildStep { Visit { ty: view Type }, Close { ty: view Type } }
+
+priv fn push_rebuild_steps(t: Type, mut steps: Vec<RebuildStep>) from { steps, t } {
+    // The last type goes first, so that the results come in reverse order and
+    // each `pop` gives the next one.
+    match t {
+        .List(e) => steps.push(RebuildStep.Visit { ty: e }),
+        .Map(e) => steps.push(RebuildStep.Visit { ty: e }),
+        .Tuple(types) => for e in types { steps.push(RebuildStep.Visit { ty: e }) },
+        .Object { types, .. } => for e in types { steps.push(RebuildStep.Visit { ty: e }) },
+        _ => (),
+    }
+}
+
+priv fn pop_types(mut done: Vec<Type>, n: u64) -> Vec<Type> {
+    let types = Vec.with_capacity<Type>(n)
+    for _ in 0..n { types.push(done.pop() ?? Type.Dynamic) }
+    types
+}
+
+/// The type where no attribute of an object type is optional, at any depth.
+pub fn Type.without_optional_attributes(t: Type) -> Type {
+    let steps: Vec<RebuildStep> = [RebuildStep.Visit { ty: t }]
+    let done: Vec<Type> = []
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        match move step {
+            .Visit { ty } => {
+                steps.push(RebuildStep.Close { ty })
+                push_rebuild_steps(ty, mut steps)
+            },
+            .Close { ty } => {
+                let whole: Type = match ty {
+                    .String => .String,
+                    .Number => .Number,
+                    .Bool => .Bool,
+                    .Dynamic => .Dynamic,
+                    .List(_) => .List(done.pop() ?? Type.Dynamic),
+                    .Map(_) => .Map(done.pop() ?? Type.Dynamic),
+                    .Tuple(types) => .Tuple(pop_types(mut done, types.len())),
+                    .Object { names, types, .. } => .Object { names: names.clone(), types: pop_types(mut done, types.len()), optional: [] },
+                }
+                done.push(move whole)
+            },
+        }
+    }
+    done.pop() ?? Type.Dynamic
 }

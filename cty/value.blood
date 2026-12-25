@@ -35,6 +35,17 @@ pub enum Error {
     Null,
     /// The value is unknown.
     Unknown,
+    /// There is no element with that index, or no attribute with that name.
+    NoSuchElement,
+}
+
+/// The reason why values cannot be the elements of one collection.
+@derive(Eq)
+pub enum ElementsError {
+    /// There are no values, so they do not give the type of the elements.
+    Empty,
+    /// The values have different types. These are the first two that differ.
+    Mixed { first: Type, second: Type },
 }
 
 /// A string. The value holds the text in NFC, as [[normalize]] gives it.

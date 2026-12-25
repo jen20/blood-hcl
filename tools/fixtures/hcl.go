@@ -44,6 +44,7 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                    hclDiagnostics,
 		"tree.tsv":                           hclTree,
 		"specs.tsv":                          hclSpecs,
+		"decode.tsv":                         hclDecode,
 		"../ext/testdata/user_functions.tsv": hclUserFunctions,
 		"../write/testdata/layouts.tsv":      hclLayouts,
 	} {

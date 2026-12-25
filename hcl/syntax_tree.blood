@@ -66,6 +66,17 @@ pub enum ExpressionKind {
     ForDirective { collection: ExpressionView, body: ExpressionView, open: Span },
     /// A part that the parser could not read, with the errors about it.
     SyntaxError { errors: [Diagnostic] },
+    /// A number, a bool or null in the JSON syntax, or a placeholder for a value
+    /// with an error. [[ExpressionView.literal]] gives its value.
+    JsonScalar,
+    /// A string in the JSON syntax, or the name of a property. `template` is the text
+    /// as a template, if it has sequences such as `$${a}` and no error. `errors` are
+    /// those of the template.
+    JsonString { text: view str, template: Option<ExpressionView>, errors: [Diagnostic] },
+    /// An array in the JSON syntax. See [[ExpressionView.elements]].
+    JsonArray,
+    /// An object in the JSON syntax. See [[ExpressionView.pairs]].
+    JsonObject,
 }
 
 /// Lends what is in the node.
@@ -73,7 +84,7 @@ pub fn ExpressionView.kind(move n: ExpressionView) -> ExpressionKind from { n } 
 
 /// The value of a literal, or none for another kind.
 pub fn ExpressionView.literal(n: ExpressionView) -> Option<cty.Value> from {} {
-    match n.tree.nodes[n.node].kind { .Literal(v) => .Some(v.clone()), _ => .None }
+    match n.tree.nodes[n.node].kind { .Literal(v) => .Some(v.clone()), .JsonScalar { value } => .Some(value.clone()), _ => .None }
 }
 
 /// The names of the variables of a loop, or none for another kind.
@@ -100,6 +111,10 @@ priv fn kind_of(e: Expression, id: u64) -> ExpressionKind from { e } {
         .Interpolation { inner } => .Interpolation { inner: node_at(e, inner) },
         .ForDirective { collection, body, open, .. } => .ForDirective { collection: node_at(e, collection), body: node_at(e, body), open },
         .SyntaxError { first, end } => .SyntaxError { errors: e.errors[first..end] },
+        .JsonScalar { .. } => .JsonScalar,
+        .JsonString(one) => .JsonString { text: one[0].text, template: optional_node(e, one[0].template), errors: e.errors[one[0].first..one[0].end] },
+        .JsonArray { .. } => .JsonArray,
+        .JsonObject { .. } => .JsonObject,
     }
 }
 

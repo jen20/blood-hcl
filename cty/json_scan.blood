@@ -102,10 +102,13 @@ priv fn scan_json(text: [u8]) -> JsonTree {
 }
 
 /// An error in the syntax. `at_end` says that the text ends an array as an object
-/// or an object as an array.
-priv struct JsonSyntax { message: str, at_end: bool }
+/// or an object as an array. `offset` is the number of bytes up to the end of an
+/// error in a string, as Go counts them.
+priv struct JsonSyntax { message: str, at_end: bool, offset: u64 = 0 }
 
 priv fn syntax(move message: str) -> JsonSyntax { JsonSyntax { message: move message, at_end: false } }
+
+priv fn string_syntax(move message: str, offset: u64) -> JsonSyntax { JsonSyntax { message: move message, at_end: false, offset } }
 
 priv fn skip_space(text: [u8], from: u64) -> u64 {
     let at = from
@@ -238,20 +241,39 @@ priv fn string_end(text: [u8], from: u64) -> u64 fails { JsonSyntax } {
     while at < text.len() {
         let c = text[at]
         if c == '"' { return at + 1 }
-        if c < 32 { fail syntax(unexpected(text, at, "in string")) }
+        if c < 32 { fail string_syntax(unexpected(text, at, "in string"), at + 1) }
         if c != '\\' { at = at + 1; continue }
-        if at + 1 == text.len() { break }
+        if at + 1 == text.len() { fail string_syntax(JSON_END.clone(), at) }
         let e = text[at + 1]
         if e != 'u' {
-            if short_escape(e).is_none() { fail syntax(wrong_escape(text[at..at + 2])) }
+            if short_escape(e).is_none() { fail string_syntax(wrong_escape(text[at..at + 2]), at + 2) }
             at = at + 2
             continue
         }
         let to = std.num.min(at + 6, text.len())
-        for i in at + 2..to { if hex_digit(text[i]).is_none() { fail syntax(wrong_escape(text[at..to])) } }
-        at = at + 6
+        for i in at + 2..to { if hex_digit(text[i]).is_none() { fail string_syntax(wrong_escape(text[at..to]), to) } }
+        if to - at < 6 { fail string_syntax(JSON_END.clone(), at) }
+        at = to
     }
-    fail syntax(JSON_END.clone())
+    fail string_syntax(JSON_END.clone(), text.len() - cut_character(text[from..]))
+}
+
+/// The number of bytes at the end of a text that are only the first part of a
+/// character.
+priv fn cut_character(text: [u8]) -> u64 {
+    for n in 1..std.num.min(text.len(), 3) + 1 {
+        let c = text[text.len() - n]
+        if c < 0x80 { return 0 }
+        if c < 0xC0 { continue }
+        let size: u64 = if c < 0xC2 || c > 0xF4 { 0 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+        if n >= size { return 0 }
+        if n == 1 { return 1 }
+        // Not all second bytes are possible after these.
+        let next = text[text.len() - n + 1]
+        let ok = match c { 0xE0 => next >= 0xA0, 0xED => next < 0xA0, 0xF0 => next >= 0x90, 0xF4 => next < 0x90, _ => true }
+        return if ok { n } else { 0 }
+    }
+    0
 }
 
 /// The byte that an escape with one letter stands for.

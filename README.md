@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package edits and formats files in the native syntax, and writes values and structs as source, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it, and the struct can become a file again. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It reads the JSON syntax with `parse_json`, and the same schemas, specifications and structs work for both syntaxes. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package edits and formats files in the native syntax, and writes values and structs as source, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it, and the struct can become a file again. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -254,6 +254,17 @@ These are the differences from the package `gocty`.
 - The attributes of a body are in the order of the source, and so are the errors about them. Go keeps attributes in a map, so their order is random.
 - A merged body that is made from one body is the same as that body. In Go, the error for a missing required attribute then has no source range.
 - A merged body without bodies has no place for a missing item. Go gives a range in a file with the name `<empty>`.
+
+### JSON syntax
+
+- `hcl.parse_json` gives a `JsonBody` and not a file. `JsonBody.context_at` is the `ContextString` of the file in Go, and `SourceFile.with_json` gives it to a `DiagnosticWriter`. The package has no `ParseFile`, because it does not use files.
+- There is no `IsJSONBody`, because the type of the body shows its syntax. `Expression.is_json` is `IsJSONExpression`.
+- In Go, an evaluation without a context gives the text of a string and not the result of its template. Here, only `EvalContext.literal` does this. With `EvalContext.new`, a string is a template that has no variables.
+- If the contents of a file are not an object or an array, its body is empty and has no place for a missing item. The error for a missing required attribute thus has no source range. Go gives a range at line 0.
+- If a key of an object has marks, the object has them too. Go panics. This is a fix of `swift-hcl`.
+- Columns count characters by the rules of Unicode 17.0.0. The JSON scanner of Go always uses Unicode 15.0.0.
+- A quote, a backslash or a control character is always a character of its own. In Go, it can be a part of the character before it, for example after `U+0600` or after an invalid byte, and then it has no effect. The part about the quote and the backslash is a fix of `swift-hcl`.
+- An error in a string has the offset that Go 1.27 gives. An older compiler can give another one.
 
 ### Expressions
 

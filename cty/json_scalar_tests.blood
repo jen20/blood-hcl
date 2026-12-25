@@ -1,0 +1,37 @@
+namespace cty
+
+test "a JSON string alone gives its text" {
+    assert read_json_string(b"\"\"")? == ""
+    assert read_json_string(b"\"a\\n\\u00e9\\ud83d\\ude00\\/\"")? == "a\n\u{e9}\u{1f600}/"
+    assert read_json_string(b"\"\xff\\ud800x\"")? == "\u{fffd}\u{fffd}x"
+}
+
+/// The offset of the error, or none if the text is a JSON string.
+priv fn string_error(src: [u8]) -> Option<u64> {
+    let _ = read_json_string(src) catch { e => { return .Some(e.offset) } }
+    .None
+}
+
+test "the error of a JSON string has the offset that Go gives" {
+    // These are the offsets of json.SyntaxError in Go 1.27.4.
+    assert string_error(b"\"a\\q\"") == .Some(4)
+    assert string_error(b"\"a\\u12g4\"") == .Some(8)
+    assert string_error(b"\"abc") == .Some(4)
+    assert string_error(b"\"") == .Some(1)
+    assert string_error(b"\"a\\") == .Some(2)
+    assert string_error(b"\"a\\\"") == .Some(4)
+    assert string_error(b"\"\\u12") == .Some(1)
+    assert string_error(b"\"\\u12\"") == .Some(6)
+    assert string_error(b"\"\xc3\xa9\\q\"") == .Some(5)
+    // Other text is not a string at all.
+    assert string_error(b"") == .Some(0)
+    assert string_error(b"a") == .Some(1)
+    assert string_error(b"\"a\" ") == .Some(4)
+}
+
+test "a JSON number has a stricter form than other numbers" {
+    let good: [[u8]; 6] = [b"0", b"-0", b"1.5", b"1e5", b"1E+05", b"-12.5e-3"]
+    for text in good { assert Number.parse_json(text)? == Number.parse(std.text.from_utf8_lossy(text))? }
+    let bad: [[u8]; 12] = [b"", b"01", b"1-2", b"-", b"+1", b"1.", b".5", b"1e", b"1e+", b"--1", b"1 ", b"0x1"]
+    for text in bad { assert (try Number.parse_json(text)) is .Err(_) }
+}

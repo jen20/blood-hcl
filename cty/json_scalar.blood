@@ -1,0 +1,29 @@
+/// Strings and numbers alone, for a parser of another format that has the
+/// strings and numbers of JSON.
+namespace cty
+
+/// The place of the error in a JSON string.
+@derive(Copy, Eq)
+pub struct JsonStringError {
+    /// The number of bytes up to the end of the error, as Go 1.27 counts them.
+    pub offset: u64,
+}
+
+/// The text of a JSON string with its quotes. Half of a surrogate pair becomes
+/// U+FFFD, and so does each byte that is not part of valid UTF-8.
+pub fn read_json_string(src: [u8]) -> str fails { JsonStringError } {
+    if src.len() == 0 { fail JsonStringError { offset: 0 } }
+    if src[0] != '"' { fail JsonStringError { offset: 1 } }
+    let to = string_end(src, 0) catch { e => fail JsonStringError { offset: e.offset } }
+    if to != src.len() { fail JsonStringError { offset: to + 1 } }
+    json_string(src, JsonToken { kind: .Text, from: 0, to, next: 0 })
+}
+
+/// The value of a JSON number, which has a stricter form than the text for
+/// [[Number.parse]].
+pub fn Number.parse_json(src: [u8]) -> Number fails { NotANumber } {
+    if src.len() == 0 || !(src[0] == '-' || is_digit(src[0])) { fail NotANumber { at: 0 } }
+    let to = number_end(src, 0) ?? { fail NotANumber { at: src.len() } }
+    if to != src.len() { fail NotANumber { at: to } }
+    Number.parse(std.text.from_utf8_lossy(src))?
+}

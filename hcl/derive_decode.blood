@@ -302,7 +302,8 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                 } else {
                     let plan = std.meta.declared_use(s, "hcl.plan_attribute")?
                     let get = std.meta.declared_use(s, "hcl.attribute_field")?
-                    plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $key, $has_default) })
+                    let needed = std.meta.bool_lit(mut b, is_required && inner.is_none())
+                    plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $key, $needed) })
                     let write = std.meta.declared_use(s, if inner.is_none() { "hcl.encode_attribute" } else { "hcl.encode_optional_attribute" })?
                     writes.push(if inner.is_none() { quote { $(write)<$(ty)>(mut $second, $key, $first.$(f.name))? } } else { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name), $has_default)? } })
                     quote { $(get)<$(ty)>(mut $first, $at, $has_default) }

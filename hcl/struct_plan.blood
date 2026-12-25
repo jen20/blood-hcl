@@ -76,8 +76,7 @@ priv fn add_struct_attribute(mut p: DecodePlanner, plan: u64, name: str, require
 }
 
 /// Adds an attribute whose value converts to the type.
-pub fn plan_attribute<T: cty.Convertible>(mut p: DecodePlanner, plan: u64, name: str, has_default: bool) {
-    let required = !has_default && T.absent().is_none()
+pub fn plan_attribute<T: cty.Convertible>(mut p: DecodePlanner, plan: u64, name: str, required: bool) {
     add_struct_attribute(mut p, plan, name, required, .Some(T.implied_type()))
 }
 

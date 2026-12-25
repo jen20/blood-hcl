@@ -203,3 +203,14 @@ test "a diagnostic does not have parts of the values in a body with marks" {
     assert last_reason("marked = 1\nlist = [\"x\"]\n") == "2: $hidden"
     assert last_reason("inner {\n  marked = 1\n  inner {\n    list = [\"x\"]\n  }\n}\n") == "4: $hidden"
 }
+
+@derive(Decode)
+priv struct Lists { a: Vec<str>, b: Map<str, i64>, c: Option<Vec<str>>, d: Vec<str> = ["x"] }
+
+test "a list or map without a default is a required attribute" {
+    let empty = decode<Lists, Body>(parse(b"", "f").value.clone(), EvalContext.new()).diagnostics
+    let names = [d.detail.clone() for d in empty.items if d.summary == "Missing required argument"]
+    assert names.len() == 2 && names[0].contains("\"a\"") && names[1].contains("\"b\"")
+    let some = decode<Lists, Body>(parse(b"a = []\nb = {}\n", "f").value.clone(), EvalContext.new()).get()?
+    assert some.a.len() == 0 && some.b.len() == 0 && some.c.is_none() && some.d == ["x"]
+}

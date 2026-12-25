@@ -40,6 +40,11 @@ test "sets match go-cty: remove marks" { provide { std.sys.Host } { compare_mark
 test "sets match go-cty: rewrite marks" { provide { std.sys.Host } { compare_marks("sets.tsv", "rewrite", 300)? } }
 test "sets match go-cty: add marks at paths" { provide { std.sys.Host } { compare_marks("sets.tsv", "mark", 14)? } }
 
+test "operations on sets match go-cty: refinements" { provide { std.sys.Host } { compare_operations("set_operations.tsv", "value refine", 1000)? } }
+test "operations on sets match go-cty: ranges" { provide { std.sys.Host } { compare_operations("set_operations.tsv", "range includes", 1500)? } }
+test "operations on sets match go-cty: equality" { provide { std.sys.Host } { compare_operations("set_operations.tsv", "eq ne same", 5000)? } }
+test "operations on sets match go-cty: length" { provide { std.sys.Host } { compare_operations("set_operations.tsv", "length", 300)? } }
+test "operations on sets match go-cty: unknown values" { provide { std.sys.Host } { compare_operations("set_operations.tsv", "asnull wholly", 600)? } }
 
 test "the constructors of sets refuse values that do not fit" {
     assert (try Value.set([])) is .Err(.Empty)

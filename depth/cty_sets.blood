@@ -1,9 +1,9 @@
 /// Sets of cty: build, read, compare, search, combine and mark.
 namespace depth.cty_sets
 
-priv const CHECKS: [str; 11] = [
+priv const CHECKS: [str; 13] = [
     "set_type", "set_build", "set_equal", "set_read", "set_element", "set_marks", "set_paths", "value_set", "value_set_change", "path_set",
-    "wide_set",
+    "set_refine", "set_unknown_as_null", "wide_set",
 ]
 
 /// The layers of a deep value. A chain is only sets, and a mix has a set at
@@ -63,6 +63,8 @@ priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Erro
     if name == "set_element" { return search(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
     if name == "set_marks" { return use_marks(layers, v, n)? }
     if name == "set_paths" { return use_paths(v, other)? }
+    if name == "set_refine" { return refine(v, other, deep_value(layers, n, cty.Value.unknown(.String))?) ?? false }
+    if name == "set_unknown_as_null" { return remove_unknown(layers, n)? }
     if name == "path_set" { return paths(v, other) }
     if name == "value_set" { return combine(v, other)? }
     if name == "value_set_change" { return change(v, other)? }
@@ -161,6 +163,34 @@ priv fn change(v: cty.Value, other: cty.Value) -> bool fails { cty.Error } {
     if s.count() != 2 || (try s.insert(cty.Value.bool(true))) is .Ok(_) { return false }
     s.remove(v)?
     s.count() == 1 && s.contains(other)? && !s.contains(v)? && s.value_at(0)?.to_value() == other
+}
+
+/// Refinements and ranges of sets whose elements are deep.
+priv fn refine(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.Error, cty.ElementsError, cty.RefineError } {
+    let set = cty.Value.set([v.clone(), other.clone()])?
+    let open = cty.Value.set([v.clone(), unknown.clone()])?
+    let some = cty.Value.unknown(set.type_of().to_owned())
+    let there = some.clone().refine_not_null()?
+    if set.clone().refine().not_null()?.length(2)?.finish() != set || !((try set.clone().refine().length(1)) is .Err(.Contradiction)) { return false }
+    // The unknown element can become equal to the other one.
+    if open.clone().refine().length(1)?.finish() != open || !((try open.clone().refine().length(3)) is .Err(.Contradiction)) { return false }
+    if set.range()?.min_length()? != 2 || set.range()?.max_length()? != .Some(2) || open.range()?.min_length()? != 0 { return false }
+    let length = open.length()?
+    if length.is_known() || !(length.range()?.lower_bound()? is .Inclusive(_)) || !(length.range()?.upper_bound()? is .Inclusive(_)) { return false }
+    let one = there.clone().refine().length(1)?.finish()
+    if one.count()? != 1 || one.is_wholly_known() || there.clone().refine().length(0)?.finish().count()? != 0 { return false }
+    let many = there.refine().length_range(3, .None)?.finish()
+    if many.is_known() || many != many.clone() || !is_false(many.equals(set)) || !is_true(many.not_equal(open)) { return false }
+    is_false(many.range()?.includes(set)) && !some.range()?.includes(set).is_known() && !set.range()?.includes(set).is_known() && is_true(set.not_equal(cty.Value.set([v.clone()])?))
+}
+
+/// The two elements become equal, at the deepest level and in each set above.
+priv fn remove_unknown(layers: Layers, n: u64) -> bool fails { cty.ElementsError } {
+    let leaf = cty.Value.set([cty.Value.unknown(.String), cty.Value.null(.String)])?
+    let some = deep_value(layers, n, move leaf)?
+    let null = deep_value(layers, n, cty.Value.set([cty.Value.null(.String)])?)?
+    let both = cty.Value.set([move some, null.clone()])?
+    both.with_mark("a").unknown_as_null() == cty.Value.set([move null])?.with_mark("a")
 }
 
 /// A path with a deep key, and a path with many steps.

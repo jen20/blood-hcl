@@ -50,12 +50,13 @@ func main() {
 	}
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
-		"containers.tsv": containers,
-		"marks.tsv":      valueMarks,
-		"numbers.tsv":    numbers,
-		"operations.tsv": operations,
-		"primitives.tsv": primitives,
-		"sets.tsv":       sets,
+		"containers.tsv":     containers,
+		"marks.tsv":          valueMarks,
+		"numbers.tsv":        numbers,
+		"operations.tsv":     operations,
+		"primitives.tsv":     primitives,
+		"set_operations.tsv": setOperations,
+		"sets.tsv":           sets,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

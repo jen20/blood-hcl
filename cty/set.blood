@@ -85,25 +85,38 @@ priv fn state_rank(d: Data) -> u64 {
     }
 }
 
+/// The text of an element that decides its order. `may_vary` is the one of
+/// [[HashText]], and is also true if this is only the first part of the text.
+priv struct OrderText { text: str, may_vary: bool }
+
 /// The first part of the text of an element, if the text decides the order.
-priv fn order_text(ty: TypeRef, d: Data) -> str {
-    if ref_is_primitive(ty) || state_rank(d) != 0 { return "" }
-    data_text(ty, d, FIRST_TEXT)
+priv fn order_text(ty: TypeRef, d: Data) -> OrderText {
+    if ref_is_primitive(ty) || state_rank(d) != 0 { return OrderText { text: "", may_vary: true } }
+    let out = new_text(.Order)
+    write_text(ty, d, mut out, FIRST_TEXT)
+    let may_vary = out.may_vary || out.text.len() >= FIRST_TEXT
+    OrderText { text: out.text, may_vary }
 }
 
 /// The order of two elements of type `ty`, where `s` and `t` are the results of
 /// [[order_text]]. Elements that are equal here can still be different.
-priv fn element_order(ty: TypeRef, a: Data, s: str, b: Data, t: str) -> Ordering {
+priv fn element_order(ty: TypeRef, a: Data, first: OrderText, b: Data, second: OrderText) -> Ordering {
     let rank = state_rank(a)
     let other_rank = state_rank(b)
     if rank != other_rank { return rank.cmp(other_rank) }
     if rank != 0 { return Ordering.Equal }
     if a is .Str(x) { if b is .Str(y) { return x.cmp(y) } }
     if a is .Boolean(x) { if b is .Boolean(y) { return if x == y { Ordering.Equal } else if y { Ordering.Less } else { Ordering.Greater } } }
+    let s: str = first.text
+    let t: str = second.text
     let order = if a is .Num(x) {
         if b is .Num(y) { x.cmp(y) } else { Ordering.Equal }
+    } else if !first.may_vary && !second.may_vary {
+        // Equal elements have the same text, so there is no need to compare them. That
+        // takes most of the time for many elements.
+        return first.text.cmp(second.text)
     } else if s.len() >= FIRST_TEXT && t.len() >= FIRST_TEXT && (s.starts_with(t) || t.starts_with(s)) {
-        data_text(ty, a, WHOLE_TEXT).cmp(data_text(ty, b, WHOLE_TEXT))
+        data_text(ty, a).cmp(data_text(ty, b))
     } else {
         s.cmp(t)
     }
@@ -154,9 +167,9 @@ priv fn make_members(ty: TypeRef, move given: Vec<Data>) -> (Vec<Data>, Slots) {
     // One element needs no order, and the text of a deep one goes down many
     // levels. Without this check, each level of sets in sets pays for that.
     let sorts = kept.len() > 1
-    let texts = Vec.with_capacity<str>(kept.len())
+    let texts = Vec.with_capacity<OrderText>(kept.len())
     let order = Vec.with_capacity<u64>(kept.len())
-    for s in kept { order.push(texts.len()); texts.push(if sorts { order_text(ty, items[s.at]) } else { "" }) }
+    for s in kept { order.push(texts.len()); texts.push(if sorts { order_text(ty, items[s.at]) } else { OrderText { text: "", may_vary: true } }) }
     // As in Go, the hashes decide the order of elements that are equal here, such
     // as 0 and -0, and then the order in which they came. The keys do not.
     order.sort_by { a, b => slot_order(Slot { key: 0, ..kept[a] }, Slot { key: 0, ..kept[b] }) }

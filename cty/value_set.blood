@@ -160,3 +160,14 @@ pub fn ValueView.to_value_set(move v: ValueView) -> ValueSet fails { Error } {
 
 /// The same as [[ValueView.to_value_set]].
 pub fn Value.to_value_set(v: Value) -> ValueSet fails { Error } { v.as_view().to_value_set()? }
+
+/// The same as [[ValueView.to_value_set]], but moves the elements. For many
+/// elements, that saves the memory of the copy.
+pub fn Value.into_value_set(move v: Value) -> ValueSet fails { Error } {
+    if v.type_of().element_type().is_none() { fail no_contents(v.as_view(), false) }
+    if v.contains_marks() { fail Error.Marked }
+    let (ty, items) = take_items(move v)?
+    let .Some(element) = ty.element_type() else { fail Error.WrongType }
+    let (members, slots) = make_members(.Whole(element), move items)
+    ValueSet { ty: element.to_owned(), items: move members, slots: move slots }
+}

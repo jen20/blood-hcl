@@ -132,17 +132,15 @@ priv fn common_set_type(args: [cty.Value]) -> cty.Type fails { cty.CallError, ct
 
 priv fn combine_arguments(move args: Vec<cty.Value>, ty: cty.Type, operation: cty.SetOperation) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError } {
     // An unknown element can be equal to another one. Only for a union, that does
-    // not matter. As in Go, the arguments up to the first unknown one must convert,
-    // but not the others.
+    // not matter. As in Go, the sets before the first one with an unknown element must
+    // combine, and that one must convert, but the function does not look at the others.
     if operation != .Union {
         for i in 0..args.len() {
             if args[i].is_wholly_known() { continue }
             args.truncate(i + 1)
-            let at: u64 = 0
-            for v in move args {
-                let _ = v.convert(ty) catch { e => fail cty.CallError.Argument { index: at, error: move e } }
-                at = at + 1
-            }
+            let last = args.pop() ?? { fail cty.Error.WrongType }
+            let _ = same_collections(move args, ty)?
+            let _ = last.convert(ty) catch { e => fail cty.CallError.Argument { index: i, error: move e } }
             return cty.Value.unknown(ty.clone())
         }
     }
@@ -201,7 +199,7 @@ impl cty.Function for SetProduct {
         // A set cannot have marks in it, so they go to the set.
         let (plain, inner) = product.unmark_deep()
         marks.add(inner)
-        plain.to_value_set()?.into_value().with_marks(move marks)
+        plain.into_value_set()?.into_value().with_marks(move marks)
     }
     fn refine(_f: SetProduct, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
 }

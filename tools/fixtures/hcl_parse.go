@@ -50,7 +50,8 @@ func constant(e hclsyntax.Expression) (string, bool) {
 		switch node.(type) {
 		case *hclsyntax.ParenthesesExpr, *hclsyntax.LiteralValueExpr, *hclsyntax.UnaryOpExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.ConditionalExpr,
 			*hclsyntax.ScopeTraversalExpr, *hclsyntax.RelativeTraversalExpr, *hclsyntax.IndexExpr, *hclsyntax.ExprSyntaxError,
-			*hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr, *hclsyntax.ForExpr, *hclsyntax.SplatExpr, *hclsyntax.AnonSymbolExpr, hclsyntax.ChildScope:
+			*hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr, *hclsyntax.ForExpr, *hclsyntax.SplatExpr, *hclsyntax.AnonSymbolExpr, hclsyntax.ChildScope,
+			*hclsyntax.TemplateExpr, *hclsyntax.TemplateWrapExpr, *hclsyntax.TemplateJoinExpr:
 		default:
 			ok = false
 		}
@@ -140,61 +141,16 @@ func hclAttributes(w *bufio.Writer) error {
 }
 
 // supported reports whether the parser of blood-hcl can read all parts of the
-// source. It cannot read a template or a call yet.
+// source. It cannot read a call yet.
 func supported(source []byte) bool {
 	tokens, _ := hclsyntax.LexConfig(source, "", hcl.InitialPos)
 	tokens = slices.DeleteFunc(tokens, func(t hclsyntax.Token) bool {
-		return t.Type == hclsyntax.TokenComment && !strings.HasSuffix(string(t.Bytes), "\n")
+		return t.Type == hclsyntax.TokenNewline || t.Type == hclsyntax.TokenComment
 	})
-	// A quote or a brace after one of these is not a part of a block.
-	starts := []hclsyntax.TokenType{
-		hclsyntax.TokenEqual, hclsyntax.TokenOParen, hclsyntax.TokenOBrack, hclsyntax.TokenQuestion, hclsyntax.TokenColon, hclsyntax.TokenBang, hclsyntax.TokenMinus,
-		hclsyntax.TokenPlus, hclsyntax.TokenStar, hclsyntax.TokenSlash, hclsyntax.TokenPercent, hclsyntax.TokenAnd, hclsyntax.TokenOr, hclsyntax.TokenEqualOp,
-		hclsyntax.TokenNotEqual, hclsyntax.TokenLessThan, hclsyntax.TokenLessThanEq, hclsyntax.TokenGreaterThan, hclsyntax.TokenGreaterThanEq, hclsyntax.TokenFatArrow,
-	}
-	// The brackets around the token that belong to an expression, and the
-	// braces of blocks.
-	var open []hclsyntax.TokenType
-	inExpression := false
 	for i, t := range tokens {
-		// Newlines and comments do not matter in parentheses, so look back
-		// over all of them.
-		at := i - 1
-		for at >= 0 && (tokens[at].Type == hclsyntax.TokenNewline || tokens[at].Type == hclsyntax.TokenComment) {
-			at--
-		}
-		before := hclsyntax.TokenNil
-		if at >= 0 {
-			before = tokens[at].Type
-		}
-		switch t.Type {
-		case hclsyntax.TokenOBrack, hclsyntax.TokenOParen:
-			open, inExpression = append(open, t.Type), true
-		case hclsyntax.TokenOBrace:
-			if inExpression || slices.Contains(starts, before) {
-				open, inExpression = append(open, t.Type), true
-			}
-		case hclsyntax.TokenCBrack, hclsyntax.TokenCParen, hclsyntax.TokenCBrace:
-			opposite := map[hclsyntax.TokenType]hclsyntax.TokenType{
-				hclsyntax.TokenCBrack: hclsyntax.TokenOBrack, hclsyntax.TokenCParen: hclsyntax.TokenOParen, hclsyntax.TokenCBrace: hclsyntax.TokenOBrace,
-			}
-			if len(open) > 0 && open[len(open)-1] == opposite[t.Type] {
-				open = open[:len(open)-1]
-				inExpression = len(open) > 0
-			}
-		}
-		switch t.Type {
-		case hclsyntax.TokenOQuote, hclsyntax.TokenOHeredoc:
-			// A quote in an object can be a key.
-			inObject := len(open) > 0 && open[len(open)-1] == hclsyntax.TokenOBrace
-			afterWord := at >= 0 && slices.Contains([]string{"in", "if"}, string(tokens[at].Bytes))
-			if inObject || inExpression && (afterWord || before == hclsyntax.TokenComma) || slices.Contains(starts, before) {
-				return false
-			}
-		case hclsyntax.TokenOParen, hclsyntax.TokenDoubleColon:
-			if before == hclsyntax.TokenIdent {
-				return false
-			}
+		isCall := t.Type == hclsyntax.TokenOParen || t.Type == hclsyntax.TokenDoubleColon
+		if isCall && i > 0 && tokens[i-1].Type == hclsyntax.TokenIdent {
+			return false
 		}
 	}
 	return true

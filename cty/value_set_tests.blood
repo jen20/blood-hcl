@@ -72,9 +72,14 @@ test "a value set refuses values that it cannot hold" {
 test "a list or map of values can become a value set" {
     let list = Value.list([Value.bool(true), Value.bool(false), Value.bool(true)])?
     assert list.to_value_set()?.count() == 2
+    assert list.clone().into_value_set()? == list.to_value_set()?
     assert Value.map([("a", Value.bool(true))])?.to_value_set()? == ValueSet.of(.Bool, [Value.bool(true)])?
-    assert (try list.with_mark("a").to_value_set()) is .Err(.Marked)
+    assert (try list.clone().with_mark("a").to_value_set()) is .Err(.Marked)
     assert (try Value.tuple([]).to_value_set()) is .Err(.WrongType)
     assert (try Value.null(.Set(.Bool)).to_value_set()) is .Err(.Null)
     assert (try Value.unknown(.Set(.Bool)).to_value_set()) is .Err(.Unknown)
+    assert (try list.with_mark("a").into_value_set()) is .Err(.Marked)
+    assert (try Value.tuple([]).into_value_set()) is .Err(.WrongType)
+    assert (try Value.null(.Set(.Bool)).into_value_set()) is .Err(.Null)
+    assert (try Value.unknown(.Set(.Bool)).into_value_set()) is .Err(.Unknown)
 }

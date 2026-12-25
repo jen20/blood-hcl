@@ -253,7 +253,7 @@ test "nested conditionals do not look at a wide type for each level" {
     let _ = all.insert("wide", cty.Value.object(move pairs))
     let _ = all.insert("u", cty.Value.unknown(.Bool))
     let ctx = EvalContext.of(move all)
-    for parts in [("(true ? ", " : null)"), ("(false ? null : ", ")"), ("(u ? ", " : null)"), ("(u ? null : ", ")"), ("(false ? ", " : null)"), ("(true ? null : ", ")"), ("(null ? ", " : null)")] {
+    for parts in [("(true ? ", " : null)"), ("(false ? null : ", ")"), ("(u ? ", " : null)"), ("(u ? null : ", ")"), ("(false ? ", " : null)"), ("(true ? null : ", ")"), ("(null ? ", " : null)"), ("(true ? null : (u ? null : ", "))")] {
         let (open, close) = parts
         let text = ""
         for _ in 0..n { text.push(open) }

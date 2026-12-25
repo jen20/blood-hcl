@@ -1,0 +1,182 @@
+/// Templates and heredocs: parse, ask and evaluate.
+namespace depth.hcl_templates
+
+priv const CHECKS: [str; 34] = [
+    "quotes", "quotes_text", "heredocs", "indented", "only_interpolations", "parentheses", "prefix", "marks", "error_values", "if_yes",
+    "if_no", "if_else", "if_unknown", "if_many", "if_condition", "conditional", "for_nested", "for_quotes", "for_many", "for_deep_variable",
+    "for_unknown", "for_errors", "bad_unclosed", "bad_directives", "bad_markers", "literal_keys", "questions", "copy", "wide", "bare",
+    "in_tuples", "in_objects", "in_loops", "for_conditions",
+]
+
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn variables() -> hcl.EvalContext from {} {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("s", cty.Value.string("x"))
+    let _ = all.insert("t", cty.Value.bool(true))
+    let _ = all.insert("u", cty.Value.unknown(.String))
+    let _ = all.insert("ub", cty.Value.unknown(.Bool))
+    let _ = all.insert("no", cty.Value.null(.String))
+    let _ = all.insert("m", cty.Value.string("x").with_mark("m"))
+    let _ = all.insert("l", cty.Value.list([number(1)]) ?? number(0))
+    let _ = all.insert("ul", cty.Value.unknown(.List(.String)))
+    hcl.EvalContext.of(move all)
+}
+
+priv fn expression(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_expression(src, "f", .initial()) }
+
+priv fn bare(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_template(src, "f", .initial()) }
+
+/// Whether there is no error, and the value is a string with this text.
+priv fn is_text(move parsed: hcl.Outcome<hcl.Expression>, want: [u8]) -> bool {
+    let found = parsed.value.value(variables())
+    !parsed.diagnostics.has_errors() && !found.diagnostics.has_errors() && found.value == cty.Value.string(std.text.from_utf8_lossy(want))
+}
+
+/// Whether there is no syntax error, and the value is unknown with this number
+/// of errors in the evaluation.
+priv fn is_unknown(move parsed: hcl.Outcome<hcl.Expression>, errors: u64) -> bool {
+    let found = parsed.value.value(variables())
+    let (value, _) = found.value.unmark()
+    !parsed.diagnostics.has_errors() && found.diagnostics.items.len() == errors && !value.is_known()
+}
+
+/// Whether there is no syntax error, and the evaluation gives this number of
+/// errors. As in Go, the value can then be the text of the other parts.
+priv fn fails_with(move parsed: hcl.Outcome<hcl.Expression>, errors: u64) -> bool {
+    let found = parsed.value.value(variables())
+    !parsed.diagnostics.has_errors() && found.diagnostics.items.len() == errors
+}
+
+/// Whether there is a syntax error, and all operations on the rest end.
+priv fn is_bad(move parsed: hcl.Outcome<hcl.Expression>, errors: Option<u64>) -> bool {
+    let n = parsed.diagnostics.items.len()
+    let e = parsed.value
+    let _ = e.value(variables())
+    let _ = e.variables()
+    let _ = e.start_range()
+    n > 0 && n == (errors ?? n)
+}
+
+/// Templates in collections and loops, and these in templates. The text does not
+/// grow, because each level has its own value with a copy of it.
+priv fn check_mixed(name: str, n: u64) -> bool {
+    if name == "in_tuples" { return is_text(expression(nested("\"$${[", "s", "][0]}\"", n)), b"x") }
+    if name == "in_objects" { return is_text(expression(nested("\"$${{\"k$${s}\" = ", "s", "}.kx}\"", n)), b"x") }
+    if name == "in_loops" { return is_text(expression(nested("\"$${[for i in l : ", "s", "][0]}\"", n)), b"x") }
+    is_text(expression(nested("[for x in l : \"a\" if \"%{ for y in l }$${", "s", "}%{ endfor }\" != \"\"][0]", n)), b"a")
+}
+
+priv fn check_quotes(name: str, n: u64) -> bool {
+    if name == "quotes" { return is_text(expression(nested("\"$${", "s", "}\"", n)), b"x") }
+    if name == "quotes_text" { return is_text(expression(nested("\"a$${", "s", "}b\"", n)), nested("a", "x", "b", n)) }
+    if name == "heredocs" { return is_text(expression(nested("<<A\na$${", "s", "}\nA\n", n)), nested("a", "x", "\n", n)) }
+    if name == "indented" { return is_text(expression(nested("<<-A\n  a$${~ ", "s", " ~}\n  A\n", n)), nested("a", "x", "", n)) }
+    if name == "only_interpolations" { return is_text(expression(nested("\"$${\"$${", "s", "}\"}\"", n / 2)), b"x") }
+    if name == "parentheses" { return is_text(expression(nested("(\"a$${", "s", "}\")", n)), nested("a", "x", "", n)) }
+    if name == "bare" { return is_text(bare(nested("$${\"a", "$${s}", "\"}", n)), nested("a", "x", "", n)) }
+    if name == "prefix" {
+        // As in Go, the known start of a template in a template does not count.
+        let found = expression(nested("\"a-$${", "u", "}b\"", n)).value.value(variables()).value
+        let range = found.range() ?? { return false }
+        let prefix = range.prefix() ?? { return false }
+        return !found.is_known() && prefix is .Some(p) && p == "a-"
+    }
+    if name == "marks" {
+        let (value, marks) = expression(nested("\"$${m}$${", "m", "}\"", n)).value.value(variables()).value.unmark()
+        return value == cty.Value.string(std.text.from_utf8_lossy(nested("x", "x", "", n))) && !marks.is_empty()
+    }
+    // Each level has its own error.
+    fails_with(expression(nested("\"a$${no}$${", "s", "}\"", n)), n)
+}
+
+priv fn check_if(name: str, n: u64) -> bool {
+    if name == "if_yes" { return is_text(bare(nested("a%{ if t }", "b", "%{ endif }c", n)), nested("a", "b", "c", n)) }
+    if name == "if_no" { return is_text(bare(nested("a%{ if !t }", "b", "%{ endif }", n)), b"a") }
+    if name == "if_else" { return is_text(bare(nested("%{ if !t }z%{ else }a", "b", "%{ endif }", n)), nested("a", "b", "", n)) }
+    if name == "if_unknown" { return is_unknown(bare(nested("a%{ if ub }b%{ else }", "b", "%{ endif }", n)), 0) }
+    if name == "if_condition" { return is_text(expression(nested("\"%{ if \"", "true", "\" == \"true\" }true%{ endif }\"", 1)), b"true") && is_text(expression(nested("\"%{ if ", "t", " }true%{ endif }\"", n)), b"true") }
+    if name == "conditional" { return is_text(expression(nested("\"a$${t ? ", "\"b\"", " : \"c\"}\"", n)), nested("a", "b", "", n)) }
+    is_text(bare(nested("%{ if t }a%{ else }b%{ endif }", "", "", n)), nested("a", "", "", n))
+}
+
+priv fn check_for(name: str, n: u64) -> bool {
+    if name == "for_nested" { return is_text(bare(nested("a%{ for i, x in l }$${x}", "$${s}", "%{ endfor }", n)), nested("a1", "x", "", n)) }
+    if name == "for_quotes" { return is_text(expression(nested("\"%{ for x in l }a$${", "x", "}%{ endfor }\"", n)), nested("a", "1", "", n)) }
+    if name == "for_unknown" { return is_unknown(bare(nested("a%{ for x in l }$${u}", "", "%{ endfor }", n)), 0) && is_unknown(bare(nested("a%{ for x in ul }", "", "%{ endfor }", n)), 0) }
+    if name == "for_errors" { return fails_with(bare(nested("%{ for x in l }$${no}", "", "%{ endfor }", n)), n) }
+    let all: Map<str, cty.Value> = Map.new()
+    let bodies = nested("a", "", "", n)
+    if name == "for_many" {
+        let items: Vec<cty.Value> = []
+        for _ in 0..n { items.push(cty.Value.string("a")) }
+        let _ = all.insert("v", cty.Value.list(move items) ?? number(0))
+        let found = bare(b"%{ for i, x in v }${x}%{ endfor }").value.value(hcl.EvalContext.of(move all))
+        return found.value == cty.Value.string(std.text.from_utf8_lossy(bodies))
+    }
+    let deep = number(1)
+    for _ in 0..n { deep = cty.Value.tuple([move deep]) }
+    let _ = all.insert("v", move deep)
+    // The variable of each loop is one level of the value.
+    let found = bare(b"%{ for x in v }%{ for y in x }%{ for z in y }a%{ endfor }%{ endfor }%{ endfor }").value.value(hcl.EvalContext.of(move all))
+    found.value == cty.Value.string("a")
+}
+
+priv fn check_bad(name: str, n: u64) -> bool {
+    if name == "bad_unclosed" { return is_bad(expression(nested("\"a$${", "", "", n)), .None) && is_bad(expression(nested("\"a$${", "s", "\"", n)), .None) && is_bad(expression(nested("<<A\n$${", "", "", n)), .None) && is_bad(expression(nested("\"%{ if ", "", "", n)), .None) }
+    if name == "bad_directives" { return is_bad(bare(nested("%{ if t }", "", "", n)), .Some(n)) && is_bad(bare(nested("%{ for x in l }", "", "", n)), .Some(n)) && is_bad(bare(nested("%{ nope }%{ 1 }%{ for }", "", "", n)), .None) }
+    is_bad(bare(nested("%{ endif }", "", "", n)), .Some(n)) && is_bad(bare(nested("%{ if t }", "", "%{ endfor }", n)), .Some(n)) && is_bad(bare(nested("%{ for x in l }", "", "%{ else }", n)), .Some(n))
+}
+
+priv fn check_questions(name: str, n: u64) -> bool {
+    if name == "literal_keys" {
+        let v = number(1)
+        for _ in 0..n { v = cty.Value.object([("a", move v)]) }
+        let all: Map<str, cty.Value> = Map.new()
+        let _ = all.insert("v", move v)
+        let e = expression(nested("", "v", "[\"a\"]", n)).value
+        let t = e.as_traversal() ?? { return false }
+        return t.steps.len() == n && e.value(hcl.EvalContext.of(move all)).value == number(1)
+    }
+    if name == "wide" {
+        let quoted = nested("\"", "", "", 1)
+        quoted.append_copy(nested("a$${s} $${~ s}$$$${", "", "", n))
+        quoted.push_str("\"")
+        return is_text(expression(quoted), nested("axx$${", "", "", n))
+    }
+    if name == "copy" {
+        let e = bare(nested("a%{ for i, x in l }$${x}%{ if t }", "$${s}", "%{ endif }%{ endfor }", n)).value.clone()
+        return is_text(hcl.Outcome { value: move e, diagnostics: .new() }, nested("a1", "x", "", n))
+    }
+    let loops = bare(nested("%{ for x in l }$${x}$${s}", "", "%{ endfor }", n)).value
+    let quotes = expression(nested("\"$${", "\"a\"", "}\"", n)).value
+    let start = expression(nested("(\"$${", "s", "}a\")", n)).value.start_range().start.byte
+    let known = loops.variables().len() == 2 * n && loops.keyword().is_none() && !quotes.is_string_literal() && expression(b"\"a\"").value.is_string_literal()
+    let literal = hcl.lex(nested("\"", "\\n$${", "\"", 1), "f", .initial())
+    let long = nested("a\\n", "", "", n)
+    let quoted = nested("\"", "", "", 1)
+    quoted.append_copy(long)
+    quoted.push_str("\"")
+    let token = hcl.lex(quoted, "f", .initial()).value[1]
+    let decoded = token.decoded(quoted, "f") ?? { return false }
+    known && start < 10 * n && literal.value.len() > 2 && decoded.value.len() == 2 * n
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name.starts_with("if_") || name == "conditional" { return check_if(name, n) }
+    if name.starts_with("for_") { return check_for(name, n) }
+    if name.starts_with("bad_") { return check_bad(name, n) }
+    for x in ["literal_keys", "questions", "copy", "wide"] { if name == x { return check_questions(name, n) } }
+    for x in ["in_tuples", "in_objects", "in_loops", "for_conditions"] { if name == x { return check_mixed(name, n) } }
+    check_quotes(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

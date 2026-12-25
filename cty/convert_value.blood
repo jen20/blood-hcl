@@ -31,6 +31,9 @@ priv struct OpenValue {
     /// Whether the parts have their final types, which can still differ, and the
     /// loop converts them to one type.
     joining: bool,
+    /// Whether this is a tuple or object that converts as a list or map does.
+    /// [[convert_parts]] sets it.
+    as_collection: bool = false,
 }
 
 priv fn part_type(types: [u64], i: u64) -> u64 { if types.len() == 1 { types[0] } else { types[i] } }
@@ -56,6 +59,34 @@ priv fn open_path(r: Rules, open: [OpenValue]) -> Path {
 priv fn convert_data(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data) -> (u64, Data) fails { PathError } {
     let open: Vec<OpenValue> = []
     let done = start(mut r, from, to, loose, move data, mut open) catch { e => fail failure_at(r, open, move e) }
+    finish_all(mut r, move open, move done)?
+}
+
+/// Whether each part of a tuple or object type converts to the type of the
+/// elements of a list or map type.
+priv fn parts_convert(mut r: Rules, from: u64, to: u64, loose: bool) -> bool {
+    let .Some(parts) = parts_of(node_of(r, from)) else { return false }
+    let types = parts.to_vec()
+    let .Some(element) = element_of(node_of(r, to)) else { return false }
+    if types.len() == 0 { return false }
+    for t in types { if t != element && !(node_of(r, element) is .Dynamic) && !converts(mut r, t, element, loose) { return false } }
+    true
+}
+
+priv fn converts(mut r: Rules, from: u64, to: u64, loose: bool) -> bool { solve(mut r, .Convert { from, to, loose }) is .Yes(_) }
+
+/// Converts a known tuple or object to a list or map, with the rules for the
+/// conversion of a list or map. [[parts_convert]] must be true.
+priv fn convert_parts(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data) -> (u64, Data) fails { PathError } {
+    let (marks, inner) = split_marks(move data)
+    let whole = open_value(r, move marks, move inner, from, to, element_of(node_of(r, to)) ?? to, loose)
+    whole.as_collection = true
+    finish_all(mut r, [move whole], .None)?
+}
+
+/// Converts all parts of the open values. `done` is the result of a part, if
+/// there is one.
+priv fn finish_all(mut r: Rules, move open: Vec<OpenValue>, move done: Option<(u64, Data)>) -> (u64, Data) fails { PathError } {
     while true {
         if move done is .Some(result) {
             if open.len() == 0 { return result }
@@ -71,7 +102,9 @@ priv fn convert_data(mut r: Rules, from: u64, to: u64, loose: bool, move data: D
             let t = part_type(open[last].to, i)
             // As in Go, the elements of a map always go through a conversion.
             let always = !open[last].joining && node_of(r, open[last].source) is .Map(_) && node_of(r, open[last].target) is .Map(_)
-            if f == t && !always { done = .Some((f, move item)); continue }
+            // The same is true here, but some types have no conversion to themselves.
+            let again = open[last].as_collection && !open[last].joining && converts(mut r, f, t, open[last].loose)
+            if f == t && !always && !again { done = .Some((f, move item)); continue }
             let mode = open[last].loose
             done = start(mut r, f, t, mode, move item, mut open) catch { e => {
                 if e is .NoConversion && node_of(r, open[last].target) is .Object { .. } { fail no_attribute(mut r, mut open, f, t) }
@@ -95,7 +128,7 @@ priv fn convert_data(mut r: Rules, from: u64, to: u64, loose: bool, move data: D
         let whole = open.pop() ?? { break }
         done = .Some(finish(mut r, move whole) catch { e => fail failure_at(r, open, move e) })
     }
-    (from, .Null)
+    (0, .Null)
 }
 
 priv const NO_COMMON_TYPE: str = "cannot find a common base type for all elements"
@@ -128,7 +161,7 @@ priv fn store(mut r: Rules, mut v: OpenValue, ty: u64, move item: Data) {
     // As in Go, a null value loses its marks here, and the optional attributes
     // of its type.
     let to_node = node_of(r, v.target)
-    let resets = to_node is .Object { .. } | .Set(_) || to_node is .List(_) && !(node_of(r, v.source) is .Tuple(_))
+    let resets = to_node is .Object { .. } | .Set(_) || to_node is .List(_) && (v.as_collection || !(node_of(r, v.source) is .Tuple(_)))
     if resets && !v.joining && bare(item) is .Null {
         v.items[i] = Data.Null
         v.types.push(plain_type(mut r, ty))
@@ -142,13 +175,15 @@ priv fn store(mut r: Rules, mut v: OpenValue, ty: u64, move item: Data) {
 priv fn plain_type(mut r: Rules, ty: u64) -> u64 { match solve(mut r, .Plain { ty }) { .Yes(plain) => plain, _ => ty } }
 
 /// Whether the converted parts still need one type for all. This is only
-/// possible if the type of the elements contains the dynamic type.
+/// possible if the type of the elements contains the dynamic type. As in Go, it
+/// also removes the optional attributes from the type that all parts have.
 priv fn joins(mut r: Rules, v: OpenValue) -> bool {
     let same = true
     for t in v.types { if t != v.types[0] { same = false } }
-    if same { return false }
+    if same && (v.types.len() == 0 || plain_type(mut r, v.types[0]) == v.types[0]) { return false }
+    if !same && v.as_collection { return true }
     match node_of(r, v.target) {
-        .List(_) => node_of(r, v.source) is .Tuple(_),
+        .List(_) => node_of(r, v.source) is .Tuple(_) && !v.as_collection,
         .Map(_) => element_of(node_of(r, v.element)).is_some() || node_of(r, v.element) is .Object { .. },
         _ => false,
     }

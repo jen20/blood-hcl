@@ -17,7 +17,20 @@ pub struct Expression {
     priv errors: Vec<Diagnostic>,
 }
 
-priv struct Node { span: Span, kind: NodeKind }
+/// `is_text` is true if the evaluator can write the value into the text of a
+/// template around the node. The value is then a string and not null.
+priv struct Node { span: Span, kind: NodeKind, is_text: bool = false }
+
+/// Whether the value of a node is a string for the reason that it is a template,
+/// or a conditional with templates as its results.
+priv fn gives_text(nodes: [Node], kind: NodeKind) -> bool {
+    match kind {
+        .Template { .. } | .ForDirective { .. } => true,
+        .Parentheses { inner } | .Interpolation { inner } => nodes[inner].is_text,
+        .Conditional { yes, no, .. } => nodes[yes].is_text && nodes[no].is_text,
+        _ => false,
+    }
+}
 
 /// A new kind of node needs a case in [[children]], and in `prepare` and
 /// `apply` of the evaluator.
@@ -50,6 +63,15 @@ priv enum NodeKind {
     Splat { source: u64, each: u64, marker: Span, only_attributes: bool },
     /// The element of a splat, in the `each` of that splat.
     Item,
+    /// A template. The text of its parts makes one string. There is at least
+    /// one part, and text in the source is a literal.
+    Template { parts: Vec<u64> },
+    /// A template with only one interpolation. It has the value of that one,
+    /// also if this is not a string.
+    Interpolation { inner: u64 },
+    /// A `for` directive, which is always a part of a template. `body` is a
+    /// template, and `open` is the source of the first marker.
+    ForDirective { names: LoopNames, collection: u64, body: u64, open: Span },
     /// A part that the parser could not read. Its errors are a part of
     /// `Expression.errors`.
     SyntaxError { first: u64, end: u64 },
@@ -59,7 +81,7 @@ priv enum NodeKind {
 priv fn children(kind: NodeKind, mut out: Vec<u64>) {
     match kind {
         .Literal(_) | .Variable { .. } | .SyntaxError { .. } | .Item => (),
-        .Parentheses { inner } => out.push(inner),
+        .Parentheses { inner } | .Interpolation { inner } => out.push(inner),
         .Steps { source, .. } => out.push(source),
         .Index { collection, key, .. } => { out.push(collection); out.push(key) },
         .Unary { operand, .. } => out.push(operand),
@@ -74,6 +96,8 @@ priv fn children(kind: NodeKind, mut out: Vec<u64>) {
             out.push(value)
             if condition is .Some(c) { out.push(c) }
         },
+        .Template { parts } => out.append_copy(parts),
+        .ForDirective { collection, body, .. } => { out.push(collection); out.push(body) },
         .Splat { source, each, .. } => { out.push(source); out.push(each) },
     }
 }
@@ -87,6 +111,7 @@ priv struct LoopNames { key: Option<str>, value: str }
 priv fn loop_names(kind: NodeKind) -> Option<LoopNames> from {} {
     match kind {
         .For { key_name, value_name, .. } => .Some(LoopNames { key: key_name.clone(), value: value_name.clone() }),
+        .ForDirective { names, .. } => .Some(names.clone()),
         _ => .None,
     }
 }
@@ -97,6 +122,9 @@ priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
     let kind: NodeKind = match node.kind {
         .Literal(_) | .Variable { .. } | .Item => node.kind.clone(),
         .SyntaxError { first, end } => .SyntaxError { first: first.saturating_sub(errors), end: end.saturating_sub(errors) },
+        .Interpolation { inner } => .Interpolation { inner: inner.saturating_sub(n) },
+        .Template { parts } => .Template { parts: [i.saturating_sub(n) for i in parts] },
+        .ForDirective { names, collection, body, open } => .ForDirective { names: names.clone(), collection: collection.saturating_sub(n), body: body.saturating_sub(n), open },
         .Parentheses { inner } => .Parentheses { inner: inner.saturating_sub(n) },
         .Steps { source, steps } => .Steps { source: source.saturating_sub(n), steps: steps.clone() },
         .Index { collection, key, brackets } => .Index { collection: collection.saturating_sub(n), key: key.saturating_sub(n), brackets },
@@ -109,7 +137,7 @@ priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
         .For { key_name, value_name, collection, key, value, condition, group } => .For { key_name: key_name.clone(), value_name: value_name.clone(), collection: collection.saturating_sub(n), key: moved_index(key, n), value: value.saturating_sub(n), condition: moved_index(condition, n), group },
         .Splat { source, each, marker, only_attributes } => .Splat { source: source.saturating_sub(n), each: each.saturating_sub(n), marker, only_attributes },
     }
-    Node { span: node.span, kind: move kind }
+    Node { span: node.span, kind: move kind, is_text: node.is_text }
 }
 
 priv fn moved_index(i: Option<u64>, n: u64) -> Option<u64> { if i is .Some(x) { .Some(x.saturating_sub(n)) } else { .None } }
@@ -143,7 +171,9 @@ priv fn start_range_at(e: Expression, node: u64) -> Range from {} {
             .Conditional { condition, .. } => at = condition,
             .Parentheses { inner } => at = inner,
             .ObjectKey { wrapped, .. } => at = wrapped,
-            .Literal(_) | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return node_range(e, at),
+            .Template { parts } => at = parts[0],
+            .ForDirective { open, .. } => return open.in_file(e.filename),
+            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return node_range(e, at),
         }
     }
     node_range(e, node)
@@ -155,9 +185,17 @@ priv fn first_character(s: Span) -> Span {
     Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }
 }
 
+/// Whether the expression is only text in quotes or in a heredoc. This is false
+/// for a template that gives a fixed string in another way, such as `"$${"a"}"`,
+/// so it shows where the author of the file wrote a string as it is.
+pub fn Expression.is_string_literal(e: Expression) -> bool {
+    let .Template { parts } = e.nodes[e.root].kind else { return false }
+    parts.len() == 1 && e.nodes[parts[0]].kind is .Literal(_)
+}
+
 /// The variables that the expression uses, with the steps after each one, in
 /// the order of the source. A variable that occurs twice is here twice. The
-/// variables that a `for` expression makes are not here.
+/// variables that a `for` makes are not here.
 ///
 /// A caller can use this to find what it must evaluate first.
 pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} { variables_at(e, e.root) }
@@ -194,7 +232,7 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
             .Hide(i) => if loop_names(e.nodes[i].kind) is .Some(names) {
                 let LoopNames { key, value } = move names
                 let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
-                enter_loop(mut hidden, move own, value, cty.Value.bool(true))
+                enter_loop(mut hidden, move own, value, cty.Value.bool(true), 0, false)
             },
             .Visit(i) => {
                 let is_variable = e.nodes[i].kind is .Variable { .. }
@@ -202,11 +240,11 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
                 if cost > budget { budget = 0; return out }
                 budget = budget - cost
                 if is_variable {
-                    if !is_hidden(e, i, hidden) { out.push(i) }
+                    if !is_loop_variable(e, i, hidden) { out.push(i) }
                     continue
                 }
                 children(e.nodes[i].kind, mut inside)
-                let is_loop = e.nodes[i].kind is .For { .. }
+                let is_loop = e.nodes[i].kind is .For { .. } | .ForDirective { .. }
                 if is_loop { work.push(SearchStep.Show) }
                 while (try inside.pop()) is .Ok(c) {
                     if is_loop && inside.len() == 0 { work.push(SearchStep.Hide(i)) }
@@ -218,7 +256,7 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
     out
 }
 
-priv fn is_hidden(e: Expression, node: u64, hidden: LoopVariables) -> bool {
+priv fn is_loop_variable(e: Expression, node: u64, hidden: LoopVariables) -> bool {
     if e.nodes[node].kind is .Variable { name, .. } { loop_variable(hidden, name).is_some() } else { false }
 }
 

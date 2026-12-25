@@ -1,0 +1,341 @@
+/// The numbers of cty: binary floats with the precision and rounding rules of
+/// Go `big.Float`, as `go-cty` uses them.
+namespace cty
+
+/// The precision, in bits, of a number that comes from text.
+pub const NUMBER_PRECISION: u64 = 512
+
+/// The exponent range of a finite number. A result above it is an infinity,
+/// and a result below it is zero.
+priv const MAX_EXPONENT: i64 = 2147483647
+priv const MIN_EXPONENT: i64 = -2147483648
+
+/// The longest run of digits that [[Number.parse]] reads exactly. Later digits
+/// only decide the rounding, which keeps the time to parse in proportion to
+/// the length of the text.
+priv const MAX_EXACT_DIGITS: u64 = 100000
+
+/// The largest shifts for which [[Number.to_text]] writes all the digits. The
+/// text is then at most about 1,300,000 characters.
+priv const MAX_TEXT_SHIFT_UP: i64 = 4194304
+priv const MAX_TEXT_SHIFT_DOWN: i64 = 1310720
+
+@derive(Copy, Eq)
+priv enum NumberKind { Zero, Finite, Infinite }
+
+/// A number, which can be an infinity.
+pub struct Number {
+    priv kind: NumberKind,
+    priv neg: bool,
+    /// The precision in bits that rounding used.
+    priv prec: u64,
+    /// The significant bits. Zero unless the number is finite.
+    priv mant: std.bigint.BigInt,
+    /// The magnitude is `0.mant * 2^exp`, with `mant` as a binary fraction.
+    priv exp: i64,
+}
+
+/// The text is not a decimal number, or its exponent is out of range.
+@derive(Copy, Eq, Show)
+pub struct NotANumber { pub at: u64 }
+
+/// The operation has no numeric result, such as infinity minus infinity.
+@derive(Copy, Eq, Show)
+pub struct Undefined {}
+
+/// The number has too many digits to write as text.
+@derive(Copy, Eq, Show)
+pub struct TooManyDigits {}
+
+priv fn number_special(kind: NumberKind, neg: bool, prec: u64) -> Number {
+    Number { kind, neg, prec, mant: std.bigint.BigInt.zero(), exp: 0 }
+}
+
+/// Rounds `+-mag * 2^scale` to `prec` bits: to the nearest, or to even if two
+/// are equally near. `lost` says that the exact magnitude is a bit larger
+/// than `mag`, and then `mag` must have more than `prec` bits.
+priv fn number_round(neg: bool, mag: std.bigint.BigInt, scale: i64, prec: u64, lost: bool) -> Number {
+    if mag.is_zero() { return number_special(.Zero, neg, prec) }
+    let bits = mag.bit_len()
+    let exp = bits.to_i64() + scale
+    let mant = mag.clone()
+    if bits > prec {
+        let extra = bits - prec
+        mant = mag.shr(extra)
+        let low = mag.sub(mant.shl(extra))
+        let half = std.bigint.BigInt.one().shl(extra - 1)
+        let order = low.cmp(half)
+        let up = order is .Greater || (order is .Equal && (lost || mant.to_u64_wrapping() & 1 == 1))
+        if up {
+            mant = mant.add(std.bigint.BigInt.one())
+            if mant.bit_len() > prec {
+                mant = mant.shr(1)
+                exp = exp + 1
+            }
+        }
+    }
+    if exp > MAX_EXPONENT { return number_special(.Infinite, neg, prec) }
+    if exp < MIN_EXPONENT { return number_special(.Zero, neg, prec) }
+    Number { kind: .Finite, neg, prec, mant: move mant, exp }
+}
+
+priv fn number_scale(x: Number) -> i64 { x.exp - x.mant.bit_len().to_i64() }
+
+/// `x` rounded to `prec` bits.
+priv fn number_with_prec(x: Number, prec: u64) -> Number {
+    if x.kind != .Finite { return number_special(x.kind, x.neg, prec) }
+    number_round(x.neg, x.mant, number_scale(x), prec, false)
+}
+
+/// The number of zero bits at the end of a mantissa that is not zero.
+priv fn trailing_zeros(x: std.bigint.BigInt) -> u64 {
+    let lo: u64 = 0
+    let rest = x.clone()
+    while rest.to_u64_wrapping() == 0 {
+        rest = rest.shr(64)
+        lo = lo + 64
+    }
+    lo + rest.to_u64_wrapping().trailing_zeros()
+}
+
+/// The fewest bits that hold the number exactly.
+priv fn number_min_prec(x: Number) -> u64 {
+    if x.kind == .Finite { x.mant.bit_len() - trailing_zeros(x.mant) } else { 0 }
+}
+
+pub fn Number.zero() -> Number { Number.from_i64(0) }
+
+/// An integer, with 64 bits of precision.
+pub fn Number.from_i64(n: i64) -> Number {
+    let b = std.bigint.BigInt.from_i64(n)
+    number_round(n < 0, b.abs(), 0, 64, false)
+}
+
+/// An integer, with 64 bits of precision.
+pub fn Number.from_u64(n: u64) -> Number {
+    number_round(false, std.bigint.BigInt.from_u64(n), 0, 64, false)
+}
+
+pub fn Number.infinity(negative: bool) -> Number { number_special(.Infinite, negative, 0) }
+
+/// A float, with 53 bits of precision. A NaN is not a number, so it gives `None`.
+pub fn Number.from_f64(x: f64) -> Option<Number> {
+    let bits = x.to_bits()
+    let neg = bits >> 63 == 1
+    let biased = (bits >> 52) & 2047
+    let frac = bits & 4503599627370495
+    if biased == 2047 {
+        if frac != 0 { return .None }
+        return .Some(number_special(.Infinite, neg, 53))
+    }
+    let mag = if biased == 0 { frac } else { frac | 4503599627370496 }
+    let scale = std.num.max(biased, 1).to_i64() - 1075
+    .Some(number_round(neg, std.bigint.BigInt.from_u64(mag), scale, 53, false))
+}
+
+pub fn Number.is_infinite(x: Number) -> bool { x.kind == .Infinite }
+
+pub fn Number.is_zero(x: Number) -> bool { x.kind == .Zero }
+
+/// Whether the number is less than zero. Negative zero is not.
+pub fn Number.is_negative(x: Number) -> bool { x.neg && x.kind != .Zero }
+
+/// Whether the number is whole. An infinity is not.
+pub fn Number.is_integer(x: Number) -> bool {
+    match x.kind {
+        .Zero => true,
+        .Infinite => false,
+        .Finite => x.exp > 0 && number_min_prec(x).to_i64() <= x.exp,
+    }
+}
+
+/// The value as an `i64`, or `None` if it is not whole or does not fit.
+pub fn Number.to_i64(x: Number) -> Option<i64> {
+    if !x.is_integer() || x.exp > 64 { return .None }
+    let whole = number_whole(x)
+    let signed = if x.neg { whole.neg() } else { move whole }
+    try { .Some(signed.to_i64_checked()?) } catch { std.Overflow {} => .None }
+}
+
+/// The magnitude of a whole number. The caller must bound `x.exp` first.
+priv fn number_whole(x: Number) -> std.bigint.BigInt {
+    if x.kind != .Finite { return std.bigint.BigInt.zero() }
+    let s = number_scale(x)
+    if s >= 0 { x.mant.shl(s.to_u64()) } else { x.mant.shr((-s).to_u64()) }
+}
+
+/// The nearest `f64`. A number out of the range gives an infinity.
+pub fn Number.to_f64(x: Number) -> f64 {
+    let sign: u64 = if x.neg { 1u64 << 63 } else { 0 }
+    let inf: u64 = 2047u64 << 52
+    let bits: u64 = match x.kind {
+        .Zero => 0,
+        .Infinite => inf,
+        .Finite => {
+            // The leading bit is worth 2^(exp - 1). A subnormal has fewer bits.
+            let missing = std.num.max(-1022 - (x.exp - 1), 0)
+            let keep = 53 - missing
+            if keep < 0 {
+                0
+            } else if keep == 0 {
+                // Between zero and the least float: up if above the half.
+                if number_min_prec(x) > 1 { 1 } else { 0 }
+            } else {
+                let r = number_with_prec(x, keep.to_u64())
+                let exp = r.exp - 1
+                if r.kind == .Infinite || exp > 1023 {
+                    inf
+                } else {
+                    // Pad the mantissa to 53 bits, or place it as a subnormal.
+                    let low = std.num.max(exp - 52, -1074)
+                    let shift = number_scale(r) - low
+                    let m = if shift >= 0 { r.mant.shl(shift.to_u64()) } else { r.mant.shr((-shift).to_u64()) }
+                    let u = m.to_u64_wrapping()
+                    if exp < -1022 { u } else { ((exp + 1023).to_u64() << 52) | (u & 4503599627370495) }
+                }
+            }
+        },
+    }
+    std.f64.from_bits(sign | bits)
+}
+
+pub fn Number.neg(x: Number) -> Number { Number { neg: !x.neg, ..x.clone() } }
+
+pub fn Number.abs(x: Number) -> Number { Number { neg: false, ..x.clone() } }
+
+/// `a + b`, with the larger precision of the two.
+pub fn Number.add(a: Number, b: Number) -> Number fails { Undefined } {
+    number_add(a, b, std.num.max(a.prec, b.prec))?
+}
+
+/// `a - b`, with the larger precision of the two.
+pub fn Number.sub(a: Number, b: Number) -> Number fails { Undefined } { a.add(b.neg())? }
+
+priv fn number_add(a: Number, b: Number, prec: u64) -> Number fails { Undefined } {
+    if a.kind == .Infinite {
+        if b.kind == .Infinite && a.neg != b.neg { fail Undefined {} }
+        return number_with_prec(a, prec)
+    }
+    if b.kind == .Infinite { return number_with_prec(b, prec) }
+    if a.kind == .Zero && b.kind == .Zero { return number_special(.Zero, a.neg && b.neg, prec) }
+    if b.kind == .Zero { return number_with_prec(a, prec) }
+    if a.kind == .Zero { return number_with_prec(b, prec) }
+    if a.exp >= b.exp { number_add_finite(a, b, prec) } else { number_add_finite(b, a, prec) }
+}
+
+/// Adds two finite numbers, where `big.exp >= small.exp`.
+priv fn number_add_finite(big: Number, small: Number, prec: u64) -> Number {
+    // Give `big` at least three bits more than the result keeps. If `small` is
+    // below all of them, it only decides the rounding. The shift is then small
+    // for any pair of exponents.
+    let pad = std.num.max(prec + 3, big.mant.bit_len()) - big.mant.bit_len()
+    let wide = big.mant.shl(pad)
+    let wide_scale = number_scale(big) - pad.to_i64()
+    if small.exp <= wide_scale {
+        let mag = if big.neg == small.neg { move wide } else { wide.sub(std.bigint.BigInt.one()) }
+        return number_round(big.neg, mag, wide_scale, prec, true)
+    }
+    let scale = std.num.min(number_scale(big), number_scale(small))
+    let x = big.mant.shl((number_scale(big) - scale).to_u64())
+    let y = small.mant.shl((number_scale(small) - scale).to_u64())
+    if big.neg == small.neg { return number_round(big.neg, x.add(y), scale, prec, false) }
+    let d = x.sub(y)
+    // Go gives positive zero for `x - x`.
+    if d.is_zero() { return number_special(.Zero, false, prec) }
+    let flip = d.is_neg()
+    number_round(big.neg != flip, d.abs(), scale, prec, false)
+}
+
+/// `a * b`. The precision grows up to 512 bits if the exact product needs it.
+pub fn Number.mul(a: Number, b: Number) -> Number fails { Undefined } {
+    let r = number_mul(a, b, NUMBER_PRECISION)?
+    let prec = std.num.max(std.num.max(a.prec, b.prec), number_min_prec(r))
+    number_with_prec(r, prec)
+}
+
+priv fn number_mul(a: Number, b: Number, prec: u64) -> Number fails { Undefined } {
+    let neg = a.neg != b.neg
+    if a.kind == .Finite && b.kind == .Finite {
+        return number_round(neg, a.mant.mul(b.mant), number_scale(a) + number_scale(b), prec, false)
+    }
+    if a.kind == .Infinite || b.kind == .Infinite {
+        if a.kind == .Zero || b.kind == .Zero { fail Undefined {} }
+        return number_special(.Infinite, neg, prec)
+    }
+    number_special(.Zero, neg, prec)
+}
+
+/// `a / b`, with the larger precision of the two. A finite number divided by
+/// zero is an infinity.
+pub fn Number.div(a: Number, b: Number) -> Number fails { Undefined } {
+    number_div(a, b, std.num.max(a.prec, b.prec))?
+}
+
+priv fn number_div(a: Number, b: Number, prec: u64) -> Number fails { Undefined } {
+    let neg = a.neg != b.neg
+    if a.kind == .Finite && b.kind == .Finite {
+        // Two bits more than the result keeps, and whether there is a
+        // remainder, are enough to round correctly.
+        let want = prec + 2 + b.mant.bit_len()
+        let shift = std.num.max(want, a.mant.bit_len()) - a.mant.bit_len()
+        let (q, r) = a.mant.shl(shift).div_rem(b.mant) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+        return number_round(neg, q, number_scale(a) - number_scale(b) - shift.to_i64(), prec, !r.is_zero())
+    }
+    if a.kind == b.kind { fail Undefined {} }
+    if a.kind == .Infinite || b.kind == .Zero { return number_special(.Infinite, neg, prec) }
+    number_special(.Zero, neg, prec)
+}
+
+/// The number without its fraction, rounded to `prec` bits.
+priv fn number_trunc(x: Number, prec: u64) -> Number {
+    // As in Go, a zero that comes from truncation has no sign.
+    if x.kind == .Zero || (x.kind == .Finite && x.exp <= 0) { return number_special(.Zero, false, prec) }
+    if x.kind == .Infinite { return number_special(.Infinite, x.neg, prec) }
+    // A mantissa without a fraction needs no shift, for any exponent.
+    if number_scale(x) >= 0 { return number_with_prec(x, prec) }
+    number_round(x.neg, number_whole(x), 0, prec, false)
+}
+
+/// The remainder of the integer division `a / b`, as `go-cty` computes it. The
+/// remainder for a zero `b` is `a`, and an infinite operand gives an infinity.
+pub fn Number.rem(a: Number, b: Number) -> Number fails { Undefined } {
+    if a.kind == .Infinite || b.kind == .Infinite { return a.mul(b)? }
+    if b.kind == .Zero { return a.clone() }
+    let whole = number_trunc(a.div(b)?, a.prec)
+    // The quotient is out of range, so it says nothing about the remainder.
+    if whole.kind == .Infinite { fail Undefined {} }
+    let back = number_mul(b, whole, a.prec)?
+    number_add(a, back.neg(), a.prec)?
+}
+
+/// The order of the values. The precision has no effect, and negative zero
+/// equals zero.
+impl std.Ord for Number {
+    fn unordered(_x: Number) -> bool { false }
+    fn cmp(a: Number, b: Number) -> Ordering {
+        let sa = number_sign(a)
+        let sb = number_sign(b)
+        if sa != sb { return sa.cmp(sb) }
+        if sa == 0 { return Ordering.Equal }
+        if sa > 0 { number_cmp_mag(a, b) } else { number_cmp_mag(b, a) }
+    }
+}
+
+impl std.Eq for Number {
+    fn eq(a: Number, b: Number) -> bool { a.cmp(b) is .Equal }
+}
+
+priv fn number_sign(x: Number) -> i64 { if x.kind == .Zero { 0 } else if x.neg { -1 } else { 1 } }
+
+/// Compares the magnitudes of two numbers that are not zero.
+priv fn number_cmp_mag(a: Number, b: Number) -> Ordering {
+    if a.kind == .Infinite || b.kind == .Infinite {
+        if a.kind == b.kind { return Ordering.Equal }
+        return if a.kind == .Infinite { Ordering.Greater } else { Ordering.Less }
+    }
+    if a.exp != b.exp { return a.exp.cmp(b.exp) }
+    let width = std.num.max(a.mant.bit_len(), b.mant.bit_len())
+    let x = a.mant.shl(width - a.mant.bit_len())
+    let y = b.mant.shl(width - b.mant.bit_len())
+    x.cmp(y)
+}

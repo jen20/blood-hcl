@@ -39,6 +39,8 @@ A value owns its contents, and `.clone()` copies all of them. Evaluation borrows
 
 A number is a binary float with 512 bits of precision, or an infinity. The float uses `std.bigint`. The `rational` package is exact, so it gives different results from Go. For example, a simulation of the Go rounding gives false for `1.1 * 1.1 == 1.21`, and `rational` gives true. The `rational` package also has no infinity.
 
+Blood stops the program if a shift of a `BigInt` is too large, so no operation shifts by an amount that comes from the exponent of a number. For example, `1e600000000 + 1` only uses the small number to choose the rounding.
+
 ### Capsules and marks
 
 A capsule holds a type name and a `u64`. The number is an index into a table that the caller owns. A mark is a string.
@@ -75,8 +77,7 @@ An `hcl.write` file owns all of its nodes. The caller holds small ID handles and
 
 ### License
 
-The license is MPL-2.0, as in `swift-hcl`. A `NOTICE` file carries the notices of HCL, cty, and Go. Both files arrive with the first derived code.
-
+The license is MPL-2.0, as in `swift-hcl`. A `NOTICE` file carries the notices of the projects that the code is derived from.
 ## Proof of parity
 
 1. The HCL specsuite.
@@ -96,7 +97,7 @@ Tests run locally for now. GitHub Actions comes later. The README lists each dif
 5. `hcl.write` and `hclfmt`.
 6. `hcl.ext` and `cty.msgpack`.
 
-Each stage has its own branch.
+The work happens on `main`, in small commits.
 
 ## Results of stage 0
 

@@ -1,0 +1,100 @@
+namespace cty
+
+priv fn operand(s: str) -> Number {
+    if s.starts_with("i:") { return Number.from_i64(std.num.parse_i64(s[2..]) ?? 0) }
+    if s.starts_with("f:") {
+        let bits = std.num.parse_u64(s[2..]) ?? 0
+        return Number.from_f64(std.f64.from_bits(bits)) ?? Number.zero()
+    }
+    Number.parse(s) ?? Number.zero()
+}
+
+/// The same description as `exact` in tools/fixtures.
+priv fn exact(x: Number) -> str {
+    let sign = if x.neg { "-" } else { "+" }
+    match x.kind {
+        .Infinite => "${sign}inf",
+        .Zero => "${sign}0/${x.prec}",
+        .Finite => {
+            let zeros = trailing_zeros(x.mant)
+            let hex = x.mant.shr(zeros).to_str_radix(16)
+            let power = number_scale(x) + zeros.to_i64()
+            "${sign}${hex}p${power}/${x.prec}"
+        },
+    }
+}
+
+priv fn result(r: Result<Number, Undefined>) -> str { match r { .Ok(x) => exact(x), .Err(_) => "undefined" } }
+
+priv fn compute(op: str, a: str, b: str) -> str {
+    if op == "parse" { return match try Number.parse(a) { .Ok(x) => exact(x), .Err(_) => "error" } }
+    let x = operand(a)
+    if op == "text" { return x.to_text() ?? "too long" }
+    if op == "f64" { return "${x.to_f64().to_bits()}" }
+    if op == "int" { return "${x.is_integer()}" }
+    if op == "i64" { return if x.to_i64() is .Some(n) { "$n" } else { "none" } }
+    let y = operand(b)
+    if op == "cmp" { return match x.cmp(y) { .Less => "-1", .Equal => "0", .Greater => "1" } }
+    if op == "add" { return result(try x.add(y)) }
+    if op == "sub" { return result(try x.sub(y)) }
+    if op == "mul" { return result(try x.mul(y)) }
+    if op == "div" { return result(try x.div(y)) }
+    if op == "rem" { return result(try x.rem(y)) }
+    "unknown operation"
+}
+
+/// Compares every row for these operations with the result from go-cty.
+priv fn compare(ops: Vec<str>, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("cty/testdata/numbers.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if !ops.contains(f[0]) { continue }
+        rows = rows + 1
+        let got = compute(f[0], f[1], f[2])
+        if got != f[3] {
+            wrong = wrong + 1
+            if wrong <= 5 { dbg("${f[0]} ${f[1]} ${f[2]}: got $got, want ${f[3]}") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "numbers match go-cty: text and conversion" { provide { std.sys.Host } { compare(["parse", "text", "f64", "int", "i64"], 600)? } }
+test "numbers match go-cty: add, sub and cmp" { provide { std.sys.Host } { compare(["add", "sub", "cmp"], 3800)? } }
+test "numbers match go-cty: mul, div and rem" { provide { std.sys.Host } { compare(["mul", "div", "rem"], 3800)? } }
+
+test "extreme numbers give a result or an error, and never trap" {
+    let huge = Number.parse("1e600000000")?
+    let tiny = Number.parse("1e-600000000")?
+    assert huge.add(tiny)? == huge
+    assert huge.rem(Number.from_i64(3))?.is_infinite() == false
+    assert (try { huge.to_text()? }) is .Err(_)
+    assert (try { tiny.to_text()? }) is .Err(_)
+    assert (try { huge.rem(tiny)? }) is .Err(_)
+    assert huge.mul(huge)?.is_infinite()
+    assert tiny.mul(tiny)?.is_zero()
+    assert Number.parse("1e1000000")?.to_text()?.len() == 1000001
+}
+
+test "a number with ten million digits" {
+    let s = std.text.with_capacity(10000002)
+    for i in 0..10000000 { s.push_byte('7') }
+    let x = Number.parse(s)?
+    assert x.is_integer()
+    s.push_byte('x')
+    assert (try { Number.parse(s)? }) is .Err(_)
+}
+
+test "the quick decimal digits agree with the exact ones" (seed: u64) {
+    let m = std.bigint.BigInt.from_u64(seed * 2654435761 + 1).pow(16)
+    while m.bit_len() > NUMBER_PRECISION { m = m.shr(1) }
+    for shift in [2049i64, 3001, 7777, -2049, -3001, -7777] {
+        let exact_digits = decimal_exact(m, shift)
+        let .Some(quick) = decimal_leading(m, shift) else { assert false; return }
+        assert quick.exp == exact_digits.exp
+        assert quick.digits[0..200] == exact_digits.digits[0..200]
+    }
+}

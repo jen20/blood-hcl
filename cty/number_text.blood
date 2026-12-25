@@ -1,0 +1,260 @@
+/// Numbers from decimal text, and back to it.
+namespace cty
+
+/// A decimal number, `0.digits * 10^exp`, without zeros at the end.
+priv struct Decimal { digits: Vec<u8>, exp: i64 }
+
+priv const DIGIT_0: u8 = 48
+priv const DIGIT_9: u8 = 57
+
+/// Parses a decimal number, such as `-1.5e3`, and rounds it to 512 bits. As in
+/// Go, `inf`, `Inf` and an exponent of two such as `1p10` are numbers too.
+pub fn Number.parse(text: str) -> Number fails { NotANumber } {
+    let src: [u8] = text
+    let at: u64 = 0
+    let neg = false
+    if src.len > 0 && (src[0] == '-' || src[0] == '+') {
+        neg = src[0] == '-'
+        at = 1
+    }
+    if text[at..] == "inf" || text[at..] == "Inf" { return number_special(.Infinite, neg, NUMBER_PRECISION) }
+
+    let digits = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let point: Option<u64> = .None
+    let rest = false
+    // How far the decimal point moves: the value is digits * 10^shift.
+    let shift: i64 = 0
+    while at < src.len {
+        let c = src[at]
+        if c == '.' && point.is_none() {
+            point = .Some(seen)
+        } else if c >= DIGIT_0 && c <= DIGIT_9 {
+            seen = seen + 1
+            let after = point.is_some()
+            if digits.len() == 0 && c == DIGIT_0 {
+                if after { shift = shift - 1 }
+            } else if digits.len() < MAX_EXACT_DIGITS {
+                digits.push_byte(c)
+                if after { shift = shift - 1 }
+            } else {
+                if c != DIGIT_0 { rest = true }
+                if !after { shift = shift + 1 }
+            }
+        } else {
+            break
+        }
+        at = at + 1
+    }
+    if seen == 0 { fail NotANumber { at } }
+    if rest {
+        // The later digits only say that the value is a little larger.
+        digits.push_str("1")
+        shift = shift - 1
+    }
+
+    let power: i64 = 0
+    let base_two = false
+    if at < src.len && (src[at] == 'e' || src[at] == 'E' || src[at] == 'p' || src[at] == 'P') {
+        base_two = src[at] == 'p' || src[at] == 'P'
+        at = at + 1
+        let minus = false
+        if at < src.len && (src[at] == '-' || src[at] == '+') {
+            minus = src[at] == '-'
+            at = at + 1
+        }
+        let first = at
+        while at < src.len && src[at] >= DIGIT_0 && src[at] <= DIGIT_9 {
+            // Any power this large is out of range, so it can stop growing.
+            if power < 1000000000000000 { power = power * 10 + (src[at] - DIGIT_0).to_i64() }
+            at = at + 1
+        }
+        if at == first { fail NotANumber { at } }
+        if minus { power = -power }
+    }
+    if at < src.len { fail NotANumber { at } }
+    if digits.len() == 0 { return number_special(.Zero, neg, NUMBER_PRECISION) }
+
+    let mant = try { std.bigint.BigInt.parse_radix(digits.to_str()?, 10)? } catch { std.Malformed { .. } => fail NotANumber { at: 0 } }
+    // 10^n is 2^n * 5^n.
+    let exp = mant.bit_len().to_i64() + shift + power
+    if exp > MAX_EXPONENT || exp < MIN_EXPONENT { fail NotANumber { at: src.len } }
+    let five = if base_two { shift } else { shift + power }
+    let exact = Number { kind: .Finite, neg, prec: NUMBER_PRECISION, mant: move mant, exp }
+    if five == 0 { return number_with_prec(exact, NUMBER_PRECISION) }
+    let factor = power_of_five(std.num.max(five, -five).to_u64(), NUMBER_PRECISION + 64)
+    let r = try {
+        if five < 0 { number_div(exact, factor, NUMBER_PRECISION)? } else { number_mul(exact, factor, NUMBER_PRECISION)? }
+    } catch { Undefined {} => fail NotANumber { at: 0 } }
+    r
+}
+
+/// `5^n` rounded to `prec` bits, with the same steps as Go.
+priv fn power_of_five(n: u64, prec: u64) -> Number {
+    // 5^27 is the largest power of five that fits in a u64.
+    let start: u64 = 1
+    let direct = std.num.min(n, 27)
+    for i in 0..direct { start = start * 5 }
+    let r = number_round(false, std.bigint.BigInt.from_u64(start), 0, prec, false)
+    let f = number_round(false, std.bigint.BigInt.from_u64(5), 0, prec + 64, false)
+    let left = n - direct
+    while left > 0 {
+        if left & 1 == 1 { r = number_mul(r, f, prec) ?? Number.zero() }
+        f = number_mul(f, f, prec + 64) ?? Number.zero()
+        left = left >> 1
+    }
+    r
+}
+
+/// Shifts beyond this use [[decimal_leading]], because the exact value has too
+/// many digits to compute quickly.
+priv const EXACT_SHIFT: i64 = 2048
+
+/// The decimal value of `m * 2^shift`: all the digits for a small shift, and
+/// at least 200 correct digits for a large one.
+///
+/// For a mantissa of about 512 bits, a choice between two neighbors needs at
+/// most 156 digits. With a large shift, the exact value always has more than
+/// 200 digits, so no end or tie of the exact value can matter.
+priv fn decimal_of(m: std.bigint.BigInt, shift: i64) -> Decimal {
+    if m.bit_len() <= NUMBER_PRECISION + 2 && (shift > EXACT_SHIFT || shift < -EXACT_SHIFT) {
+        if decimal_leading(m, shift) is .Some(d) { return d }
+    }
+    decimal_exact(m, shift)
+}
+
+/// The first 250 digits of `m * 2^shift`, or `None` if the rounding of the
+/// calculation can change the first 200 of them.
+priv fn decimal_leading(m: std.bigint.BigInt, shift: i64) -> Option<Decimal> {
+    let prec: u64 = 1100
+    let x = number_round(false, m, shift, prec, false)
+    if x.kind != .Finite { return .None }
+    // Scale by a power of ten that leaves about 280 digits before the point.
+    let power = x.exp * 30103 / 100000 - 280
+    let five = power_of_five(std.num.max(power, -power).to_u64(), prec)
+    let scaled = if power >= 0 { number_div(x, five, prec) ?? Number.zero() } else { number_mul(x, five, prec) ?? Number.zero() }
+    if scaled.kind != .Finite || five.kind != .Finite { return .None }
+    let whole = number_whole(Number { exp: scaled.exp - power, ..scaled })
+    let digits = std.bytes.of_str(whole.to_str())
+    let exp = digits.len().to_i64() + power
+    if digits.len() < 260 { return .None }
+    digits.truncate(250)
+    // An error in the last digits can only reach the first 200 through a run
+    // of nines or zeros.
+    let mixed = false
+    for i in 200..250 { if digits[i] != DIGIT_0 && digits[i] != DIGIT_9 { mixed = true } }
+    if !mixed { return .None }
+    trim_zeros(mut digits)
+    .Some(Decimal { digits: move digits, exp })
+}
+
+/// The exact decimal value of `m * 2^shift`.
+priv fn decimal_exact(m: std.bigint.BigInt, shift: i64) -> Decimal {
+    let whole = if shift >= 0 {
+        m.shl(shift.to_u64())
+    } else {
+        // m / 2^n is m * 5^n / 10^n.
+        m.mul(std.bigint.BigInt.from_u64(5).pow((-shift).to_u32()))
+    }
+    let digits = std.bytes.of_str(whole.to_str())
+    let exp = digits.len().to_i64() + std.num.min(shift, 0)
+    trim_zeros(mut digits)
+    Decimal { digits: move digits, exp }
+}
+
+priv fn trim_zeros(mut digits: Vec<u8>) {
+    let n = digits.len()
+    while n > 0 && digits[n - 1] == DIGIT_0 { n = n - 1 }
+    digits.truncate(n)
+}
+
+priv fn digit_at(d: Decimal, i: u64) -> u8 { if i < d.digits.len() { d.digits[i] } else { DIGIT_0 } }
+
+/// Keeps `n` digits, and adds one to the last of them if `up`.
+priv fn decimal_cut(mut d: Decimal, n: u64, up: bool) {
+    if n >= d.digits.len() { return }
+    d.digits.truncate(n)
+    if up {
+        while d.digits.len() > 0 && d.digits[d.digits.len() - 1] == DIGIT_9 { d.digits.truncate(d.digits.len() - 1) }
+        if d.digits.len() == 0 {
+            d.digits.push('1')
+            d.exp = d.exp + 1
+        } else {
+            let last = d.digits.len() - 1
+            d.digits[last] = d.digits[last] + 1
+        }
+    }
+    trim_zeros(mut d.digits)
+}
+
+/// Whether the nearest number with `n` digits is the one above. Of two that
+/// are equally near, the even one is taken.
+priv fn rounds_up(d: Decimal, n: u64) -> bool {
+    if n >= d.digits.len() { return false }
+    if d.digits[n] == '5' && n + 1 == d.digits.len() { return n > 0 && (d.digits[n - 1] - DIGIT_0) & 1 == 1 }
+    d.digits[n] >= '5'
+}
+
+/// Cuts `d`, the exact value of `x`, to the fewest digits that give `x` again
+/// at its precision.
+priv fn decimal_shorten(mut d: Decimal, x: Number) {
+    // Scale the mantissa so that its lowest bit is worth half of the last
+    // place. The neighbors of `x` then begin one below and one above.
+    let m = x.mant.clone()
+    let bits = m.bit_len()
+    if bits < x.prec + 1 { m = m.shl(x.prec + 1 - bits) }
+    let shift = x.exp - m.bit_len().to_i64()
+    let one = std.bigint.BigInt.one()
+    let lower = decimal_of(m.sub(one), shift)
+    let upper = decimal_of(m.add(one), shift)
+    // The ends belong to `x` only if its mantissa is even.
+    let inclusive = m.shr(1).to_u64_wrapping() & 1 == 0
+    for i in 0..d.digits.len() {
+        let c = d.digits[i]
+        let u = digit_at(upper, i)
+        let down = digit_at(lower, i) != c || (inclusive && i + 1 == lower.digits.len())
+        let up = c != u
+            && (inclusive || c + 1 < u || i + 1 < upper.digits.len() || (i >= upper.digits.len() && c < DIGIT_9))
+        if down || up {
+            let above = if down && up { rounds_up(d, i + 1) } else { up }
+            decimal_cut(mut d, i + 1, above)
+            return
+        }
+    }
+}
+
+/// The number in decimal, without an exponent, with the fewest digits that
+/// give the same number again.
+pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
+    if x.kind == .Zero { return if x.neg { "-0" } else { "0" } }
+    if x.kind == .Infinite { return if x.neg { "-Inf" } else { "+Inf" } }
+    let shift = number_scale(x)
+    let half_place = x.exp - x.prec.to_i64() - 1
+    if x.exp > MAX_TEXT_SHIFT_UP || std.num.min(shift, half_place) < -MAX_TEXT_SHIFT_DOWN { fail TooManyDigits {} }
+    let d = if x.is_integer() && x.exp <= x.prec.to_i64() {
+        // Whole numbers this small differ by more than the last place, so
+        // every digit is necessary.
+        decimal_of(number_whole(x), 0)
+    } else {
+        let e = decimal_of(trim_mantissa(x), shift + trailing_zeros(x.mant).to_i64())
+        decimal_shorten(mut e, x)
+        move e
+    }
+    let out = std.bytes.Bytes.new()
+    if x.neg { out.push_str("-") }
+    let n = d.digits.len().to_i64()
+    if d.exp <= 0 { out.push_str("0") }
+    for i in 0..d.exp { out.push_byte(digit_at(d, i.to_u64())) }
+    if n > d.exp {
+        out.push_str(".")
+        for i in d.exp..0 { out.push_str("0") }
+        for i in std.num.max(d.exp, 0)..n { out.push_byte(digit_at(d, i.to_u64())) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn trim_mantissa(x: Number) -> std.bigint.BigInt { x.mant.shr(trailing_zeros(x.mant)) }
+
+impl std.Show for Number {
+    fn show(x: Number, mut out: str) { out.push(x.to_text() ?? "(a number with too many digits)") }
+}

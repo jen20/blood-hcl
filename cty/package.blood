@@ -1,0 +1,2 @@
+/// The type system of HCL: types, values and conversions.
+Package { name: "cty", version: "0.1.0", caps: [], test_caps: [.Fs] }

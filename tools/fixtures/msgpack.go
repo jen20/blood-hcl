@@ -35,6 +35,9 @@ import (
 // although the input ends in the middle of a value, an optional attribute in the
 // type of a value, an infinite bound that says nothing, and a tuple type that is
 // made from a nil slice.
+//
+// Go gives one of several results at random if two keys of a map are the same only
+// in NFC. Such a row lists all of them with " or " between them.
 
 // invalidText is a result that has no row.
 const invalidText = "invalid text"
@@ -370,7 +373,6 @@ func messagePack(path string) error {
 		{"string map", "81c40161a162"},
 		{"string map", "df0000ffff"},
 		{"string map", "90"},
-		{"string map", "82a365cc81a161a2c3a9a162"},
 		{"string map", "81a16101"},
 		{"string map", "81a161"},
 		{"tuple/0", "90"},
@@ -591,6 +593,31 @@ func messagePack(path string) error {
 			return err
 		}
 		implied(b)
+	}
+
+	// Keys that are the same only in NFC, in both orders.
+	for _, row := range [][2]string{
+		{"string map", "82a365cc81a161a2c3a9a162"},
+		{"string map", "82a2c3a9a161a365cc81a162"},
+		{"string map list", "9182a365cc81a161a2c3a9a162"},
+		{"number map", "82a365cc8101a2c3a9c3"},
+		{"number map", "82a2c3a901a365cc81c3"},
+		{"string map", "82a365cc81a161a2c3a9c0"},
+	} {
+		b, err := hex.DecodeString(row[1])
+		if err != nil {
+			return err
+		}
+		t := typeOf(row[0])
+		line("decode", row[1], typeJSON(t), settled(func() string { return unpacked(b, t) }, t))
+		// The implied type has an object where t has a map.
+		line("implied", row[1], settled(func() string {
+			implied, err := msgpack.ImpliedType(b)
+			if err != nil {
+				return "error"
+			}
+			return typeJSON(implied)
+		}, t))
 	}
 
 	if err := w.Flush(); err != nil {

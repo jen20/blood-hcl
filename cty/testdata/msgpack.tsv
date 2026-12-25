@@ -8603,8 +8603,6 @@ decode	df0000ffff	["map","string"]	error[x]
 implied	df0000ffff	error
 decode	90	["map","string"]	error
 implied	90	["tuple",[]]
-decode	82a365cc81a161a2c3a9a162	["map","string"]	92c4105b226d6170222c22737472696e67225d81a2c3a9a162
-implied	82a365cc81a161a2c3a9a162	["object",{"é":"string"}]
 decode	81a16101	["map","string"]	error[x61]
 implied	81a16101	["object",{"a":"number"}]
 decode	81a161	["map","string"]	error[x61]
@@ -8876,3 +8874,15 @@ implied	dc0000	["tuple",[]]
 implied	dd00000000	["tuple",[]]
 implied	c001	error
 implied	81a18001	["object",{"�":"number"}]
+decode	82a365cc81a161a2c3a9a162	["map","string"]	92c4105b226d6170222c22737472696e67225d81a2c3a9a161 or 92c4105b226d6170222c22737472696e67225d81a2c3a9a162
+implied	82a365cc81a161a2c3a9a162	["object",{"é":"string"}]
+decode	82a2c3a9a161a365cc81a162	["map","string"]	92c4105b226d6170222c22737472696e67225d81a2c3a9a161 or 92c4105b226d6170222c22737472696e67225d81a2c3a9a162
+implied	82a2c3a9a161a365cc81a162	["object",{"é":"string"}]
+decode	9182a365cc81a161a2c3a9a162	["list",["map","string"]]	92c4195b226c697374222c5b226d6170222c22737472696e67225d5d9181a2c3a9a161 or 92c4195b226c697374222c5b226d6170222c22737472696e67225d5d9181a2c3a9a162
+implied	9182a365cc81a161a2c3a9a162	["tuple",[["object",{"é":"string"}]]]
+decode	82a365cc8101a2c3a9c3	["map","number"]	error[xc3a9]
+implied	82a365cc8101a2c3a9c3	["object",{"é":"bool"}] or ["object",{"é":"number"}]
+decode	82a2c3a901a365cc81c3	["map","number"]	error[xc3a9]
+implied	82a2c3a901a365cc81c3	["object",{"é":"bool"}] or ["object",{"é":"number"}]
+decode	82a365cc81a161a2c3a9c0	["map","string"]	92c4105b226d6170222c22737472696e67225d81a2c3a9a161 or 92c4105b226d6170222c22737472696e67225d81a2c3a9c0
+implied	82a365cc81a161a2c3a9c0	["object",{"é":"dynamic"}] or ["object",{"é":"string"}]

@@ -80,7 +80,8 @@ priv fn is_go_mistake(message: str) -> bool {
 priv fn agrees(got: str, want: str) -> bool {
     if got == "stricter" { return true }
     if got.starts_with("early") { return want == "refused" || want.starts_with("error${got[5..]}") }
-    got == want || want == "refused" && got.starts_with("error")
+    // Where Go has a random result, the row lists all of them.
+    got == want || want.contains(" or ") && want.split(" or ").contains(got) || want == "refused" && got.starts_with("error")
 }
 
 priv fn compare(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.JsonError, cty.PathError, cty.NotANumber, cty.ElementsError, cty.RefineError } {

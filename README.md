@@ -138,6 +138,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A tuple or object with a wrong number of elements, a map with a key that is not a string, and a list, map or set with elements of different types give an error. Go accepts some of this input, and gives a value that does not have its type, or it panics.
 - An array or map that is longer than the rest of the input gives an error with the path of the array or map. In Go, the error has the path of the first missing element, and Go can first use gigabytes of memory for a false length.
 - `implied_type` gives an error if the input ends in the length of an array or map. Go ignores this error, and gives the dynamic type.
+- If two keys of a map are the same text in NFC, the last one in the input counts, also for `implied_type`. Go chooses one of them at random.
 - In one input, the lengths of unknown lists make at most 1024 unknown elements in all. After that, such a list stays unknown, but its length is known.
 - An unknown refinement and its value have no effect. Go does not skip the value, and reads it as the next refinement.
 - Refinements that do not agree with each other or with the type, and a bound that is not a number, give an error. Go panics.

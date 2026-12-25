@@ -77,6 +77,9 @@ test "extreme numbers give a result or an error, and never trap" {
     assert huge.mul(huge)?.is_infinite()
     assert tiny.mul(tiny)?.is_zero()
     assert Number.parse("1e1000000")?.to_text()?.len() == 1000001
+    let beyond = Number.parse("1e-1300000")?
+    assert Number.parse("-1.5e-1200000")?.to_text()?.len() == 1200004
+    assert (try beyond.to_text()) is .Err(_)
 }
 
 test "extreme fractions compare quickly" {

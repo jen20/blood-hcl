@@ -13,6 +13,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The remainder of a division treats every infinity in the same way. Go accepts only its own `PositiveInfinity` and `NegativeInfinity` objects, and panics for an infinity that comes from text or from arithmetic.
 - An operation without a numeric result, such as infinity minus infinity, gives an error. Go panics.
 - The conversion of a number to text gives an error if the text has more than about 1,300,000 digits. Go tries to make the text, which can take a very long time.
+- For a fraction with more than 512 bits of precision, which only comes from a calculation with a very large whole number, the limit is about 390,000 digits.
 - For a number with more than 100,000 digits, only the first 100,000 digits and whether the rest are zero affect the result. The last bit of the result can differ from Go for text that is written for this purpose.
 
 ### Strings
@@ -107,6 +108,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 - There is no limit on the nesting of JSON. Go accepts 10,000 levels.
 - For JSON that is not valid, the text of the error can differ from Go, and so can the choice of the error if the text has more than one problem. The end of the text always gives "unexpected end of JSON input".
+- If several objects in JSON without types have two members with the same name and different types, the error can name another member than Go does. Go always names the first one in the text.
 - If the elements of a list, map or set of the dynamic type have different types, the JSON gives an error with the path of the collection. Go panics.
 - A tuple with too few elements gives an error with the path of the tuple. Go gives the path of the value around the tuple, and panics if there is none.
 - In the path of an error, the key of an element of a set is an unknown value of the dynamic type. In Go, it is the element when Go writes JSON, and has the type of the elements when Go reads it. For nested sets, this would need memory for the square of the depth.

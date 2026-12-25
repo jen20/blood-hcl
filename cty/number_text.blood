@@ -64,13 +64,12 @@ pub fn Number.parse(text: str) -> Number fails { NotANumber } {
             at = at + 1
         }
         let first = at
-        while at < src.len && src[at] >= DIGIT_0 && src[at] <= DIGIT_9 {
-            // Any power this large is out of range, so it can stop growing.
-            if power < 1000000000000000 { power = power * 10 + (src[at] - DIGIT_0).to_i64() }
-            at = at + 1
-        }
+        while at < src.len && src[at] >= DIGIT_0 && src[at] <= DIGIT_9 { at = at + 1 }
         if at == first { fail NotANumber { at } }
-        if minus { power = -power }
+        // As in Go, the exponent must fit in 64 bits, also for zero.
+        power = std.num.parse_i64("${if minus { "-" } else { "" }}${text[first..at]}") catch { _ => fail NotANumber { at: first } }
+        // Any power this large is out of range, and the sums below must not overflow.
+        power = std.num.clamp(power, -1000000000000000, 1000000000000000)
     }
     if at < src.len { fail NotANumber { at } }
     if digits.len() == 0 { return number_special(.Zero, neg, NUMBER_PRECISION) }
@@ -237,7 +236,8 @@ pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
     if x.kind == .Infinite { return if x.neg { "-Inf" } else { "+Inf" } }
     let shift = number_scale(x)
     let half_place = x.exp - x.prec.to_i64() - 1
-    if x.exp > MAX_TEXT_SHIFT_UP || std.num.min(shift, half_place) < -MAX_TEXT_SHIFT_DOWN { fail TooManyDigits {} }
+    let down = if x.prec > NUMBER_PRECISION { MAX_WIDE_SHIFT_DOWN } else { MAX_TEXT_SHIFT }
+    if x.exp > MAX_TEXT_SHIFT || std.num.min(shift, half_place) < -down { fail TooManyDigits {} }
     let d = if x.is_integer() && x.exp <= x.prec.to_i64() {
         // Whole numbers this small differ by more than the last place, so
         // every digit is necessary.

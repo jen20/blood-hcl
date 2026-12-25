@@ -34,6 +34,19 @@ cty (github.com/zclconf/go-cty)
   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+HCL (github.com/hashicorp/hcl)
+  Location: hcl
+  License:  MPL-2.0 (see LICENSE)
+  Source:   https://github.com/hashicorp/hcl (v2.26.0)
+
+  Copyright IBM Corp. 2014, 2026
+
+go-textseg (github.com/apparentlymart/go-textseg)
+  Location: hcl/graphemes.blood, hcl/grapheme_tables.blood
+  License:  MIT (the notice for cty, above, with "Copyright (c) 2017 Martin
+            Atkins")
+  Source:   https://github.com/apparentlymart/go-textseg (v17.0.1)
+
 Go (the Go standard library, src/math/big)
   Location: cty/number.blood, cty/number_text.blood
   License:  BSD-3-Clause (the notice follows)
@@ -74,9 +87,12 @@ Go text packages (golang.org/x/text, unicode/norm)
   Source:   https://pkg.go.dev/golang.org/x/text (v0.11.0)
 
 Unicode Character Database
-  Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt
+  Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt,
+            hcl/grapheme_tables.blood, hcl/identifier_tables.blood,
+            hcl/testdata/graphemes.tsv
   License:  Unicode-3.0 (the notice follows)
-  Source:   https://www.unicode.org/Public/15.0.0/ucd/
+  Source:   https://www.unicode.org/Public/15.0.0/ucd/ (cty)
+            https://www.unicode.org/Public/17.0.0/ucd/ (hcl)
 
   UNICODE LICENSE V3
 

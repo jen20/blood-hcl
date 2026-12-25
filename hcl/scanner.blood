@@ -1,0 +1,407 @@
+/// The scanner of the native syntax.
+namespace hcl
+
+/// What the source at the cursor is a part of.
+@derive(Copy)
+priv enum ScanMode {
+    /// Attributes, blocks and expressions. `braces` counts the braces that are
+    /// open. In a template, a brace that closes none of them ends the sequence,
+    /// such as `${...}`, and this mode.
+    Normal { in_template: bool, braces: i64 },
+    /// A template in quotes, up to the closing quote.
+    Quoted,
+    /// A heredoc, up to a line with only the marker. The marker is in the bytes
+    /// from `from` to `to`.
+    Heredoc { from: u64, to: u64, line_start: bool },
+    /// A template up to the end of the source.
+    Bare,
+}
+
+/// A cursor that reads the source and collects tokens. Strings, heredocs and
+/// the expressions in them nest to any depth, so the open modes are in a `Vec`
+/// and not on the stack.
+priv struct Scanner {
+    src: [u8],
+    /// The next byte to read.
+    at: u64,
+    /// The position after the last token, and the byte in `src` there.
+    pos: Pos,
+    pos_at: u64,
+    /// The open modes. The last one is the current one, and the first one
+    /// never closes.
+    modes: Vec<ScanMode>,
+    tokens: Vec<Token>,
+    /// Whether the rest of the source is known to have no `*/`. Without it, a
+    /// long line of `/*/*/*` would need a search to the end for each of them.
+    no_comment_end: bool,
+}
+
+/// Splits a configuration or an expression into tokens. The diagnostics have
+/// an error for each token that no source can have.
+///
+/// `start` is the position of the first byte, for a part of a larger file. A
+/// byte order mark at the start gives no token, but its bytes count.
+pub fn lex(src: [u8], filename: str, start: Pos) -> Outcome<Vec<Token>> from {} {
+    checked(scan(src, start, .Normal { in_template: false, braces: 0 }), filename)
+}
+
+/// Splits a bare template into tokens, in the same way as [[lex]].
+pub fn lex_template(src: [u8], filename: str, start: Pos) -> Outcome<Vec<Token>> from {} { checked(scan(src, start, .Bare), filename) }
+
+priv fn checked(move tokens: Vec<Token>, filename: str) -> Outcome<Vec<Token>> from {} {
+    let diagnostics = check_tokens(tokens, filename)
+    Outcome { value: move tokens, diagnostics }
+}
+
+/// Whether the text is an identifier, so that it can be the name of an
+/// attribute or a variable.
+pub fn is_identifier(text: str) -> bool {
+    let src = std.bytes.of_str(text)
+    let from: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    identifier_end(src, from) is .Some(end) && end == src.len()
+}
+
+priv fn scan(src: [u8], start: Pos, first: ScanMode) -> Vec<Token> from {} {
+    let skip: u64 = if src.len() >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { 3 } else { 0 }
+    let pos = Pos { byte: start.byte + skip, ..start }
+    let s = Scanner { src, at: skip, pos, pos_at: skip, modes: [first], tokens: [], no_comment_end: false }
+    while s.at < src.len() {
+        match s.modes[s.modes.len() - 1] {
+            .Normal { in_template, braces } => scan_normal(mut s, in_template, braces),
+            .Quoted => scan_quoted(mut s),
+            .Heredoc { from, to, line_start } => scan_heredoc(mut s, from, to, line_start),
+            .Bare => scan_bare(mut s),
+        }
+    }
+    // This token gives the parser a position for an error about source that
+    // ends too early.
+    emit(mut s, .EOF, src.len())
+    let Scanner { tokens, .. } = move s
+    tokens
+}
+
+/// Adds a token from the cursor to `end`, and moves the cursor there.
+priv fn emit(mut s: Scanner, kind: TokenKind, end: u64) {
+    // Only spaces and tabs are between tokens, so a byte is a column.
+    let gap = s.at - s.pos_at
+    let start = Pos { line: s.pos.line, column: s.pos.column + gap, byte: s.pos.byte + gap }
+    let pos = start
+    let from = s.at
+    let at = from
+    while at < end {
+        // A token can end in the middle of a cluster.
+        let next = next_grapheme(s.src[..end], at)
+        pos = if s.src[next - 1] == '\n' {
+            Pos { line: pos.line + 1, column: 1, byte: pos.byte + (next - at) }
+        } else {
+            Pos { line: pos.line, column: pos.column + 1, byte: pos.byte + (next - at) }
+        }
+        at = next
+    }
+    s.tokens.push(Token { kind, span: Span { start, end: pos }, from })
+    s.pos = pos
+    s.at = end
+    s.pos_at = end
+}
+
+/// The byte, or 0 after the end of the source. A caller that must know the
+/// difference checks the length.
+priv fn byte_at(src: [u8], at: u64) -> u8 { if at < src.len() { src[at] } else { 0 } }
+
+priv fn set_mode(mut s: Scanner, mode: ScanMode) {
+    let last = s.modes.len() - 1
+    s.modes[last] = mode
+}
+
+priv fn close_mode(mut s: Scanner) { let _ = s.modes.pop() ?? ScanMode.Bare }
+
+/// Adds a token for a character that has no meaning in the current mode, or
+/// for one byte if it is not UTF-8.
+priv fn emit_unknown(mut s: Scanner) {
+    if utf8_form_end(s.src, s.at) is .Some(end) { emit(mut s, .Invalid, end) } else { emit(mut s, .BadUTF8, s.at + 1) }
+}
+
+priv fn scan_normal(mut s: Scanner, in_template: bool, braces: i64) {
+    let at = s.at
+    let first = s.src[at]
+    let second = byte_at(s.src, at + 1)
+    if first == ' ' || first == '\t' {
+        s.at = at + 1
+    } else if first >= '0' && first <= '9' {
+        emit(mut s, .NumberLit, number_end(s.src, at))
+    } else if first == '"' {
+        emit(mut s, .OQuote, at + 1)
+        s.modes.push(ScanMode.Quoted)
+    } else if first == '{' {
+        emit(mut s, .OBrace, at + 1)
+        set_mode(mut s, .Normal { in_template, braces: braces + 1 })
+    } else if first == '}' || first == '~' && second == '}' {
+        // `~}` is always the end of a sequence, so that the parser can report
+        // one that closes a brace.
+        let ends = in_template && braces == 0
+        let kind: TokenKind = if ends || first == '~' { .TemplateSeqEnd } else { .CBrace }
+        emit(mut s, kind, if first == '~' { at + 2 } else { at + 1 })
+        if ends { close_mode(mut s) } else { set_mode(mut s, .Normal { in_template, braces: braces - 1 }) }
+    } else if newline_end(s.src, at) is .Some(end) {
+        emit(mut s, .Newline, end)
+    } else if comment_end(mut s) is .Some(end) {
+        emit(mut s, .Comment, end)
+    } else if heredoc_start_end(s.src, at) is .Some(end) {
+        let from = if s.src[at + 2] == '-' { at + 3 } else { at + 2 }
+        let to = if s.src[end - 2] == '\r' { end - 2 } else { end - 1 }
+        emit(mut s, .OHeredoc, end)
+        s.modes.push(ScanMode.Heredoc { from, to, line_start: true })
+    } else if first == '.' && second == '.' && byte_at(s.src, at + 2) == '.' {
+        emit(mut s, .Ellipsis, at + 3)
+    } else if long_operator(first, second) is .Some(kind) {
+        emit(mut s, kind, at + 2)
+    } else if operator(first) is .Some(kind) {
+        emit(mut s, kind, at + 1)
+    } else if identifier_end(s.src, at) is .Some(end) {
+        emit(mut s, .Ident, end)
+    } else {
+        emit_unknown(mut s)
+    }
+}
+
+priv fn long_operator(first: u8, second: u8) -> Option<TokenKind> {
+    if second == '=' {
+        return match first { '=' => .Some(.EqualOp), '!' => .Some(.NotEqual), '<' => .Some(.LessThanEq), '>' => .Some(.GreaterThanEq), _ => .None }
+    }
+    if first == '=' && second == '>' { return .Some(.FatArrow) }
+    if first != second { return .None }
+    match first { '&' => .Some(.And), '|' => .Some(.Or), ':' => .Some(.DoubleColon), _ => .None }
+}
+
+priv fn operator(c: u8) -> Option<TokenKind> {
+    match c {
+        '[' => .Some(.OBrack), ']' => .Some(.CBrack), '(' => .Some(.OParen), ')' => .Some(.CParen),
+        '.' => .Some(.Dot), ',' => .Some(.Comma), '?' => .Some(.Question), ':' => .Some(.Colon),
+        '*' => .Some(.Star), '/' => .Some(.Slash), '%' => .Some(.Percent), '+' => .Some(.Plus), '-' => .Some(.Minus),
+        '=' => .Some(.Equal), '<' => .Some(.LessThan), '>' => .Some(.GreaterThan), '!' => .Some(.Bang),
+        '&' => .Some(.BitwiseAnd), '|' => .Some(.BitwiseOr), '~' => .Some(.BitwiseNot), '^' => .Some(.BitwiseXor),
+        ';' => .Some(.Semicolon), '`' => .Some(.Backtick), '\'' => .Some(.Apostrophe),
+        _ => .None,
+    }
+}
+
+/// Reads the start of an interpolation or a directive in a template, if there
+/// is one.
+priv fn scan_sequence_start(mut s: Scanner) -> bool {
+    let end = sequence_start_end(s.src, s.at) ?? { return false }
+    let kind: TokenKind = if s.src[s.at] == '$' { .TemplateInterp } else { .TemplateControl }
+    emit(mut s, kind, end)
+    s.modes.push(ScanMode.Normal { in_template: true, braces: 0 })
+    true
+}
+
+priv fn scan_quoted(mut s: Scanner) {
+    if scan_sequence_start(mut s) { return }
+    let at = s.at
+    match s.src[at] {
+        '"' => {
+            emit(mut s, .CQuote, at + 1)
+            close_mode(mut s)
+        },
+        '$' | '%' => {
+            if sequence_escape_end(s.src, at) is .Some(end) {
+                emit(mut s, .QuotedLit, end)
+            } else {
+                emit(mut s, if at + 1 < s.src.len() { .QuotedLit } else { .Invalid }, at + 1)
+            }
+        },
+        '\n' | '\r' => {
+            let end = at + 1
+            while byte_at(s.src, end) is '\n' | '\r' { end = end + 1 }
+            emit(mut s, .QuotedNewline, end)
+        },
+        _ => {
+            let end = quoted_text_end(s.src, at)
+            if end > at { emit(mut s, .QuotedLit, end) } else { emit_unknown(mut s) }
+        },
+    }
+}
+
+priv fn scan_heredoc(mut s: Scanner, from: u64, to: u64, line_start: bool) {
+    if scan_sequence_start(mut s) {
+        // The sequence is in a line, so the text after it does not start one.
+        let below = s.modes.len() - 2
+        s.modes[below] = ScanMode.Heredoc { from, to, line_start: false }
+        return
+    }
+    let .Some(text) = template_text(s.src, s.at) else { emit_unknown_text(mut s); return }
+    if line_start && text.ends_line && trim_space(s.src[s.at..text.end]) == s.src[from..to] {
+        // The newline is a token of its own, because it also ends the
+        // definition of the attribute.
+        let newline = if byte_at(s.src, text.end - 2) == '\r' { text.end - 2 } else { text.end - 1 }
+        emit(mut s, .CHeredoc, newline)
+        emit(mut s, .Newline, text.end)
+        close_mode(mut s)
+    } else {
+        emit(mut s, .StringLit, text.end)
+        set_mode(mut s, .Heredoc { from, to, line_start: text.ends_line })
+    }
+}
+
+priv fn scan_bare(mut s: Scanner) {
+    if scan_sequence_start(mut s) { return }
+    let .Some(text) = template_text(s.src, s.at) else { emit_unknown_text(mut s); return }
+    emit(mut s, .StringLit, text.end)
+}
+
+/// Reads a byte in a heredoc or a bare template that does not start text.
+priv fn emit_unknown_text(mut s: Scanner) {
+    if s.src[s.at] >= 0x80 { emit(mut s, .BadUTF8, s.at + 1); return }
+    // This is a `$`, a `%` or a carriage return at the end of the source. A
+    // bare template can end with one.
+    emit(mut s, if s.modes.len() == 1 { .StringLit } else { .Invalid }, s.src.len())
+}
+
+// Each function below gives the end of a construct that starts at a byte, or
+// none if the construct does not start there.
+
+priv fn newline_end(src: [u8], at: u64) -> Option<u64> {
+    match byte_at(src, at) {
+        '\n' => .Some(at + 1),
+        '\r' => if byte_at(src, at + 1) == '\n' { .Some(at + 2) } else { .None },
+        _ => .None,
+    }
+}
+
+/// The end of a character for which the identifier table has at least `least`.
+priv fn identifier_char_end(src: [u8], at: u64, least: u8) -> Option<u64> {
+    let char = decode_char(src, at) ?? { return .None }
+    if table_value(IDENTIFIER_BLOCKS, IDENTIFIER_VALUES, char.0) >= least { .Some(char.1) } else { .None }
+}
+
+priv fn identifier_end(src: [u8], at: u64) -> Option<u64> {
+    let end = identifier_char_end(src, at, 3) ?? { return .None }
+    while identifier_char_end(src, end, 1) is .Some(next) { end = next }
+    .Some(end)
+}
+
+/// The end of a number that starts with the digit. A point is a part of the
+/// number only if a digit comes after it.
+priv fn number_end(src: [u8], at: u64) -> u64 {
+    let end = at + 1
+    let next = end
+    while next < src.len() {
+        let c = src[next]
+        if c >= '0' && c <= '9' {
+            next = next + 1
+            end = next
+        } else if c == '.' {
+            next = next + 1
+        } else if c == 'e' || c == 'E' {
+            next = next + 1
+            if byte_at(src, next) is '+' | '-' { next = next + 1 }
+            if !(byte_at(src, next) >= '0' && byte_at(src, next) <= '9') { break }
+        } else {
+            break
+        }
+    }
+    end
+}
+
+priv fn comment_end(mut s: Scanner) -> Option<u64> {
+    let first = s.src[s.at]
+    let second = byte_at(s.src, s.at + 1)
+    let n = s.src.len()
+    if first == '#' || first == '/' && second == '/' {
+        // The newline is a part of the comment.
+        return .Some(std.num.min(std.bytes.find_byte(s.src, s.at, n, '\n') + 1, n))
+    }
+    if first != '/' || second != '*' || s.no_comment_end { return .None }
+    let end = std.bytes.find(s.src, s.at + 2, n, b"*/")
+    if end < n { return .Some(end + 2) }
+    s.no_comment_end = true
+    .None
+}
+
+priv fn heredoc_start_end(src: [u8], at: u64) -> Option<u64> {
+    if src[at] != '<' || byte_at(src, at + 1) != '<' { return .None }
+    let name = if byte_at(src, at + 2) == '-' { at + 3 } else { at + 2 }
+    let end = identifier_end(src, name) ?? { return .None }
+    newline_end(src, end)
+}
+
+/// The end of `${`, `${~`, `%{` or `%{~`.
+priv fn sequence_start_end(src: [u8], at: u64) -> Option<u64> {
+    if !(byte_at(src, at) is '$' | '%') || byte_at(src, at + 1) != '{' { return .None }
+    .Some(if byte_at(src, at + 2) == '~' { at + 3 } else { at + 2 })
+}
+
+/// The end of `$${` or `%%{`, which stand for the text `${` and `%{`.
+priv fn sequence_escape_end(src: [u8], at: u64) -> Option<u64> {
+    if byte_at(src, at) != byte_at(src, at + 1) { return .None }
+    sequence_start_end(src, at + 1)
+}
+
+/// The end of the literal text in quotes, with its escape sequences. This is
+/// `at` if there is none.
+priv fn quoted_text_end(src: [u8], at: u64) -> u64 {
+    let end = at
+    while end < src.len() {
+        let c = src[end]
+        if c is '$' | '%' | '"' | '\n' | '\r' { break }
+        let char = end
+        if c == '\\' {
+            char = end + 1
+            if byte_at(src, char) is '\n' | '\r' { break }
+        }
+        end = utf8_form_end(src, char) ?? { break }
+    }
+    end
+}
+
+@derive(Copy)
+priv struct TemplateText { end: u64, ends_line: bool }
+
+/// The literal text in a heredoc or a bare template: at most one line, with
+/// its newline.
+priv fn template_text(src: [u8], at: u64) -> Option<TemplateText> {
+    let end = at
+    if src[at] is '$' | '%' {
+        if sequence_escape_end(src, at) is .Some(escape) {
+            end = escape
+        } else {
+            // A `$` that starts nothing is a token. If a newline comes after
+            // the next byte, that byte is also in the token. This does not
+            // change the value, but the tokens are the same as in Go.
+            if at + 1 >= src.len() { return .None }
+            return match byte_at(src, at + 2) {
+                '\n' => .Some(TemplateText { end: at + 2, ends_line: true }),
+                '\r' => .Some(TemplateText { end: at + 2, ends_line: false }),
+                _ => .Some(TemplateText { end: at + 1, ends_line: false }),
+            }
+        }
+    } else {
+        while end < src.len() && !(src[end] is '$' | '%' | '\n' | '\r') { end = utf8_form_end(src, end) ?? { break } }
+    }
+    if newline_end(src, end) is .Some(newline) { return .Some(TemplateText { end: newline, ends_line: true }) }
+    if end > at { .Some(TemplateText { end, ends_line: false }) } else { .None }
+}
+
+/// The text without the space at both ends.
+priv fn trim_space(text: [u8]) -> [u8] from { text } {
+    let from: u64 = 0
+    while from < text.len() {
+        let char = decode_char(text, from) ?? { break }
+        if !is_space(char.0) { break }
+        from = char.1
+    }
+    let to = text.len()
+    while to > from {
+        let start = to - 1
+        while start > from && text[start] & 0xC0 == 0x80 { start = start - 1 }
+        let char = decode_char(text, start) ?? { break }
+        if char.1 != to || !is_space(char.0) { break }
+        to = start
+    }
+    text[from..to]
+}
+
+/// Whether Go removes the character as space around the marker of a heredoc.
+priv fn is_space(c: u32) -> bool {
+    c >= 9 && c <= 13 || c is 0x20 | 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 || c >= 0x2000 && c <= 0x200A
+}

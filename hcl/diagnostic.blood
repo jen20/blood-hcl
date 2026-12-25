@@ -1,0 +1,60 @@
+/// Errors and warnings about a configuration.
+namespace hcl
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning }
+
+/// An error or a warning about a configuration.
+@derive(Eq)
+pub struct Diagnostic {
+    pub severity: Severity,
+    /// The kind of problem, in a few words.
+    pub summary: str,
+    /// Sentences about the problem and what to do.
+    pub detail: str,
+    /// The source with the problem.
+    pub subject: Option<Range>,
+    /// A larger range around the subject, to show with it.
+    pub context: Option<Range>,
+}
+
+impl std.Show for Diagnostic {
+    fn show(d: Diagnostic, mut out: str) {
+        if d.subject is .Some(r) { out.push("$r: ") }
+        out.push("${d.summary}; ${d.detail}")
+    }
+}
+
+/// Diagnostics, in the order in which the problems were found.
+@derive(Eq)
+pub struct Diagnostics { pub items: Vec<Diagnostic> }
+
+pub fn Diagnostics.new() -> Diagnostics { Diagnostics { items: [] } }
+
+/// Whether one of them is an error and not a warning.
+pub fn Diagnostics.has_errors(d: Diagnostics) -> bool {
+    for x in d.items { if x.severity == .Error { return true } }
+    false
+}
+
+/// The form is the first diagnostic and the number of the others.
+impl std.Show for Diagnostics {
+    fn show(d: Diagnostics, mut out: str) {
+        let n = d.items.len()
+        if n == 0 { out.push("no diagnostics"); return }
+        out.push("${d.items[0]}")
+        if n > 1 { out.push(", and ${n - 1} other diagnostic(s)") }
+    }
+}
+
+/// The result of an operation on a configuration, with its diagnostics. If
+/// there is an error, the value has only the parts that could be read.
+pub struct Outcome<T> { pub value: T, pub diagnostics: Diagnostics }
+
+/// The value. If there is an error, this fails with all the diagnostics.
+/// Without an error, it drops the warnings.
+pub fn Outcome.get<T>(move o: Outcome<T>) -> T from { o } fails { Diagnostics } {
+    let Outcome { value, diagnostics } = move o
+    if diagnostics.has_errors() { fail move diagnostics }
+    move value
+}

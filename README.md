@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples and marks of `cty` exist. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples and marks of `cty` exist. The `hcl` package scans all of the native syntax, but it parses only attributes, and only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -44,6 +44,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 - `Value.rewrite_marks` takes one function, which cannot fail. Go takes a list of functions that can fail. The function sees only the marks that the value had before. In Go, if the function replaces a mark with a second mark that the value also has, the order of the marks decides if the second mark goes too, and that order is random.
 - There is no type for a set of paths, such as `PathSet` in Go.
 - The names in a path are in NFC. In Go, a path with a name that is not in NFC never matches an attribute.
+
+### Native syntax
+
+- The errors and their source ranges match Go, but the text of the messages can differ.
+- An identifier always holds valid UTF-8. Go accepts some invalid bytes in one, and parses the bytes `61 C4 20 3D 20 31` as an attribute with the name `61 C4 20`. Here, the byte `C4` gives the error "Invalid character encoding".
+- Columns always count characters by the rules of Unicode 17.0.0. Go HCL does the same if the compiler is Go 1.27 or later. With an older compiler, it uses Unicode 15.0.0.
 
 ## License
 

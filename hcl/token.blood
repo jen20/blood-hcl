@@ -1,0 +1,60 @@
+/// The tokens of the native syntax.
+namespace hcl
+
+/// The kind of a token. The names are those of Go HCL.
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    OBrace, CBrace, OBrack, CBrack, OParen, CParen,
+    /// The quote that starts a template, such as a string.
+    OQuote,
+    CQuote,
+    /// The start of a heredoc: `<<EOT` or `<<-EOT`, and the newline.
+    OHeredoc,
+    /// The marker at the end of a heredoc, and the space before and after it.
+    CHeredoc,
+    Star, Slash, Plus, Minus, Percent,
+    Equal, EqualOp, NotEqual, LessThan, LessThanEq, GreaterThan, GreaterThanEq,
+    And, Or, Bang, Dot, Comma, DoubleColon, Ellipsis, FatArrow, Question, Colon,
+    /// `${` or `${~`.
+    TemplateInterp,
+    /// `%{` or `%{~`.
+    TemplateControl,
+    /// The `}` or `~}` at the end of a sequence in a template.
+    TemplateSeqEnd,
+    /// Text in quotes, which can have escape sequences with a backslash.
+    QuotedLit,
+    /// Text in a heredoc or a bare template.
+    StringLit,
+    NumberLit, Ident,
+    /// A comment. If it ends at the end of a line, the newline is a part of it.
+    Comment,
+    Newline,
+    /// The end of the source. It is always the last token, and it is empty.
+    EOF,
+    // The parser accepts none of these. The scanner finds them so that the
+    // diagnostics can say what is wrong.
+    BitwiseAnd, BitwiseOr, BitwiseNot, BitwiseXor, Apostrophe, Backtick, Semicolon,
+    /// Newlines in a string in quotes.
+    QuotedNewline,
+    /// A byte that is not a part of valid UTF-8.
+    BadUTF8,
+    /// Any other character.
+    Invalid,
+}
+
+/// A part of the source.
+@derive(Copy, Eq)
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    /// The place of the first byte in the bytes that the scanner read. It
+    /// differs from the position if these did not start at byte 0.
+    priv from: u64,
+}
+
+/// Lends the bytes of the token from the bytes that the scanner read. The
+/// result is empty if they are too short to be the same bytes.
+pub fn Token.bytes(move t: Token, src: [u8]) -> [u8] from { src } {
+    let to = t.from + (t.span.end.byte - t.span.start.byte)
+    if to <= src.len() { src[t.from..to] } else { src[0..0] }
+}

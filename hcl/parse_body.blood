@@ -1,0 +1,97 @@
+/// The parser of bodies.
+namespace hcl
+
+/// Parses a body up to the end of the source.
+priv fn parse_body(mut p: Parser) -> Body from {} {
+    let start = previous_span(p)
+    let end = start
+    let body = Body { filename: p.filename.clone(), attributes: [], names: .new(), span: start, end: start }
+    while true {
+        let next = peek(p)
+        if next.kind == .EOF {
+            end = next.span
+            let _ = read(mut p)
+            break
+        }
+        if next.kind == .Newline {
+            let _ = read(mut p)
+        } else if next.kind == .Ident {
+            if parse_item(mut p) is .Some(a) { add_attribute(mut p, mut body, move a) }
+        } else {
+            let bad = read(mut p)
+            if !p.recovery {
+                if bad.kind == .OQuote {
+                    report(mut p, "Invalid argument name", "The name of an argument must not be in quotes.", bad.span)
+                } else {
+                    report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block.", bad.span)
+                }
+            }
+            // Any place in the body is a good end for the diagnostics.
+            end = previous_span(p)
+            recover(mut p, .EOF)
+            break
+        }
+    }
+    body.span = start.to(end)
+    body.end = end.at_end()
+    body
+}
+
+/// Adds an attribute to a body. The first one with a name stays.
+priv fn add_attribute(mut p: Parser, mut body: Body, move a: Attribute) {
+    if body.attribute(a.name) is .Some(first) {
+        let detail = "The argument \"${a.name}\" already has a value at ${first.name_range()}. An argument can have only one."
+        let subject = a.name_span
+        report(mut p, "Attribute redefined", detail, subject)
+    } else {
+        body.names.insert(a.name.clone(), body.attributes.len())
+        body.attributes.push(move a)
+    }
+}
+
+/// Parses the item that starts with an identifier. If this gives none, there
+/// is an error.
+priv fn parse_item(mut p: Parser) -> Option<Attribute> from {} {
+    let ident = read(mut p)
+    match peek(p).kind {
+        .Equal => .Some(parse_attribute(mut p, ident)),
+        .OQuote | .OBrace | .Ident => {
+            report(mut p, "Unsupported block", "This version of the parser cannot read blocks yet.", ident.span)
+            recover_after_item(mut p)
+            .None
+        },
+        _ => {
+            recover_after_item(mut p)
+            report(mut p, "Argument or block definition required", "This must be the definition of an argument or a block. To define an argument, write an equals sign (\"=\") and a value after the name.", ident.span)
+            .None
+        },
+    }
+}
+
+/// Parses the rest of an attribute, from the equals sign up to and including
+/// the newline.
+priv fn parse_attribute(mut p: Parser, ident: Token) -> Attribute from {} {
+    let equals = read(mut p)
+    let before = p.diagnostics.items.len()
+    let expression = read_expression(mut p)
+    let end = previous_span(p)
+    let after = peek(p)
+    if p.recovery && p.diagnostics.items.len() > before {
+        // The place after an error in an expression is not a good one, so go
+        // on with the next item.
+        recover_after_item(mut p)
+    } else if after.kind is .Newline | .EOF {
+        let _ = read(mut p)
+    } else {
+        if !p.recovery {
+            let context = Option.Some(ident.span.to(after.span))
+            if after.kind == .Comma {
+                report_in(mut p, "Unexpected comma after argument", "Put each argument on its own line, without a comma after it.", after.span, context)
+            } else {
+                report_in(mut p, "Missing newline after argument", "There must be a newline after the definition of an argument.", after.span, context)
+            }
+        }
+        recover_after_item(mut p)
+    }
+    Attribute { name: text_of(p, ident), expression, span: ident.span.to(end), name_span: ident.span, equals_span: equals.span }
+}

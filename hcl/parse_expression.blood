@@ -1,0 +1,117 @@
+/// The parser of expressions.
+namespace hcl
+
+/// A construct that waits for the expression in it. A nested construct adds
+/// one of these to a `Vec`, and does not use the stack.
+@derive(Copy)
+priv enum Pending {
+    /// An opening parenthesis, and the number of diagnostics before it.
+    Parentheses { open: Token, before: u64 },
+}
+
+/// What the parser finds at the start of an expression.
+@derive(Copy)
+priv enum Term {
+    /// The index of a finished node.
+    Done { node: u64 },
+    /// A construct that has another expression in it.
+    Open { pending: Pending },
+}
+
+/// Parses an expression, and takes its nodes from the parser.
+priv fn read_expression(mut p: Parser) -> Expression from {} {
+    let root = parse_nodes(mut p)
+    Expression { filename: p.filename.clone(), nodes: std.mem.take(mut p.nodes), root }
+}
+
+/// Parses an expression, and gives the index of its node.
+priv fn parse_nodes(mut p: Parser) -> u64 {
+    let waiting: Vec<Pending> = []
+    while true {
+        let node = match parse_term(mut p) {
+            .Open { pending } => {
+                waiting.push(pending)
+                continue
+            },
+            .Done { node } => node,
+        }
+        while (try waiting.pop()) is .Ok(pending) { node = finish(mut p, pending, node) }
+        return node
+    }
+    0
+}
+
+/// Adds a node, and gives its index.
+priv fn add_node(mut p: Parser, span: Span, move kind: NodeKind) -> u64 {
+    p.nodes.push(Node { span, kind: move kind })
+    p.nodes.len() - 1
+}
+
+priv fn add_literal(mut p: Parser, span: Span, move v: cty.Value) -> Term { .Done { node: add_node(mut p, span, .Literal(move v)) } }
+
+/// Parses an expression without operators, or the start of one that has another
+/// expression in it.
+priv fn parse_term(mut p: Parser) -> Term {
+    let start = peek(p)
+    match start.kind {
+        .OParen => {
+            let _ = read(mut p)
+            p.newlines.push(false)
+            return .Open { pending: .Parentheses { open: start, before: p.diagnostics.items.len() } }
+        },
+        .NumberLit => {
+            let _ = read(mut p)
+            return add_literal(mut p, start.span, number_value(mut p, start))
+        },
+        .Ident => {
+            let _ = read(mut p)
+            if !(peek(p).kind is .OParen | .DoubleColon) {
+                let name = text_of(p, start)
+                if name == "true" || name == "false" { return add_literal(mut p, start.span, cty.Value.bool(name == "true")) }
+                if name == "null" { return add_literal(mut p, start.span, cty.Value.null(.Dynamic)) }
+            }
+            unsupported(mut p, start.span)
+        },
+        .OQuote | .OHeredoc | .Minus | .Bang | .OBrack | .OBrace => unsupported(mut p, start.span),
+        .EOF => if !p.recovery { report(mut p, "Missing expression", "The source ends where an expression must start.", start.span) },
+        _ => if !p.recovery { report(mut p, "Invalid expression", "An expression cannot start with this.", start.span) },
+    }
+    p.recovery = true
+    // The placeholder keeps the syntax tree complete.
+    add_literal(mut p, start.span, cty.Value.unknown(.Dynamic))
+}
+
+priv fn unsupported(mut p: Parser, span: Span) {
+    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser can read only numbers, true, false, null and parentheses.", span) }
+}
+
+/// Finishes a construct with the expression in it, and gives the index of the
+/// node.
+priv fn finish(mut p: Parser, pending: Pending, inner: u64) -> u64 {
+    match pending {
+        .Parentheses { open, before } => {
+            if p.diagnostics.items.len() > before {
+                // Go on after the closing parenthesis, where an expression can
+                // continue.
+                recover(mut p, .CParen)
+                let _ = p.newlines.pop() ?? true
+                return inner
+            }
+            let close = peek(p)
+            if close.kind != .CParen {
+                report_in(mut p, "Unbalanced parentheses", "A closing parenthesis must end the expression.", close.span, .Some(open.span.to(close.span)))
+                p.recovery = true
+            }
+            let _ = read(mut p)
+            let _ = p.newlines.pop() ?? true
+            add_node(mut p, open.span.to(close.span), .Parentheses { inner })
+        },
+    }
+}
+
+/// The value of a number, or an unknown number with an error.
+priv fn number_value(mut p: Parser, t: Token) -> cty.Value from {} {
+    if (try cty.Number.parse(text_of(p, t))) is .Ok(n) { return cty.Value.number(n.clone()) }
+    report(mut p, "Invalid number literal", "This is not a number that HCL can represent.", t.span)
+    cty.Value.unknown(.Number)
+}

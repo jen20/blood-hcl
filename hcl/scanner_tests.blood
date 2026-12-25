@@ -1,0 +1,58 @@
+namespace hcl
+
+priv fn show_diagnostics(d: Diagnostics) -> str {
+    if d.items.len() == 0 { return "none" }
+    let rows: Vec<str> = []
+    for x in d.items {
+        let subject = if x.subject is .Some(r) { show_range(r) } else { "none" }
+        let context = if x.context is .Some(r) { show_range(r) } else { "none" }
+        rows.push("${x.summary}@$subject@$context")
+    }
+    std.text.join(rows, ";")
+}
+
+priv fn show_tokens(tokens: [Token]) -> str {
+    let kind_at = "TokenKind.".len()
+    let rows: Vec<str> = []
+    for t in tokens {
+        let kind = "${t.kind}"
+        rows.push("${kind[kind_at..]} ${show_span(t.span)}")
+    }
+    std.text.join(rows, ";")
+}
+
+test "tokens, ranges and diagnostics agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/tokens.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[2])?
+            rows = rows + 1
+            if f[0] == "identifier" {
+                assert "${f[2]} ${is_identifier(src.to_str() ?? "")}" == "${f[2]} ${f[3]}"
+                continue
+            }
+            let start = read_pos(f[1])
+            let result = if f[0] == "template" { lex_template(src, "f", start) } else { lex(src, "f", start) }
+            assert "${f[0]} ${f[2]} ${show_tokens(result.value)}" == "${f[0]} ${f[2]} ${f[3]}"
+            assert "${f[2]} ${show_diagnostics(result.diagnostics)}" == "${f[2]} ${f[4]}"
+        }
+        assert rows == 2841
+    }
+}
+
+test "a token lends its bytes" {
+    let src = b"  name = 1"
+    let tokens = lex(src, "f", Pos { line: 9, column: 1, byte: 500 }).value
+    assert tokens[0].span.start.byte == 502
+    assert tokens[0].bytes(src) == b"name"
+    assert tokens[2].bytes(src) == b"1"
+    assert tokens[2].bytes(b"  name") == b""
+}
+
+test "an identifier must be valid UTF-8" {
+    // Go accepts these bytes as one identifier.
+    let result = lex(b"a\xC4 = 1", "f", .initial())
+    assert show_tokens(result.value) == "Ident 1:1:0-1:2:1;BadUTF8 1:2:1-1:3:2;Equal 1:4:3-1:5:4;NumberLit 1:6:5-1:7:6;EOF 1:7:6-1:7:6"
+    assert show_diagnostics(result.diagnostics) == "Invalid character encoding@1:2:1-1:3:2@none"
+}

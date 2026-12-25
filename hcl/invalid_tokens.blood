@@ -1,0 +1,56 @@
+/// Diagnostics for tokens that no source can have.
+namespace hcl
+
+/// How many tokens of a kind had an error already, to not repeat it.
+@derive(Copy)
+priv struct Reported { bitwise: u64, backtick: u64, apostrophe: u64, semicolon: bool, bad_utf8: bool }
+
+priv fn check_tokens(tokens: [Token], filename: str) -> Diagnostics from {} {
+    let out = Diagnostics.new()
+    let seen = Reported { bitwise: 0, backtick: 0, apostrophe: 0, semicolon: false, bad_utf8: false }
+    for t in tokens {
+        if !is_reported(t.kind, mut seen) { continue }
+        let (summary, detail) = invalid_token_text(t.kind)
+        out.items.push(Diagnostic { severity: .Error, summary, detail, subject: .Some(t.span.in_file(filename)), context: .None })
+    }
+    out
+}
+
+/// Whether a token of this kind gets a diagnostic, after those before it.
+priv fn is_reported(kind: TokenKind, mut seen: Reported) -> bool {
+    match kind {
+        .BitwiseAnd | .BitwiseOr | .BitwiseNot | .BitwiseXor => {
+            seen.bitwise = seen.bitwise + 1
+            seen.bitwise <= 4
+        },
+        // The second one is probably the end of the same string. As in Go,
+        // only the first two strings count.
+        .Backtick => {
+            seen.backtick = seen.backtick + 1
+            seen.backtick is 1 | 3
+        },
+        .Apostrophe => {
+            seen.apostrophe = seen.apostrophe + 1
+            seen.apostrophe is 1 | 3
+        },
+        .Semicolon => !std.mem.replace(mut seen.semicolon, true),
+        .BadUTF8 => !std.mem.replace(mut seen.bad_utf8, true),
+        .QuotedNewline | .Invalid => true,
+        _ => false,
+    }
+}
+
+priv fn invalid_token_text(kind: TokenKind) -> (str, str) {
+    match kind {
+        .BitwiseAnd => ("Unsupported operator", "There are no bitwise operators. Did you mean the logical operator \"&&\"?"),
+        .BitwiseOr => ("Unsupported operator", "There are no bitwise operators. Did you mean the logical operator \"||\"?"),
+        .BitwiseNot => ("Unsupported operator", "There are no bitwise operators. Did you mean the logical operator \"!\"?"),
+        .BitwiseXor => ("Unsupported operator", "There are no bitwise operators."),
+        .Backtick => ("Invalid character", "The character \"`\" is not valid. For a string with more than one line, use a heredoc, such as \"<<EOT\"."),
+        .Apostrophe => ("Invalid character", "Single quotes are not valid. Put double quotes (\") around a string."),
+        .Semicolon => ("Invalid character", "The character \";\" is not valid. Put each argument and block on its own line, and commas between the items of a collection."),
+        .BadUTF8 => ("Invalid character encoding", "The source must be valid UTF-8. Make sure that your editor saves the file as UTF-8."),
+        .QuotedNewline => ("Invalid multi-line string", "A string in quotes must be on one line. Write \\n for a newline, or use a heredoc, such as \"<<EOT\"."),
+        _ => ("Invalid character", "This character has no meaning in HCL. If it is a curly quote, replace it with a straight one (\")."),
+    }
+}

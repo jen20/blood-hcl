@@ -1,0 +1,132 @@
+/// Grapheme clusters: the characters that a reader sees.
+namespace hcl
+
+/// The property of a character for grapheme clusters. The table has the number.
+@derive(Copy, Eq)
+priv enum Cluster { Other, Cr, Lf, Control, Extend, Pictograph, L, V, T, Lv, Lvt, Prepend, Regional, Spacing, Joiner }
+
+/// The property of a character for conjuncts in Indic scripts.
+@derive(Copy, Eq)
+priv enum Conjunct { Other, Consonant, Extend, Linker }
+
+@derive(Copy)
+priv struct ClusterChar { cluster: Cluster, conjunct: Conjunct, end: u64 }
+
+/// What the characters before the current one can start.
+@derive(Copy, Eq)
+priv enum ClusterState {
+    Start,
+    /// Half of a flag.
+    Regional,
+    /// A pictograph, and then extending characters.
+    Pictograph,
+    /// The same with a joiner at the end, so that a pictograph continues it.
+    Joined,
+    /// A consonant, and then extending characters.
+    Consonant,
+    /// The same with a linker in it, so that a consonant continues it.
+    Linked,
+}
+
+/// The value for a character in a table that tools/fixtures writes, or 0 for a
+/// character after its end.
+priv fn table_value(blocks: [u16], values: [u8], code: u32) -> u8 {
+    let block = (code / 128).to_u64()
+    if block >= blocks.len() { return 0 }
+    values[blocks[block].to_u64() * 128 + (code % 128).to_u64()]
+}
+
+priv fn cluster_of(n: u8) -> Cluster {
+    match n {
+        1 => .Cr, 2 => .Control, 3 => .Extend, 4 => .Pictograph, 5 => .L, 6 => .Lf, 7 => .Lv, 8 => .Lvt, 9 => .Prepend,
+        10 => .Regional, 11 => .Spacing, 12 => .T, 13 => .V, 14 => .Joiner, _ => .Other,
+    }
+}
+
+/// The end of a sequence of bytes that has the form of a UTF-8 character. It
+/// can be one that UTF-8 forbids, such as a longer form than necessary.
+priv fn utf8_form_end(src: [u8], at: u64) -> Option<u64> {
+    if at >= src.len() { return .None }
+    let first = src[at]
+    let length: u64 = if first < 0x80 { 1 } else if first < 0xC0 { return .None } else if first < 0xE0 { 2 } else if first < 0xF0 { 3 } else if first < 0xF8 { 4 } else { return .None }
+    if length > src.len() - at { return .None }
+    for i in 1..length { if src[at + i] & 0xC0 != 0x80 { return .None } }
+    .Some(at + length)
+}
+
+/// The number of the character in bytes for which [[utf8_form_end]] gives an
+/// end.
+priv fn code_point(char: [u8]) -> u32 {
+    let code = char[0].to_u32()
+    if char.len() > 1 { code = code & (0x7Fu32 >> char.len().to_u32()) }
+    for i in 1..char.len() { code = code * 64 + (char[i] & 0x3F).to_u32() }
+    code
+}
+
+/// The end and the code point of a character. Bytes that are not UTF-8 give
+/// none.
+priv fn decode_char(src: [u8], at: u64) -> Option<(u32, u64)> {
+    let end = utf8_form_end(src, at) ?? { return .None }
+    let code = code_point(src[at..end])
+    let least: u32 = match end - at { 1 => 0, 2 => 0x80, 3 => 0x800, _ => 0x10000 }
+    if code < least || code > 0x10FFFF || code >= 0xD800 && code < 0xE000 { return .None }
+    .Some((code, end))
+}
+
+priv fn cluster_char(src: [u8], at: u64) -> Option<ClusterChar> {
+    let end = utf8_form_end(src, at) ?? { return .None }
+    // A form that UTF-8 forbids has no properties, but it is one character.
+    let n = if decode_char(src, at) is .Some(c) { table_value(GRAPHEME_BLOCKS, GRAPHEME_VALUES, c.0) } else { 0 }
+    let conjunct: Conjunct = match n / 16 { 1 => .Consonant, 2 => .Extend, 3 => .Linker, _ => .Other }
+    .Some(ClusterChar { cluster: cluster_of(n % 16), conjunct, end })
+}
+
+priv fn ClusterState.after(s: ClusterState, c: ClusterChar) -> ClusterState {
+    if c.cluster == .Pictograph { return .Pictograph }
+    if c.conjunct == .Consonant { return .Consonant }
+    match s {
+        .Start => if c.cluster == .Regional { .Regional } else { .Start },
+        .Regional | .Joined => .Start,
+        .Pictograph => match c.cluster { .Joiner => .Joined, .Extend => .Pictograph, _ => .Start },
+        .Consonant => match c.conjunct { .Linker => .Linked, .Extend => .Consonant, _ => .Start },
+        .Linked => match c.conjunct { .Linker | .Extend => .Linked, _ => .Start },
+    }
+}
+
+/// Whether `b` is in the same cluster as `a` before it: the rules of UAX #29.
+priv fn same_cluster(s: ClusterState, a: ClusterChar, b: ClusterChar) -> bool {
+    if a.cluster == .Cr && b.cluster == .Lf { return true }
+    if a.cluster is .Cr | .Lf | .Control || b.cluster is .Cr | .Lf | .Control { return false }
+    let hangul = match a.cluster {
+        .L => b.cluster is .L | .V | .Lv | .Lvt,
+        .Lv | .V => b.cluster is .V | .T,
+        .Lvt | .T => b.cluster is .T,
+        _ => false,
+    }
+    if hangul || b.cluster is .Extend | .Joiner | .Spacing || a.cluster is .Prepend { return true }
+    match s {
+        .Linked => a.conjunct is .Linker | .Extend && b.conjunct == .Consonant,
+        .Joined => a.cluster == .Joiner && b.cluster == .Pictograph,
+        .Regional => a.cluster == .Regional && b.cluster == .Regional,
+        _ => false,
+    }
+}
+
+/// The end of the grapheme cluster that starts at byte `at`, or the end of the
+/// source if `at` is not before it.
+///
+/// This uses the version of Unicode that Go HCL uses, 17.0.0, so that columns
+/// are the same. A byte that is not UTF-8 is a cluster.
+pub fn next_grapheme(src: [u8], at: u64) -> u64 {
+    if at >= src.len() { return src.len() }
+    // Most clusters are one ASCII character before another one.
+    if src[at] < 0x80 && src[at] != 0x0D && (at + 1 == src.len() || src[at + 1] < 0x80) { return at + 1 }
+    let before = cluster_char(src, at) ?? { return at + 1 }
+    let state = ClusterState.Start.after(before)
+    while cluster_char(src, before.end) is .Some(next) {
+        if !same_cluster(state, before, next) { break }
+        state = state.after(next)
+        before = next
+    }
+    before.end
+}

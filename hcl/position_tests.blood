@@ -1,0 +1,87 @@
+namespace hcl
+
+priv fn read_number(text: str, mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < text.len() && text.byte(at) >= 48 && text.byte(at) < 58 {
+        n = n * 10 + (text.byte(at) - 48).to_u64()
+        at = at + 1
+    }
+    at = at + 1
+    n
+}
+
+/// Reads `line:column:byte`.
+priv fn read_pos(text: str) -> Pos {
+    let at: u64 = 0
+    let line = read_number(text, mut at)
+    let column = read_number(text, mut at)
+    Pos { line, column, byte: read_number(text, mut at) }
+}
+
+priv fn read_span(text: str) -> Span {
+    let ends = text.split("-")
+    Span { start: read_pos(ends[0]), end: read_pos(ends[1]) }
+}
+
+priv fn read_hex(text: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text)?
+    out
+}
+
+priv fn show_pos(p: Pos) -> str { "${p.line}:${p.column}:${p.byte}" }
+
+priv fn show_span(s: Span) -> str { "${show_pos(s.start)}-${show_pos(s.end)}" }
+
+priv fn show_range(r: Range) -> str { show_span(Span { start: r.start, end: r.end }) }
+
+test "operations on ranges agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/ranges.tsv")?.lines() {
+            let f = line.split("\t")
+            let a = read_span(f[1]).in_file("f")
+            if f[0] == "one" {
+                assert "$a" == f[2]
+                assert "${a.is_empty()}" == f[3]
+                assert "${a.contains(2)}" == f[4]
+            } else {
+                let b = read_span(f[2]).in_file("f")
+                assert "${a.overlaps(b)}" == f[3]
+                let p = a.partition(b)
+                let results = [a.to(b), a.cover(b), a.overlap(b), p.before.clone(), p.overlap.clone(), p.after.clone()]
+                assert std.text.join([show_range(r) for r in results], " ") == f[4]
+            }
+            rows = rows + 1
+        }
+        assert rows == 272
+    }
+}
+
+test "ranges in different files do not overlap" {
+    let s = Span { start: Pos.initial(), end: Pos { line: 1, column: 5, byte: 4 } }
+    assert !s.in_file("a").overlaps(s.in_file("b"))
+    assert s.in_file("a") != s.in_file("b")
+}
+
+test "grapheme clusters agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/graphemes.tsv")?.lines() {
+            let f = line.split("\t")
+            let text = read_hex(f[0])?
+            let lengths: Vec<str> = []
+            let at: u64 = 0
+            while at < text.len() {
+                let end = next_grapheme(text, at)
+                lengths.push("${end - at}")
+                at = end
+            }
+            assert "${f[0]} ${std.text.join(lengths, " ")}" == "${f[0]} ${f[1]}"
+            rows = rows + 1
+        }
+        assert rows == 3766
+        assert next_grapheme(b"a", 1) == 1
+        assert next_grapheme(b"a", 9) == 1
+    }
+}

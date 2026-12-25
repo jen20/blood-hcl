@@ -1,0 +1,52 @@
+/// The contents of a configuration.
+namespace hcl
+
+/// The attributes of a file.
+pub struct Body {
+    priv filename: str,
+    /// In the order of the source.
+    priv attributes: Vec<Attribute>,
+    /// The index of each attribute.
+    priv names: Map<str, u64>,
+    priv span: Span,
+    priv end: Span,
+}
+
+/// The definition of an attribute: a name and an expression.
+pub struct Attribute {
+    priv name: str,
+    priv expression: Expression,
+    priv span: Span,
+    priv name_span: Span,
+    priv equals_span: Span,
+}
+
+/// Lends the attributes, in the order of the source.
+pub fn Body.attributes(b: Body) -> [Attribute] from { b } { b.attributes }
+
+/// Lends the attribute with this name. As in Go, two names are the same only
+/// if their bytes are.
+pub fn Body.attribute(b: Body, name: str) -> Option<view Attribute> from { b } {
+    let i = b.names.lookup_str(name) ?? { return .None }
+    .Some(b.attributes[i])
+}
+
+/// The source of the body.
+pub fn Body.range(b: Body) -> Range { b.span.in_file(b.filename) }
+
+/// The empty range at the end of the body.
+pub fn Body.end_range(b: Body) -> Range { b.end.in_file(b.filename) }
+
+pub fn Attribute.name(a: Attribute) -> view str from { a } { a.name }
+
+pub fn Attribute.expression(a: Attribute) -> view Expression from { a } { a.expression }
+
+/// The value of the attribute, as [[Expression.value]] gives it.
+pub fn Attribute.value(a: Attribute) -> Outcome<cty.Value> from {} { a.expression.value() }
+
+/// The source of the whole definition.
+pub fn Attribute.range(a: Attribute) -> Range { a.span.in_file(a.expression.filename) }
+
+pub fn Attribute.name_range(a: Attribute) -> Range { a.name_span.in_file(a.expression.filename) }
+
+pub fn Attribute.equals_range(a: Attribute) -> Range { a.equals_span.in_file(a.expression.filename) }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -154,16 +153,7 @@ func nfcTables(path string) (err error) {
 namespace cty
 
 `, norm.Version)
-	table := func(doc, name, kind string, n int, at func(int) uint64) {
-		_, _ = fmt.Fprintf(w, "/// %s\npriv const %s: [%s; %d] = [", doc, name, kind, n)
-		for i := range n {
-			if i%16 == 0 {
-				_, _ = w.WriteString("\n   ")
-			}
-			_, _ = w.WriteString(" " + strconv.FormatUint(at(i), 10) + ",")
-		}
-		_, _ = w.WriteString("\n]\n")
-	}
+	table := func(doc, name, kind string, n int, at func(int) uint64) { writeTable(w, doc, name, kind, n, at) }
 	table("The block of 128 characters in NFC_INDEX for each code point divided by 128.",
 		"NFC_BLOCKS", "u16", len(blocks), func(i int) uint64 { return uint64(blocks[i]) })
 	table("The place in NFC_RECORDS for each character of a block.",

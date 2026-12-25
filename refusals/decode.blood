@@ -55,6 +55,17 @@ pub struct PlainBlock { @hcl.Decode(block) a: Vec<Plain> }
 @derive(hcl.Decode)
 pub struct NumberBlock { @hcl.Decode(block) b: i64 }
 
+@derive(hcl.Decode)
+pub struct Labeled { @hcl.Decode(label) name: str }
+
+// refused: a: the struct of a field of the kind `remain` cannot have the label `name`, because only a block has labels
+@derive(hcl.Decode)
+pub struct LabelInRest { @hcl.Decode(remain) a: Labeled }
+
+// refused: b: the struct of a field of the kind `body` cannot have the label `name`, because only a block has labels
+@derive(hcl.Decode)
+pub struct LabelInBody { @hcl.Decode(body) b: Labeled }
+
 // refused: a: the type of the field must be a struct that derives `hcl.Decode`, `Map<str, T>`, `Vec<hcl.Attribute>` or `hcl.KeptBody`
 @derive(hcl.Decode)
 pub struct NumberRest { @hcl.Decode(remain) a: i64 }

@@ -73,8 +73,6 @@ pub struct StructEncoder {
     priv bodies: Vec<EncodedBody>,
     /// The body of the current struct.
     priv at: u64,
-    /// Whether the current struct is the rest of the body of another one.
-    priv is_rest: bool,
     /// For each field of the current struct with blocks of its own type, the first
     /// body and the number of the blocks.
     priv own: Vec<(u64, u64)>,
@@ -82,14 +80,16 @@ pub struct StructEncoder {
 
 /// A struct that waits, and the place of its body.
 @derive(Copy)
-priv struct WaitingStruct<T> { value: view T, at: u64, is_rest: bool }
+priv struct WaitingStruct<T> { value: view T, at: u64 }
 
 /// Makes the attributes and blocks of a struct. A decode of them gives an equal
-/// struct again, apart from the fields that [[Decode]] names.
+/// struct again, apart from the fields that [[Decode]] names, and from a list, map or
+/// set in a [[cty.Value]]: the source does not have its type, so it becomes a tuple or
+/// an object.
 pub fn encode<T: Decode + std.Storable>(x: T) -> EncodedStruct from {} fails { EncodeError } {
-    let e = StructEncoder { bodies: [], at: 0, is_rest: false, own: [] }
+    let e = StructEncoder { bodies: [], at: 0, own: [] }
     let at = add_bodies(mut e, 1)
-    encode_struct<T>(mut e, x, at, false)?
+    encode_struct<T>(mut e, x, at)?
     let StructEncoder { bodies, .. } = move e
     EncodedStruct { bodies }
 }
@@ -118,22 +118,20 @@ priv fn encode_error(bodies: [EncodedBody], body: u64, name: str, move reason: E
 }
 
 /// Encodes a struct, and all those of the same type in it.
-priv fn encode_struct<T: Decode + std.Storable>(mut e: StructEncoder, x: T, at: u64, is_rest: bool) fails { EncodeError } {
-    let outer = (e.at, e.is_rest)
+priv fn encode_struct<T: Decode + std.Storable>(mut e: StructEncoder, x: T, at: u64) fails { EncodeError } {
+    let outer = e.at
     let outer_own = std.mem.take(mut e.own)
-    let waiting: Vec<WaitingStruct<T>> = [WaitingStruct { value: x, at, is_rest }]
+    let waiting: Vec<WaitingStruct<T>> = [WaitingStruct { value: x, at }]
     while (try waiting.pop()) is .Ok(next) {
         e.at = next.at
-        e.is_rest = next.is_rest
         Decode.encode_fields<T>(next.value, mut e)?
         let own = std.mem.take(mut e.own)
         for field in 0..own.len() {
             let (first, count) = own[field]
-            for i in 0..count { if Decode.own_block<T>(next.value, field, i) is .Some(inner) { waiting.push(WaitingStruct { value: inner, at: first + i, is_rest: false }) } }
+            for i in 0..count { if Decode.own_block<T>(next.value, field, i) is .Some(inner) { waiting.push(WaitingStruct { value: inner, at: first + i }) } }
         }
     }
-    e.at = outer.0
-    e.is_rest = outer.1
+    e.at = outer
     e.own = move outer_own
 }
 
@@ -166,20 +164,20 @@ pub fn encode_optional_attribute<T: cty.Convertible>(mut e: StructEncoder, name:
     if x is .Some(some) { encode_attribute<T>(mut e, name, some)? } else if has_default { add_item(mut e, .Attribute { name: name.clone(), value: cty.Value.null(T.implied_type()) }) }
 }
 
-/// Adds a label of the block. The rest of a body has no labels.
+/// Adds a label of the block.
 pub fn encode_label(mut e: StructEncoder, text: str) {
     let at = e.at
-    if !e.is_rest { push_exact(mut e.bodies[at].labels, text.clone()) }
+    push_exact(mut e.bodies[at].labels, text.clone())
 }
 
 pub fn encode_blocks<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, all: Vec<T>) fails { EncodeError } {
     let first = add_blocks(mut e, type_name, all.len())
-    for i in 0..all.len() { encode_struct<T>(mut e, all[i], first + i, false)? }
+    for i in 0..all.len() { encode_struct<T>(mut e, all[i], first + i)? }
 }
 
 pub fn encode_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: T) fails { EncodeError } {
     let at = add_blocks(mut e, type_name, 1)
-    encode_struct<T>(mut e, x, at, false)?
+    encode_struct<T>(mut e, x, at)?
 }
 
 pub fn encode_optional_block<T: Decode + std.Storable>(mut e: StructEncoder, type_name: str, x: Option<T>) fails { EncodeError } {
@@ -231,7 +229,7 @@ priv fn check_rest(e: StructEncoder, from: u64, attributes: [str], types: [str])
 /// `types` are the names of all the other fields.
 pub fn encode_rest<T: Decode + std.Storable>(mut e: StructEncoder, x: T, attributes: [str], types: [str]) fails { EncodeError } {
     let (at, from) = (e.at, e.bodies[e.at].items.len())
-    encode_struct<T>(mut e, x, at, true)?
+    encode_struct<T>(mut e, x, at)?
     check_rest(e, from, attributes, types)?
 }
 

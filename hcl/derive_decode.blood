@@ -42,6 +42,11 @@ namespace hcl
 /// `remain` with these or a [[KeptBody]], `body`, a range, and `skip`. A `remain`
 /// with another struct or other values writes them in the place of the field. An
 /// attribute that is none writes nothing, but `null` if the field has a default.
+/// HCL has no such form for blocks: if a field has no blocks but its default has
+/// some, a decode of the source gives the default.
+///
+/// Only a block has labels. So the derive refuses a `remain` or `body` with a struct
+/// that has a `label`. In a struct for the body of a whole file, a `label` is empty.
 ///
 /// A struct can contain itself as `Vec<Self>` or `Option<Box<Self>>` blocks. The
 /// decoder does not call itself for them, so they can nest to any depth. The
@@ -189,6 +194,14 @@ priv fn names_of(s: std.meta.Schema, kind: str) -> Vec<str> fails { std.meta.Ref
     out
 }
 
+/// The name of the first label in a struct that has this derive.
+priv fn label_in(s: std.meta.Schema, t: std.meta.Ty) -> Option<str> fails { std.meta.Refused } {
+    let .Named { def, .. } = std.meta.ty_node(s, t) else { return .None }
+    let fields = match std.meta.def_info(s, def).shape { .Struct { fields, .. } => fields, _ => [] }
+    for f in fields { if std.meta.attr_bool(f.attrs, "label")? { return .Some(f.name.clone()) } }
+    .None
+}
+
 priv fn place_of(names: [str], name: str) -> Option<u64> {
     for i in 0..names.len() { if names[i] == name { return .Some(i) } }
     .None
@@ -332,6 +345,7 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     let get = std.meta.declared_use(s, "hcl.kept_body_field")?
                     quote { $(get)($first, $whole) }
                 } else if std.meta.has_impl(s, ty) {
+                    if label_in(s, ty)? is .Some(name) { fail refuse(f.name, "the struct of a field of the kind `$kind` cannot have the label `$name`, because only a block has labels") }
                     let plan = std.meta.declared_use(s, "hcl.plan_body")?
                     plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $whole) })
                     if kind == "remain" {

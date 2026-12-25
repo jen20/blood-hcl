@@ -1,0 +1,94 @@
+namespace cty
+
+priv fn place_number(i: i64) -> Value { Value.number(Number.from_i64(i)) }
+
+/// Whether a value that code takes out equals the one that a read lends.
+priv fn takes_the_same(v: Value, step: PathStep) -> bool {
+    let lent = Marks.new()
+    let taken = Marks.new()
+    let from_steps = Marks.new()
+    let (a, b) = match step {
+        .Index(key) => (try { v.as_view().index(key, mut lent)?.to_value() }, try v.clone().into_element(key, mut taken)),
+        .Attribute(name) => (try { v.as_view().attribute(name, mut lent)?.to_value() }, try v.clone().into_attribute(name, mut taken)),
+    }
+    let c = try v.clone().into_end([step.clone()], mut from_steps)
+    if a is .Err(e) { return b is .Err(f) && f == e && c is .Err(g) && g == StepError { step: 0, error: e } }
+    let (.Ok(x), .Ok(y), .Ok(z)) = (a, b, c) else { return false }
+    x == y && x == z && lent == taken && lent == from_steps
+}
+
+test "an element that code takes out equals the one that a read lends" {
+    let inner = Value.object([("a", place_number(1).with_mark("deep")), ("b", Value.tuple([]))]).with_mark("inner")
+    let bases: Vec<Value> = [
+        Value.list([place_number(1), place_number(2).with_mark("two"), place_number(3)])?, Value.list_of(.String, [])?, Value.map([("a", inner.clone()), ("b", inner.clone())])?,
+        Value.tuple([place_number(1), inner.clone(), Value.null(.Dynamic), Value.unknown(.Dynamic)]), Value.object([("a", place_number(1)), ("b", inner.clone()), ("c", Value.null(.Dynamic))]),
+        Value.set([place_number(1)])?, Value.bool(true), Value.list([Value.unknown(.Bool)])?,
+    ]
+    let types: Vec<Type> = []
+    for v in bases { types.push(v.type_of().to_owned()) }
+    for t in types {
+        bases.push(Value.unknown(t.clone()))
+        bases.push(Value.null(t.clone()))
+    }
+    bases.push(Value.unknown(.Dynamic))
+    bases.push(Value.null(.Dynamic))
+    let keys: Vec<Value> = [
+        place_number(-1), place_number(0), place_number(1), place_number(2), place_number(3), place_number(9), Value.string("a"), Value.string("b"), Value.string("none"), Value.unknown(.Number), Value.unknown(.String),
+        Value.unknown(.Dynamic), Value.null(.Number), Value.null(.String), Value.null(.Dynamic), Value.bool(true),
+    ]
+    for base in bases {
+        for v in [base.clone(), base.clone().with_mark("outer")] {
+            for key in keys {
+                assert takes_the_same(v, .Index(key.clone()))
+                assert takes_the_same(v, .Index(key.clone().with_mark("key")))
+            }
+            for name in ["a", "b", "c", "none"] { assert takes_the_same(v, .Attribute(name.clone())) }
+        }
+    }
+}
+
+test "steps take out the value at their end" {
+    let leaf = Value.string("leaf").with_mark("leaf")
+    let v = Value.object([("a", Value.list([Value.tuple([Value.bool(true), leaf.clone()]).with_mark("tuple")])?), ("b", Value.bool(true))]).with_mark("object")
+    let p = Path.new().attribute("a").index(place_number(0).with_mark("key")).index(place_number(1))
+    let marks = Marks.new()
+    assert v.clone().into_end(p.steps(), mut marks)? == leaf
+    assert marks == Marks.of(["object", "key", "tuple"])
+    assert v.clone().into_end([], mut marks)? == v
+    assert (try v.into_end(p.attribute("x").steps(), mut marks)) is .Err(StepError { step: 3, error: .WrongType })
+    let marks = Marks.new()
+    let unknown = Value.unknown(.Map(.Tuple([.Bool, .String]))).into_end([.Index(Value.string("k")), .Index(place_number(1))], mut marks)?
+    assert unknown == Value.unknown(.String)
+}
+
+/// The budget fails the test if one of the steps copies the rest of the value or
+/// of its type.
+@budget(max_heap_allocs: 900)
+priv fn take_all(move v: Value, times: u64, mut marks: Marks) -> Value fails { Error } {
+    let at = move v
+    let zero = place_number(0)
+    for i in 0..times { at = if i % 2 == 0 { at.into_attribute("a", mut marks)? } else { at.into_element(zero, mut marks)? } }
+    at
+}
+
+test "an owned walk through objects and tuples copies nothing" {
+    let v = Value.string("leaf")
+    for _ in 0..200 { v = Value.object([("a", Value.tuple([move v, Value.bool(true)]).with_mark("m")), ("b", Value.bool(true))]) }
+    let marks = Marks.new()
+    assert take_all(move v, 400, mut marks)? == Value.string("leaf")
+    assert marks == Marks.of(["m"])
+}
+
+/// The budget fails the test if the contents are copied. The type has 100 levels.
+@budget(max_heap_allocs: 160)
+priv fn take_one(move v: Value, mut marks: Marks) -> Value fails { Error } { v.into_element(place_number(0), mut marks)? }
+
+test "taking an element out of a list copies no contents" {
+    let texts: Vec<Value> = []
+    for i in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap $i")) }
+    let v = Value.list(move texts)?
+    for _ in 0..100 { v = Value.list([move v])? }
+    let marks = Marks.new()
+    let before = v.clone()
+    assert take_one(move v, mut marks)? == before.as_view().index(place_number(0), mut marks)?.to_value()
+}

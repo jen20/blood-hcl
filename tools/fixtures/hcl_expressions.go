@@ -223,6 +223,13 @@ func hclExpressions(w *bufio.Writer) error {
 		}
 		sources = append(sources, b.String())
 	}
+	// A chain that owns the value at its start.
+	for _, name := range names {
+		for _, steps := range []string{".a", ".a.a", ".b", "[0]", "[0].a", "[1][0]", "[s]", "[mka].b", "[mi]", "[un]", "[us]", "[us].a", "[u].a", "[2]"} {
+			sources = append(sources, "(t ? "+name+" : null)"+steps)
+		}
+		sources = append(sources, "(mt ? "+name+" : null).a[mi]", "((t ? "+name+" : null).a).b[0]")
+	}
 	ctx := evaluationContext()
 	seen := map[string]bool{}
 	for i, source := range sources {

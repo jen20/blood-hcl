@@ -30,6 +30,12 @@ pub fn Value.to_json(v: Value, ty: Type) -> str fails { PathError } {
     written_json(converted.as_view(), ty)?
 }
 
+/// The value as JSON of its own type, without a copy of it. See [[Value.to_json]].
+pub fn ValueView.to_json(move v: ValueView) -> str fails { PathError } {
+    if v.ty is .Some(ty) { return written_json(v, ty)? }
+    written_json(v, .Dynamic)?
+}
+
 priv fn written_json(move v: ValueView, ty: Type) -> str fails { PathError } {
     let out = ""
     let open: Vec<OpenJsonValue> = []

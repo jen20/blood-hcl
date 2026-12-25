@@ -1,0 +1,103 @@
+/// Takes elements out of values that the caller owns, without a copy.
+namespace cty
+
+/// Takes an element out of the value, with the rules of [[ValueView.index]]. The
+/// element is not copied, and the rest of the value ends here. The marks of the
+/// value and of the key go to `marks`, so the element with all its marks is
+/// `element.with_marks(move marks)`.
+///
+/// Only for a list or map, this copies the type of the element. See
+/// [[Value.into_end]].
+pub fn Value.into_element(move v: Value, key: Value, mut marks: Marks) -> Value fails { Error } {
+    let bare_key = key.as_view().unmark(mut marks)
+    let place = element_place(v.as_view().unmark(mut marks), bare_key)?
+    take_places(move v, [place])
+}
+
+/// Takes an attribute out of an object, with the rules of
+/// [[ValueView.attribute]]. This copies neither the attribute nor its type. The
+/// marks of the object go to `marks`, as for [[Value.into_element]].
+pub fn Value.into_attribute(move v: Value, name: str, mut marks: Marks) -> Value fails { Error } {
+    let place = attribute_place(v.as_view().unmark(mut marks), name)?
+    take_places(move v, [place])
+}
+
+/// Takes out the value at the end of the steps, as one [[Value.into_element]] or
+/// [[Value.into_attribute]] for each step does. [[Path.apply]] has other rules.
+///
+/// If one of the steps goes into a list or map, this copies the type of the
+/// result, but only once. Blood 0.0.22 cannot take a `Type` out of a `Type`
+/// without a copy. So for many steps, one call is better than one call for each.
+pub fn Value.into_end(move v: Value, steps: [PathStep], mut marks: Marks) -> Value fails { StepError } {
+    let places = places_of(v.as_view(), steps, mut marks)?
+    take_places(move v, places)
+}
+
+/// Finds the place for each of the steps.
+priv fn places_of(move v: ValueView, steps: [PathStep], mut marks: Marks) -> Vec<Place> fails { StepError } {
+    let places = Vec.with_capacity<Place>(steps.len())
+    let at = v
+    for i in 0..steps.len() {
+        let bare = at.unmark(mut marks)
+        let place = step_place(bare, steps[i], mut marks) catch { e => fail StepError { step: i, error: e } }
+        places.push(place)
+        at = view_place(bare, place) catch { e => fail StepError { step: i, error: e } }
+    }
+    places
+}
+
+priv fn step_place(move bare: ValueView, step: PathStep, mut marks: Marks) -> Place fails { Error } {
+    match step {
+        .Index(key) => element_place(bare, key.as_view().unmark(mut marks))?,
+        .Attribute(name) => attribute_place(bare, name)?,
+    }
+}
+
+/// Takes out the value at the end of the places. Each place is in the result of
+/// the one before it. The marks on the way are lost.
+priv fn take_places(move v: Value, places: [Place]) -> Value {
+    let copied = copied_type(v.ty, places)
+    let Value { ty, data } = move v
+    for place in places {
+        if copied.is_none() { ty = match place { .Dynamic => .Dynamic, .Unknown(i) | .Null(i) | .Stored(i) => take_type(move ty, i) } }
+        data = match place {
+            .Dynamic | .Unknown(_) => .Unknown(no_refinement()),
+            .Null(_) => .Null,
+            .Stored(i) => take_contents(move data, i),
+        }
+    }
+    Value { ty: move copied ?? ty, data: move data }
+}
+
+/// A copy of the type at the end of the places, if a place is in a list, map or
+/// set. [[take_type]] cannot take the type out of one of these without a copy.
+priv fn copied_type(ty: Type, places: [Place]) -> Option<Type> from {} {
+    let at: Option<view Type> = .Some(ty)
+    let needed = false
+    for place in places {
+        let .Some(t) = at else { break }
+        if t is .List(_) | .Map(_) | .Set(_) { needed = true }
+        at = match place { .Dynamic => .None, .Unknown(i) | .Null(i) | .Stored(i) => type_at(t, i) }
+    }
+    if !needed { return .None }
+    match at { .Some(t) => .Some(t.to_owned()), .None => .Some(.Dynamic) }
+}
+
+/// Takes the type of an element out of the type of a tuple or object.
+priv fn take_type(move ty: Type, i: u64) -> Type {
+    match move ty {
+        .Tuple(types) => types.swap_remove(i) ?? Type.Dynamic,
+        .Object { types, .. } => types.swap_remove(i) ?? Type.Dynamic,
+        _ => .Dynamic,
+    }
+}
+
+/// Takes the contents of an element out of the contents of its collection.
+priv fn take_contents(move data: Data, i: u64) -> Data {
+    let (_, bare) = split_marks(move data)
+    match move bare {
+        .Items(items) => items.swap_remove(i) ?? Data.Null,
+        .Entries { items, .. } => items.swap_remove(i) ?? Data.Null,
+        _ => .Null,
+    }
+}

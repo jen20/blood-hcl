@@ -1,14 +1,14 @@
 /// Expressions, traversals and contexts: parse, ask and evaluate.
 namespace depth.hcl_expressions
 
-priv const CHECKS: [str; 56] = [
+priv const CHECKS: [str; 58] = [
     "parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition",
     "conditional_unknown", "conditional_null", "conditional_mismatch", "attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses",
     "error_operators", "error_conditionals", "error_steps", "error_brackets", "error_keys", "error_variables", "error_operands", "error_null_index", "diagnostics",
     "ranges", "copy", "constant", "keyword", "static", "relative", "contexts", "unknown_in_contexts",
     "traversal_object", "traversal_map", "traversal_list", "traversal_tuple", "traversal_deep_end", "traversal_pattern", "traversal_error", "traversal_strings",
     "follow", "path", "path_marked", "index_deep", "attribute_deep", "index_type_error", "summary_deep", "equal_deep", "types_deep", "types_same", "suggestion_long",
-    "block_values",
+    "block_values", "owned_chain", "chains_in_conditionals",
 ]
 
 priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
@@ -260,6 +260,23 @@ priv fn check_access(name: str, n: u64) -> bool {
     true
 }
 
+/// Chains that own the value at their start.
+priv fn check_owned_chains(name: str, n: u64) -> bool {
+    let kinds = ["object", "map", "list", "tuple", "marked"]
+    for kind in kinds {
+        // A list or map in each of the chains needs time for the square of `n`.
+        if name == "chains_in_conditionals" && (kind == "map" || kind == "list") { continue }
+        let step = if kind == "list" || kind == "tuple" { "[0]" } else { ".a" }
+        let all = variables()
+        let _ = all.insert("v", deep_value(kind, n, number(1)))
+        let source = if name == "owned_chain" { b"(true ? v : null)".to_vec() } else { nested("(true ? ", "v", "$step : null)", n) }
+        if name == "owned_chain" { for _ in 0..n { source.push_str(step) } }
+        let (bare, marks) = parse(source).value.value(hcl.EvalContext.of(move all)).value.unmark()
+        if bare != number(1) || marks.is_empty() != (kind != "marked") { return false }
+    }
+    true
+}
+
 priv fn check(name: str, n: u64) -> bool {
     for x in ["parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition", "conditional_unknown", "conditional_null"] { if name == x { return check_operators(name, n) } }
     for x in ["attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses"] { if name == x { return check_steps(name, n) } }
@@ -267,6 +284,7 @@ priv fn check(name: str, n: u64) -> bool {
     for x in ["ranges", "copy", "constant", "keyword", "static", "relative"] { if name == x { return check_questions(name, n) } }
     if name.ends_with("contexts") { return check_contexts(name, n) }
     if name.starts_with("traversal_") { return check_traversals(name, n) }
+    if name == "owned_chain" || name == "chains_in_conditionals" { return check_owned_chains(name, n) }
     if name == "suggestion_long" {
         let src = chain("n", "a", n)
         let all: Map<str, cty.Value> = Map.new()

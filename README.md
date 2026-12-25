@@ -99,7 +99,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Functions of the standard library
 
-- `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the Go code without assembly. Go itself gives another last bit for some numbers on some processors, such as arm64.
+- `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the algorithm in the Go source, with each step rounded. On some processors, such as arm64, Go uses assembly or joins a multiplication and an addition to one step, and then the last bits differ for some numbers.
 - `upper`, `lower` and `title` always use Unicode 17.0.0, and so do the functions that count characters. Go does the same if the compiler is Go 1.27 or later.
 - `join` and `indent` give an error if the separators or the spaces need more than 256 MiB. Go tries to make the text.
 - `indent` accepts any number of spaces for a text of one line. Go makes the spaces first, and can run out of memory.

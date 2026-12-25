@@ -89,7 +89,7 @@ test "loops in the conditions of loops agree with Go" {
 }
 
 test "templates in collections, and collections in templates agree with Go" {
-    provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/mixed.tsv")?)? ?? 0u64) > 2400 }
+    provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/mixed.tsv")?)? ?? 0u64) > 2900 }
 }
 
 priv fn text_values(all: [str]) -> cty.Value { cty.Value.tuple([cty.Value.string(s) for s in all]) }

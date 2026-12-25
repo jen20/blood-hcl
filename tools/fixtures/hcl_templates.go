@@ -205,6 +205,23 @@ A
 		`["a", "b"][*]`, `"a"[*]`, `"a"[*].b`, `"${ls[*]}"`, `lo[*]["a"]`, `lo[*]["${"a"}"]`, `lo.*["a"]`, `l["0"]`, `l[*]["a"]`, `a["b"][*].c`, `a["b${c}"]`,
 		`"%{ for x in l }%{ for y in l }.%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${x}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${y}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${nul}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${u}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in l }${mka}%{ endfor }%{ endfor }"`, `"%{ for x in l }%{ for y in ml }${mka}%{ endfor }%{ for y in nul }%{ endfor }%{ endfor }"`,
 	}
+	// A `for` expression with a condition in a `for` directive, and the other
+	// way round. The inner loops use the variables of some of the outer ones.
+	for _, outer := range []string{"[1, 2]", "[2, 1, 1]", "l", "{a = 1, b = 2}", "bu", "mset", "[mka, 1]"} {
+		for _, inner := range []string{"[1, 2]", "[a]", "[a, 1]", "[b]", "[1]"} {
+			for _, test := range []string{"a == b", "c == a", "c == b", "c != 1", "true"} {
+				sources = append(sources,
+					`"%{ for a in `+outer+` }${[for b in [1, 2] : "<${a}${b}>" if [for c in [1, 2] : "c" if `+test+`] != []][0]};%{ endfor }"`,
+					`"%{ for k, a in `+outer+` }%{ for b in [2, 1] }${[for c in `+inner+` : 1 if [for d in [1] : d if `+test+`] == [1]] == [] ? "-" : "+"}%{ endfor };%{ endfor }"`,
+					`[for a in `+outer+` : a if "%{ for b in `+inner+` }${[for c in [1, 2] : "c" if `+strings.ReplaceAll(test, "b", "a")+`] == [] ? "n" : "y"}%{ endfor }" != "n"]`,
+					// The inner loop does not use a, so its result can be used again.
+					`[for a in `+outer+` : a if "%{ for b in [1, 2] }${[for c in [1, 2] : "c" if `+strings.ReplaceAll(test, "a", "b")+`] == [] ? "n" : "y"}%{ endfor }" == "yn"]`,
+					`[for a in `+outer+` : a if "%{ for b in `+strings.ReplaceAll(inner, "b", "a")+` }${[for c in [1, 2] : "c" if c == b][0]}%{ endfor }" == "cc"]`,
+					`[for a in `+outer+` : "%{ for b in [1, 2] }${a}${b}%{ endfor }" if [for b in [1, 2] : b if "%{ for c in [1, 2] }%{ if `+test+` }x%{ endif }%{ endfor }" == "x"] != []]`,
+				)
+			}
+		}
+	}
 	rnd := rand.New(rand.NewSource(11))
 	pick := func(list ...string) string { return list[rnd.Intn(len(list))] }
 	name := func() string { return pick("x", "y", "z") }

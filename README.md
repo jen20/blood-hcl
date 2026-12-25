@@ -2,9 +2,26 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It reads the JSON syntax with `parse_json`, and the same schemas and specifications work for both syntaxes. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package edits and formats files in the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It reads the JSON syntax with `parse_json`, and the same schemas and specifications work for both syntaxes. It writes diagnostics as text with the source lines and the variables. The package `hcl.file` decodes a file in one call. The `hcl.write` package edits and formats files in the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
+
+## Decode a file
+
+`hcl.file.decode_file` reads a file, and makes a struct of yours from it. The extension selects the syntax: `.hcl` for the native syntax, and `.json` for the JSON syntax.
+
+```blood
+@derive(hcl.Decode)
+struct Config { name: str, port: u16 = 80 }
+
+fn load(path: str) -> Config needs { std.sys.Fs } fails { hcl.Diagnostics } {
+    hcl.file.decode_file<Config>(path, hcl.EvalContext.new()).get()?
+}
+```
+
+The package needs the permission to use the file system. A package that uses it writes `Dep { name: "hcl.file", caps: [.Fs] }`, and the compiler refuses the dependency without this. Use the package `hcl` alone if you have the bytes already.
+
+`hcl.file.Parser` loads many files, and keeps them for the text of diagnostics.
 
 ## Format files from the command line
 
@@ -327,6 +344,18 @@ These are the differences from the package `gohcl`.
 - A value with marks gives an error, and the reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
 - A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
 - The type of a field cannot have a type parameter of the struct.
+
+### Files
+
+These are the differences from the packages `hclsimple` and `hclparse`.
+
+- `hcl.file.Parser` parses its source in each call, and gives the diagnostics each time. The new file takes the place of the old one with the same name. Go gives the first file again without its diagnostics, also if the source or the syntax is different now. This is a fix of `swift-hcl`.
+- If a file cannot be read, `Parser` gives the same diagnostics as `decode_file`. In Go, `hclparse` has other texts, and does not say why.
+- `Parser.read_file` selects the syntax by the extension. In Go, the caller selects the function for the syntax. `Parser.read_file_as` is the same as that.
+- The body of a file is a `FileBody`, which is a native or a JSON body. `hcl.Merged` can join files of both syntaxes.
+- `DecodedFile` has the source of the file if there are diagnostics about it. Give it to a `DiagnosticWriter` to show the lines. Go gives only the diagnostics.
+- A result has the warnings too. Go drops them if there is no error.
+- The path of a file is a `str`, so a name that is not valid UTF-8 is not possible.
 
 ### Syntax tree
 

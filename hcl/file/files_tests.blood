@@ -1,0 +1,117 @@
+/// The results in hcl/file/testdata/files.tsv. tools/fixtures/hcl_files.go describes
+/// them, and has the same structs.
+namespace hcl.file
+
+@derive(hcl.Decode)
+priv struct FileItem { @hcl.Decode(label) name: str, n: Option<i64> }
+
+@derive(hcl.Decode)
+priv struct FileConfig { foo: str, baz: Option<str>, @hcl.Decode(block, name: "item") items: Vec<FileItem> }
+
+priv fn show_config(c: FileConfig) -> str {
+    let words: Vec<str> = [cty.quoted(c.foo)]
+    if c.baz is .Some(baz) { words.push("baz=${cty.quoted(baz)}") }
+    for item in c.items { words.push("${cty.quoted(item.name)}=${if item.n is .Some(n) { "$n" } else { "none" }}") }
+    std.text.join(words, " ")
+}
+
+priv fn position_text(p: hcl.Pos) -> str { "${p.line}:${p.column}:${p.byte}" }
+
+/// The diagnostics as fileDiagnostics in Go shows them. The names in the rows
+/// leave out the folder.
+priv fn show_problems(d: hcl.Diagnostics, folder: str) -> str {
+    let list: Vec<str> = []
+    for x in d.items {
+        if x.subject is .Some(r) {
+            list.push("${r.filename.replace(folder, "")} ${position_text(r.start)}-${position_text(r.end)}")
+        } else if x.summary == "Unsupported file format" || x.summary == "Configuration file not found" || x.summary == "Failed to read configuration" {
+            list.push("${x.summary}: ${x.detail.replace(folder, "")}")
+        } else {
+            list.push("no place")
+        }
+    }
+    list.sort()
+    "[${std.text.join(list, "; ")}]"
+}
+
+priv fn file_context() -> hcl.EvalContext from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("v", cty.Value.string("from context"))
+    hcl.EvalContext.of(move variables)
+}
+
+/// The last two cells of a row.
+priv fn show_decoded(d: DecodedFile<FileConfig>, folder: str) -> str {
+    // Only a file that was parsed has a source.
+    let has_place = false
+    for x in d.diagnostics.items { if x.subject.is_some() { has_place = true } }
+    if has_place != d.source.is_some() { return "wrong source" }
+    "${show_problems(d.diagnostics, folder)}\t${if d.value is .Some(c) { show_config(c) } else { "none" }}"
+}
+
+/// Writes a file that the user has no permission to read.
+priv fn write_closed(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+}
+
+/// Parses each file, and decodes all of them as one body.
+priv fn show_merged(folder: str, names: str) -> str needs { std.sys.Fs } {
+    let parser = Parser.new()
+    let cells: Vec<str> = []
+    let bodies: Vec<FileBody> = []
+    for name in names.split(" ") {
+        let path = "$folder$name"
+        let is_new = parser.file(path).is_none()
+        let problems = parser.read_file(path)
+        if is_new { cells.push(show_problems(problems, folder)) }
+        if parser.file(path) is .Some(f) { bodies.push(f.body.clone()) }
+    }
+    let d = hcl.decode<FileConfig, hcl.Merged<FileBody>>(hcl.Merged.new<FileBody>(move bodies), file_context())
+    "${std.text.join(cells, " ")}\t${show_problems(d.diagnostics, folder)}\t${if d.value is .Some(c) { show_config(c) } else { "none" }}"
+}
+
+test "files agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/file/testdata/files.tsv")?
+        let temporary = std.r#test.TempDir.with_prefix("hclfile")?
+        defer std.r#test.TempDir.close(move temporary)?
+        let dir = "${temporary.path()}/"
+        let ctx = file_context()
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            let path = "$dir${f[1]}"
+            let (want, got) = match f[0] {
+                "file" => {
+                    std.sys.Fs.write(path, std.text.from_hex(if f[2] == "empty" { "" } else { f[2] })?)?
+                    continue
+                },
+                "closed" => {
+                    write_closed(path, std.text.from_hex(f[2])?)?
+                    continue
+                },
+                "folder" => {
+                    std.sys.Fs.create_dir(path)?
+                    continue
+                },
+                "link" => {
+                    std.sys.Fs.symlink(f[2], path)?
+                    continue
+                },
+                "source" => ("${f[3]}\t${f[4]}", show_decoded(decode<FileConfig>(std.text.from_hex(f[2])?, f[1], ctx), "no folder")),
+                "read" => ("${f[2]}\t${f[3]}", show_decoded(decode_file<FileConfig>(path, ctx), dir)),
+                _ => ("${f[2]}\t${f[3]}\t${f[4]}", show_merged(dir, f[1])),
+            }
+            rows = rows + 1
+            if want != got {
+                wrong = wrong + 1
+                dbg("$line\n GOT $got")
+            }
+        }
+        assert rows > 1400
+        assert wrong == 0
+    }
+}

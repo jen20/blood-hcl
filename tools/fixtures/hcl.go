@@ -53,6 +53,7 @@ func hclFixtures(dir, only string) error {
 		"../ext/testdata/user_functions.tsv":   hclUserFunctions,
 		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
+		"../file/testdata/files.tsv":           hclFiles,
 		"../write/testdata/layouts.tsv":        hclLayouts,
 		"../write/testdata/edits.tsv":          hclEdits(25, 1500),
 	} {

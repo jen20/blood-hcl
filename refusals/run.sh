@@ -1,6 +1,6 @@
 #!/bin/bash
-# Makes sure that the compiler refuses wrong uses of the derives, with the right
-# messages.
+# Makes sure that the compiler refuses wrong uses of the derives, and a use of the
+# file system without permission, with the right messages.
 # Usage: refusals/run.sh
 #
 # A `test` block cannot hold code that the compiler refuses. So each file in this
@@ -39,5 +39,32 @@ for file in "$root"/refusals/*.blood; do
     failed=$((failed + 1))
   fi
 done
+
+# Only a package that permits it can use the package that reads files.
+mkdir hcl/file
+find "$root/hcl/file" -maxdepth 1 -name '*.blood' ! -name '*_tests.blood' -exec cp {} hcl/file/ \;
+echo 'Workspace { members: ["cty", "hcl", "hcl/file", "refused"], toolchain: "0.0.22" }' >workspace.blood
+cat >refused/refused.blood <<'END'
+namespace refused
+
+@derive(hcl.Decode)
+pub struct Config { a: i64 }
+
+pub fn load() -> Config needs { std.sys.Fs } fails { hcl.Diagnostics } { hcl.file.decode_file<Config>("a.hcl", hcl.EvalContext.new()).get()? }
+END
+# Checks the package with this dependency. The output must have the text.
+check_dependency() {
+  echo "Package { name: \"refused\", deps: [Dep { name: \"hcl\" }, $1] }" >refused/package.blood
+  if blood check 2>&1 </dev/null | tee found | grep -qF -- "$2"; then
+    passed=$((passed + 1))
+  else
+    echo "MISSING for the dependency $1: $2"
+    cat found
+    failed=$((failed + 1))
+  fi
+}
+check_dependency 'Dep { name: "hcl.file" }' "dependency 'hcl.file' requires capability .Fs, not granted"
+check_dependency 'Dep { name: "hcl.file", caps: [.Fs] }' "ok: check"
+
 echo "refusals: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

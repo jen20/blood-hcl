@@ -1,0 +1,43 @@
+/// Reads and parses one file.
+namespace hcl.file
+
+/// Parses a source in this syntax. The diagnostics use the file name. This does not
+/// open a file.
+pub fn parse(src: [u8], filename: str, syntax: Syntax) -> hcl.Outcome<FileBody> from {} {
+    match syntax {
+        .Native => {
+            let hcl.Outcome { value, diagnostics } = hcl.parse(src, filename)
+            hcl.Outcome { value: .Native(move value), diagnostics }
+        },
+        .Json => {
+            let hcl.Outcome { value, diagnostics } = hcl.parse_json(src, filename)
+            hcl.Outcome { value: .Json(move value), diagnostics }
+        },
+    }
+}
+
+/// Reads all of a file. If this is not possible, the diagnostic says why, and has
+/// no place.
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { hcl.Diagnostic } {
+    std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { fail file_error("Configuration file not found", "The configuration file $path does not exist.") }
+            // The system opens a folder, and only then refuses to read it.
+            let step = if kind == .IsDir { "read" } else { "open" }
+            fail file_error("Failed to read configuration", "Can't read $path: $step $path: ${reason(kind)}.")
+        }
+    }
+}
+
+/// The text of the system, but as in Go it starts with a small letter.
+priv fn reason(kind: std.sys.IoKind) -> str from {} {
+    let text = kind.message()
+    "${std.text.lower(text[..1])}${text[1..]}"
+}
+
+/// The source with an index, for a [[hcl.DiagnosticWriter]]. `body` is that of the
+/// whole file.
+pub fn source_file(src: [u8], body: FileBody) -> hcl.SourceFile from {} {
+    let file = hcl.SourceFile.new(src)
+    match body { .Native(b) => (move file).with_blocks(b), .Json(b) => (move file).with_json(b.clone()) }
+}

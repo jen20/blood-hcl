@@ -20,7 +20,7 @@ The repository is a workspace. The compiler is pinned to 0.0.22.
 | `cty.stdlib`  | The cty standard library functions                   | `cty`, `regex`            |
 | `cty.msgpack` | MessagePack encoding                                 | `cty`, `msgpack`          |
 | `hcl`         | Native syntax, JSON syntax, diagnostics, decoding    | `cty`                     |
-| `hcl.file`    | Reads a file and selects the parser by extension     | `hcl`                     |
+| `hcl.file`    | Reads a file and selects the parser by extension     | `cty`, `hcl`              |
 | `hcl.write`   | Generates, edits, and formats native syntax          | `cty`, `hcl`              |
 | `hcl.ext`     | Type expressions, dynamic blocks, `try`, `userfunc`  | `cty`, `hcl`              |
 | `hclfmt`      | The formatting command                               | `hcl`, `hcl.write`        |
@@ -170,13 +170,19 @@ For `@derive(hcl.Decode)`, each struct type has one plan. The derive writes thre
 
 The attributes of a struct convert with the trait `cty.Convertible`, which works in both directions. It has a derive too, for objects.
 
-A test cannot hold code that the compiler refuses. The script `refusals/run.sh` thus compiles wrong uses of the two derives, and compares the messages.
+A test cannot hold code that the compiler refuses. The script `refusals/run.sh` thus compiles wrong uses of the two derives, and compares the messages. It also makes sure that a package cannot use `hcl.file` without the permission `.Fs`.
 
 A specification is a flat table of nodes, as an expression is. A node names the nodes in it by their index. A function that puts one specification into another adds a node to the same table. If several specifications become one, the largest table stays where it is, so deep nesting costs no more than flat text.
 
 A value of Blood cannot keep a function. So a specification has the names of functions, and the trait `SpecActions` runs them.
 
 A body can say that its contents are unknown, or give marks for its value. These are methods of `AnyBody` with a default. In Go, they are the interfaces `UnknownBody` and `MarkedBody`. The dynamic blocks need them.
+
+### Files
+
+A body of the native syntax and one of the JSON syntax have different types. The extension of a file is known only at run time, so `hcl.file` joins both in one enum, `FileBody`, which is an `AnyBody` too. Only the body that a caller holds is in the enum. The blocks in it get the enum when a read gives them, so a decode does not change the whole tree first.
+
+A decode takes the body apart, but the text of a diagnostic needs the contents of the file. So a decode with diagnostics parses the source a second time. Without diagnostics, it costs nothing more.
 
 ### Diagnostics
 

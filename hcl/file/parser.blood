@@ -1,0 +1,83 @@
+/// Many files that a program loads together.
+namespace hcl.file
+
+/// A file that was parsed.
+pub struct File {
+    /// The bytes of the file.
+    pub source: Vec<u8>,
+    /// The contents. If the source has errors, these are the parts that could be
+    /// read.
+    pub body: FileBody,
+}
+
+/// Parses files, and keeps them by their names for the text of diagnostics.
+/// [[decode_file]] is simpler for one file.
+///
+/// ```blood
+/// let parser = hcl.file.Parser.new()
+/// let problems = hcl.Diagnostics.new()
+/// let bodies: Vec<hcl.file.FileBody> = []
+/// for path in paths {
+///     problems.items.append_move(move parser.read_file(path).items)
+///     if parser.file(path) is .Some(file) { bodies.push(file.body.clone()) }
+/// }
+/// let module = hcl.Merged.new(move bodies)
+/// ```
+///
+/// Each call parses its source, and gives the diagnostics of that source. The file
+/// then takes the place of an earlier file with the same name, also if it has
+/// errors. If there is nothing to parse, because a file cannot be read or its
+/// extension selects no syntax, the parser keeps the earlier file.
+pub struct Parser { priv files: Map<str, File> }
+
+/// A parser without files.
+pub fn Parser.new() -> Parser { Parser { files: .new() } }
+
+/// Reads the file at the path, and parses it. The extension selects the syntax, as
+/// [[Syntax.of_file]] describes. The path is the name of the file, also in the
+/// diagnostics.
+pub fn Parser.read_file(mut p: Parser, path: str) -> hcl.Diagnostics from {} needs { std.sys.Fs } {
+    let src = read(path) catch { d => { return hcl.Diagnostics { items: [move d] } } }
+    let syntax = Syntax.of_file(path) catch { d => { return hcl.Diagnostics { items: [move d] } } }
+    keep_parsed(mut p, move src, path, syntax)
+}
+
+/// Reads the file at the path, and parses it in this syntax.
+pub fn Parser.read_file_as(mut p: Parser, path: str, syntax: Syntax) -> hcl.Diagnostics from {} needs { std.sys.Fs } {
+    let src = read(path) catch { d => { return hcl.Diagnostics { items: [move d] } } }
+    keep_parsed(mut p, move src, path, syntax)
+}
+
+/// Parses the source of the file with this name. The extension selects the syntax,
+/// as [[Syntax.of_file]] describes.
+pub fn Parser.parse(mut p: Parser, src: [u8], filename: str) -> hcl.Diagnostics from {} {
+    let syntax = Syntax.of_file(filename) catch { d => { return hcl.Diagnostics { items: [move d] } } }
+    p.parse_as(src, filename, syntax)
+}
+
+/// Parses the source of the file with this name in this syntax.
+pub fn Parser.parse_as(mut p: Parser, src: [u8], filename: str, syntax: Syntax) -> hcl.Diagnostics from {} { keep_parsed(mut p, src.to_vec(), filename, syntax) }
+
+priv fn keep_parsed(mut p: Parser, move src: Vec<u8>, filename: str, syntax: Syntax) -> hcl.Diagnostics from {} {
+    let hcl.Outcome { value: body, diagnostics } = parse(src, filename, syntax)
+    p.add(filename, File { source: src, body })
+    diagnostics
+}
+
+/// Keeps a file that was parsed in another way, in the place of any file with the
+/// same name.
+pub fn Parser.add(mut p: Parser, filename: str, move file: File) { p.files.insert(filename[..].clone(), move file) }
+
+/// The last file with this name.
+pub fn Parser.file(p: Parser, filename: str) -> Option<view File> from { p } { p.files.get_view(filename) }
+
+/// The names of the files, in the order in which the parser got them first.
+pub fn Parser.names(p: Parser) -> [str] from { p } { p.files.keys_view() }
+
+/// A writer that can show the source of each file. See [[hcl.DiagnosticWriter]] for
+/// the arguments.
+pub fn Parser.writer(p: Parser, width: Option<u64>, color: bool) -> hcl.DiagnosticWriter from {} {
+    let out = hcl.DiagnosticWriter.new(width, color)
+    for name in p.names() { if p.file(name) is .Some(f) { out.add(name, source_file(f.source, f.body)) } }
+    out
+}

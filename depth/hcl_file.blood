@@ -1,0 +1,174 @@
+/// Files in both syntaxes: decodes, reads with a schema, and a parser that keeps
+/// them.
+namespace depth.hcl_file
+
+priv const OPERATIONS: [str; 9] = ["decode", "wrong", "syntax", "file", "content", "partial", "attributes", "parser", "merged"]
+
+@derive(hcl.Decode)
+priv struct Tree { v: i64, @hcl.Decode(block, name: "b") all: Vec<Tree> }
+
+@derive(hcl.Decode)
+priv struct Keeper { @hcl.Decode(block, name: "b") all: Vec<Keeper>, @hcl.Decode(remain) rest: hcl.KeptBody }
+
+priv fn all_checks() -> Vec<str> {
+    let out: Vec<str> = []
+    for syntax in ["hcl", "json"] {
+        for operation in OPERATIONS { out.push("${operation}_$syntax") }
+        out.push("kept_$syntax")
+        out.push("wide_$syntax")
+        out.push("many_$syntax")
+    }
+    out.push("both")
+    out
+}
+
+/// `n` blocks in each other. The last one has the value for `v`.
+priv fn source_of(syntax: str, value: str, n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    let is_json = syntax == "json"
+    if is_json { src.push_str("{\"v\": 1") } else { src.push_str("v = 1\n") }
+    for i in 0..n {
+        let v = if i + 1 == n { value } else { "1" }
+        src.push_str(if is_json { ", \"b\": {\"v\": $v" } else { "b {\nv = $v\n" })
+    }
+    for _ in 0..n { src.push_str(if is_json { "}" } else { "}\n" }) }
+    if is_json { src.push_str("}") }
+    src
+}
+
+/// `n` blocks after each other.
+priv fn wide_source(syntax: str, n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    if syntax == "json" {
+        src.push_str("{\"v\": 1, \"b\": [{\"v\": 0}")
+        for i in 1..n { src.push_str(", {\"v\": $i}") }
+        src.push_str("]}")
+    } else {
+        src.push_str("v = 1\n")
+        for i in 0..n { src.push_str("b {\nv = $i\n}\n") }
+    }
+    src
+}
+
+/// The number of levels of a tree. It takes the tree apart.
+priv fn levels(move root: Tree) -> u64 {
+    let n: u64 = 0
+    let work: Vec<Tree> = [move root]
+    while (try work.pop()) is .Ok(t) {
+        n = n + 1
+        let Tree { all, .. } = move t
+        for x in move all { work.push(move x) }
+    }
+    n
+}
+
+priv fn schema() -> hcl.BodySchema {
+    let attributes: Vec<hcl.AttributeSchema> = [hcl.AttributeSchema { name: "v", required: true }]
+    let blocks: Vec<hcl.BlockSchema> = [hcl.BlockSchema { type_name: "b", label_names: [] }]
+    hcl.BodySchema { attributes, blocks }
+}
+
+/// Reads all the levels, and counts them.
+priv fn read_levels(move body: hcl.file.FileBody, partial: bool) -> u64 {
+    let wanted = schema()
+    let n: u64 = 0
+    let work: Vec<hcl.file.FileBody> = [move body]
+    while (try work.pop()) is .Ok(b) {
+        n = n + 1
+        if !b.missing_item_range().is_some() || b.is_unknown() { return 0 }
+        if partial {
+            let hcl.Outcome { value: hcl.Partial { content, .. }, .. } = hcl.file.FileBody.partial_content(move b, wanted)
+            let hcl.Content { blocks, .. } = move content
+            for x in move blocks { work.push(x.body) }
+        } else {
+            let hcl.Outcome { value: hcl.Content { blocks, .. }, .. } = hcl.file.FileBody.content(move b, wanted)
+            for x in move blocks { work.push(x.body) }
+        }
+    }
+    n
+}
+
+priv fn parsed(syntax: str, kind: hcl.file.Syntax, n: u64) -> hcl.file.FileBody {
+    let hcl.Outcome { value, .. } = hcl.file.parse(source_of(syntax, "1", n), "f", kind)
+    move value
+}
+
+/// The rest of the body without `v`.
+priv fn without_attribute(move body: hcl.file.FileBody) -> hcl.file.FileBody {
+    let hcl.BodySchema { attributes, .. } = schema()
+    let hcl.Outcome { value: hcl.Partial { rest, .. }, .. } = hcl.file.FileBody.partial_content(move body, hcl.BodySchema { attributes, blocks: [] })
+    move rest
+}
+
+priv fn check(check_name: str, n: u64) -> bool {
+    let none = hcl.EvalContext.new()
+    if check_name == "both" {
+        let parts: Vec<hcl.file.FileBody> = [parsed("hcl", .Native, 0)]
+        for syntax in ["hcl", "json"] {
+            let kind = hcl.file.Syntax.of_file("f.$syntax") ?? { return false }
+            parts.push(without_attribute(parsed(syntax, kind, n)))
+        }
+        return levels(hcl.decode<Tree, hcl.Merged<hcl.file.FileBody>>(hcl.Merged.new(move parts), none).get() ?? { return false }) == n * 2 + 1
+    }
+    let words = check_name.split("_")
+    let (operation, syntax) = (words[0].clone(), words[1].clone())
+    let name = "f.$syntax"
+    let kind = hcl.file.Syntax.of_file(name) ?? { return false }
+    match operation {
+        "decode" => levels(hcl.file.decode<Tree>(source_of(syntax, "1", n), name, none).get() ?? { return false }) == n + 1,
+        "wrong" => {
+            let d = hcl.file.decode<Tree>(source_of(syntax, "true", n), name, none)
+            d.value.is_none() && d.diagnostics.items.len() == 1 && d.source.is_some()
+        },
+        "syntax" => {
+            // The last bytes are not there, so each level has no end.
+            let src = source_of(syntax, "1", n)
+            src.truncate(src.len() - n)
+            let d = hcl.file.decode<Tree>(src, name, none)
+            d.value.is_none() && d.source.is_some()
+        },
+        "file" => {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.write(name, source_of(syntax, "1", n)) ?? { return false }
+                levels(hcl.file.decode_file<Tree>(name, none).get() ?? { return false }) == n + 1
+            }
+        },
+        "content" => read_levels(parsed(syntax, kind, n), false) == n + 1,
+        "partial" => read_levels(parsed(syntax, kind, n), true) == n + 1,
+        "attributes" => hcl.file.FileBody.just_attributes(parsed(syntax, kind, n)).value.len() > 0,
+        "parser" => {
+            let parser = hcl.file.Parser.new()
+            let src = source_of(syntax, "1", n)
+            let first = parser.parse(src, name).items.len()
+            let again = parser.parse_as(src, name, kind).items.len()
+            let _ = parser.writer(.None, false)
+            let copy = (parser.file(name) ?? { return false }).body.clone()
+            first == 0 && again == 0 && levels(hcl.decode<Tree, hcl.file.FileBody>(move copy, none).get() ?? { return false }) == n + 1
+        },
+        "merged" => {
+            let body = parsed(syntax, kind, n)
+            let bodies: Vec<hcl.file.FileBody> = [body.clone(), move body]
+            // Both have a value for `v`.
+            hcl.decode<Tree, hcl.Merged<hcl.file.FileBody>>(hcl.Merged.new(move bodies), none).diagnostics.items.len() == 1
+        },
+        "kept" => {
+            let hcl.file.DecodedFile { value, kept, .. } = hcl.file.decode<Keeper>(source_of(syntax, "1", n), name, none)
+            let made = value ?? { return false }
+            hcl.file.FileBody.just_attributes(kept.take(made.rest) ?? { return false }).value.len() == 1
+        },
+        "wide" => {
+            let made = hcl.file.decode<Tree>(wide_source(syntax, n), name, none).get() ?? { return false }
+            made.all.len() == n && made.all[n - 1].v.to_u64() == n - 1
+        },
+        _ => {
+            // Many files, with the same names again.
+            let parser = hcl.file.Parser.new()
+            let src = source_of(syntax, "1", 0)
+            for i in 0..n / 4 { if parser.parse(src, "${i % (n / 8 + 1)}.$syntax").has_errors() { return false } }
+            let _ = parser.writer(.None, false)
+            parser.names().len() == n / 8 + 1
+        },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(all_checks(), check) } }

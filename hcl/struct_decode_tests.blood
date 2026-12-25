@@ -133,3 +133,73 @@ test "a struct gives the schema of its body" {
     assert !inner.is_partial && show_schema(inner.schema) == "host;note;port!;backup:kind;check:kind"
     assert !implied_schema<Tree>().is_partial && show_schema(implied_schema<Tree>().schema) == "value;child:;next:"
 }
+
+@derive(Decode)
+priv struct Held { a: Option<i64>, @hcl.Decode(remain) rest: Map<str, Expression> }
+
+@derive(Decode)
+priv struct Holders {
+    @hcl.Decode(block, name: "b") all: Vec<Held>,
+    @hcl.Decode(block) one: Option<Held>,
+    @hcl.Decode(block, name: "tree") trees: Vec<TreeOfRest>,
+    @hcl.Decode(remain) rest: Map<str, Expression>,
+}
+
+@derive(Decode)
+priv struct TreeOfRest { @hcl.Decode(block, name: "tree") all: Vec<TreeOfRest>, @hcl.Decode(remain) rest: Map<str, Expression> }
+
+/// The messages for a body in which [[TestBody]] finds marks and unknown bodies.
+priv fn held(source: str) -> Vec<str> from {} {
+    let d = decode<Holders, TestBody>(TestBody { inner: config(source) }, EvalContext.new())
+    if d.value.is_some() == d.diagnostics.has_errors() { return ["wrong"] }
+    messages(d.diagnostics)
+}
+
+priv const MARKED_BODY: str = "Unsuitable body: The body must not have marks."
+
+priv const UNKNOWN_BODY: str = "Unsuitable body: The body must be known."
+
+test "a struct does not decode from a body with marks or an unknown body" {
+    assert held("b {\n  a = 1\n}\none {}\ntree {}\n").len() == 0
+    assert held("b {\n  a = 1\n}\nb {\n  marked = 1\n}\n") == ["4: $MARKED_BODY"]
+    assert held("b {\n  unknown = 1\n}\none {\n  marked = 1\n}\n") == ["1: $UNKNOWN_BODY", "4: $MARKED_BODY"]
+    // The body of the caller, whose place is that of a missing item.
+    assert held("unknown = 1\n") == ["1: $UNKNOWN_BODY"]
+    assert held("marked = 1\n") == ["1: $MARKED_BODY"]
+    // At any depth, but only once for the bodies in each other.
+    assert held("tree {\n  tree {\n    tree {\n      marked = 1\n    }\n  }\n}\n") == ["3: $MARKED_BODY"]
+    assert held("tree {\n  unknown = 1\n  tree {\n    unknown = 1\n  }\n}\n") == ["1: $UNKNOWN_BODY"]
+    // The other errors are there too.
+    let both = held("b {\n  marked = 1\n  a = []\n}\n")
+    assert both.len() == 2 && both[0] == "1: $MARKED_BODY" && both[1].starts_with("3: Unsuitable value type: Unsuitable value: number required")
+}
+
+test "the attributes of a body with marks or an unknown body do not decode" {
+    for row in [("marked = 1\n", "1: $MARKED_BODY"), ("unknown = 1\n", "1: $UNKNOWN_BODY")] {
+        let (source, want) = row
+        let one = decode_attributes<i64, TestBody>(TestBody { inner: config(source) }, EvalContext.new())
+        assert one.value.is_none() && messages(one.diagnostics) == [want.clone()]
+        // One of several merged bodies.
+        let parts: Vec<TestBody> = [TestBody { inner: config("a = 1\n") }, TestBody { inner: config(source) }]
+        let merged = decode_attributes<i64, Merged<TestBody>>(Merged.new(move parts), EvalContext.new())
+        assert merged.value.is_none() && messages(merged.diagnostics) == [want.clone()]
+    }
+}
+
+@derive(Decode)
+priv struct Listing { list: Option<Vec<i64>>, @hcl.Decode(block) inner: Vec<Listing>, @hcl.Decode(remain) rest: Map<str, Expression> }
+
+/// The last message for a list with a wrong element.
+priv fn last_reason(source: str) -> str {
+    let d = decode<Listing, TestBody>(TestBody { inner: config(source) }, EvalContext.new())
+    let all = messages(d.diagnostics)
+    if all.len() == 0 { "none" } else { all[all.len() - 1].clone() }
+}
+
+test "a diagnostic does not have parts of the values in a body with marks" {
+    let hidden = "Unsuitable value type: Unsuitable value: list of number required."
+    let plain = last_reason("inner {\n  list = [\"x\"]\n}\n")
+    assert plain.starts_with("2: Unsuitable value type") && plain != "2: $hidden"
+    assert last_reason("marked = 1\nlist = [\"x\"]\n") == "2: $hidden"
+    assert last_reason("inner {\n  marked = 1\n  inner {\n    list = [\"x\"]\n  }\n}\n") == "4: $hidden"
+}

@@ -1,0 +1,80 @@
+namespace cty
+
+/// The characters in a column of the conformance test, such as `0044 0307`.
+priv fn column(s: str) -> str fails { std.Malformed } {
+    let out = ""
+    for hex in s.split(" ") {
+        let c: u32 = 0
+        for b in std.bytes.of_str(hex) {
+            let digit = if b >= 65 { b - 55 } else { b - 48 }
+            if digit > 15 { fail std.Malformed { at: 0 } }
+            c = c * 16 + digit.to_u32()
+        }
+        out.push_scalar(c)
+    }
+    out
+}
+
+test "NFC passes the Unicode conformance test" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("cty/testdata/nfc_conformance.txt")?
+        let cases: u64 = 0
+        let part_one = false
+        let seen = Set.new<str>()
+        for line in text.lines() {
+            if line.starts_with("@") { part_one = line.starts_with("@Part1") }
+            if line.is_empty() || line.starts_with("#") || line.starts_with("@") { continue }
+            let f = line.split(";")
+            let source = column(f[0])?
+            let nfc = column(f[1])?
+            let nfkc = column(f[3])?
+            assert normalize(source) == nfc
+            assert normalize(nfc) == nfc
+            assert normalize(column(f[2])?) == nfc
+            assert normalize(nfkc) == nfkc
+            assert normalize(column(f[4])?) == nfkc
+            if part_one { seen.insert(move source) }
+            cases = cases + 1
+        }
+        assert cases > 19000
+        // The normal form of a character that part 1 leaves out is the character.
+        assert seen.len() > 16000
+        for c in 0u32..0x110000 {
+            if c >= 0xD800 && c <= 0xDFFF { continue }
+            let s = std.text.from_scalar(c)
+            if !seen.contains(s) { assert normalize(s) == s }
+        }
+    }
+}
+
+test "text matches go-cty: normal form, joiners and invalid UTF-8" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("cty/testdata/primitives.tsv")?
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] != "text" { continue }
+            rows = rows + 1
+            let got = std.text.to_hex(std.bytes.of_str(normalize_bytes(std.text.from_hex(f[1])?)))
+            if got != f[2] {
+                wrong = wrong + 1
+                dbg("${f[1]}: got $got, want ${f[2]}")
+            }
+        }
+        assert wrong == 0
+        assert rows > 3000
+    }
+}
+
+test "a mark does not move past a character that blocks it, and only equivalent text composes" {
+    // The normalization of Go changes these two.
+    assert normalize("s\u{B3E}\u{307}\u{F73}") == "s\u{B3E}\u{F71}\u{F72}\u{307}"
+    assert normalize("\u{10041}\u{300}") == "\u{10041}\u{300}"
+}
+
+test "a million marks in sequence take linear time" {
+    let s = std.text.repeat("\u{300}\u{316}", 500000)
+    // Each 30 marks get one joiner of two bytes.
+    assert normalize(s).len() == s.len() + 2 * 33333
+}

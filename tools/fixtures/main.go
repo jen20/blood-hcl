@@ -2,10 +2,14 @@
 // with. Run it from the root of the repository:
 //
 //	nix develop .#fixtures -c go -C tools/fixtures run . ../../cty/testdata
+//
+// With the flag -nfc it writes the tables for Unicode normalization and their
+// test data instead. It downloads the test data from unicode.org.
 package main
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
 	"log"
 	"math"
@@ -19,11 +23,26 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: fixtures DIR")
+	tables := flag.Bool("nfc", false, "write the tables for Unicode normalization and their test data")
+	flag.Parse()
+	if flag.NArg() != 1 {
+		log.Fatal("usage: fixtures [-nfc] DIR")
 	}
-	if err := numbers(filepath.Join(os.Args[1], "numbers.tsv")); err != nil {
-		log.Fatal(err)
+	dir := flag.Arg(0)
+	if *tables {
+		if err := nfc(dir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	// Each area writes its own file.
+	for name, write := range map[string]func(path string) error{
+		"numbers.tsv":    numbers,
+		"primitives.tsv": primitives,
+	} {
+		if err := write(filepath.Join(dir, name)); err != nil {
+			log.Fatal(err)
+		}
 	}
 }
 

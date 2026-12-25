@@ -1,0 +1,198 @@
+/// Text in Normalization Form C (NFC), the standard composed form of Unicode.
+namespace cty
+
+/// Go inserts U+034F after this many combining characters in sequence, so that
+/// a program can normalize text in small parts.
+priv const MAX_MARKS: u64 = 30
+priv const JOINER: u32 = 0x34F
+
+/// The replacement for each byte that is not valid UTF-8.
+priv const REPLACEMENT: std.text.Char = 0xFFFD
+
+/// Hangul syllables compose by arithmetic, so they are not in the tables.
+priv const HANGUL_FIRST: u32 = 0xAC00
+priv const HANGUL_LAST: u32 = 0xD7A3
+priv const HANGUL_L: u32 = 0x1100
+priv const HANGUL_V: u32 = 0x1161
+priv const HANGUL_T: u32 = 0x11A7
+priv const HANGUL_L_COUNT: u32 = 19
+priv const HANGUL_V_COUNT: u32 = 21
+priv const HANGUL_T_COUNT: u32 = 28
+
+/// The properties of a character that normalization uses.
+@derive(Copy)
+priv struct NfcProperties {
+    /// The canonical combining class: zero for a character that starts a
+    /// sequence, and otherwise the key that orders the marks after it.
+    class: u8,
+    /// How many combining characters it adds to the sequence before it, and
+    /// how many it begins a new sequence with.
+    lead: u64,
+    trail: u64,
+    /// Whether it can combine with a character before it.
+    backward: bool,
+    /// Whether its own normal form is different.
+    changes: bool,
+    /// The place of its decomposition in NFC_DECOMPOSED.
+    from: u64,
+    len: u64,
+}
+
+@derive(Copy)
+priv struct NfcCharacter { c: u32, class: u8 }
+
+priv fn nfc_record(c: u32) -> NfcProperties {
+    let block = std.num.min((c >> 7).to_u64(), NFC_BLOCKS.len() - 1)
+    let r = NFC_RECORDS[NFC_INDEX[NFC_BLOCKS[block].to_u64() * 128 + (c & 127).to_u64()].to_u64()]
+    NfcProperties {
+        class: (r & 255).to_u8(),
+        lead: ((r >> 8) & 3).to_u64(),
+        trail: ((r >> 10) & 3).to_u64(),
+        backward: (r >> 12) & 1 == 1,
+        changes: (r >> 13) & 1 == 1,
+        len: ((r >> 14) & 7).to_u64(),
+        from: (r >> 17).to_u64(),
+    }
+}
+
+/// The text in NFC, as cty holds all strings. A sequence of more than 30
+/// combining characters gets a U+034F after each 30, as in Go.
+pub fn normalize(s: str) -> str {
+    let from = nfc_prefix(s)
+    if from == s.len() { return s.clone() }
+    let out = s[..from].clone()
+    // One character that starts a sequence, and those that combine with it.
+    let part = Vec.new<NfcCharacter>()
+    let marks: u64 = 0
+    let at = from
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        at = at + d.len
+        let p = nfc_record(d.c)
+        if p.lead == 0 {
+            nfc_flush(mut part, mut out)
+            marks = p.trail
+        } else if marks + p.lead > MAX_MARKS {
+            part.push(NfcCharacter { c: JOINER, class: 0 })
+            nfc_flush(mut part, mut out)
+            marks = p.lead
+        } else {
+            marks = marks + p.lead
+        }
+        nfc_decompose(d.c, p, mut part)
+    }
+    nfc_flush(mut part, mut out)
+    out
+}
+
+/// The text of some bytes, in NFC. Each byte that is not part of valid UTF-8
+/// becomes U+FFFD, as when Go writes such a string as JSON.
+pub fn normalize_bytes(bytes: [u8]) -> str {
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(s) { return normalize(s) }
+    let out = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = try { std.bytes.decode_utf8_at(bytes, at)? } catch { std.Malformed { .. } => std.text.Decoded { c: REPLACEMENT, len: 1 } }
+        out.push_scalar(c.c)
+        at = at + c.len
+    }
+    normalize(out)
+}
+
+/// The length of a prefix that is in NFC, and that no later text can change.
+/// It is the length of `s` if all of `s` is in NFC.
+priv fn nfc_prefix(s: str) -> u64 {
+    let start: u64 = 0
+    let marks: u64 = 0
+    let class: u8 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let p = nfc_record(d.c)
+        if p.lead == 0 {
+            start = at
+            marks = p.trail
+        } else {
+            marks = marks + p.lead
+            if marks > MAX_MARKS || p.class < class { return start }
+        }
+        if p.changes || p.backward { return start }
+        class = p.class
+        at = at + d.len
+    }
+    at
+}
+
+/// Adds the decomposition of `c` to `part`, with the marks in order.
+priv fn nfc_decompose(c: u32, p: NfcProperties, mut part: Vec<NfcCharacter>) {
+    if c >= HANGUL_FIRST && c <= HANGUL_LAST {
+        let i = c - HANGUL_FIRST
+        let t = i % HANGUL_T_COUNT
+        let lv = i / HANGUL_T_COUNT
+        part.push(NfcCharacter { c: HANGUL_L + lv / HANGUL_V_COUNT, class: 0 })
+        part.push(NfcCharacter { c: HANGUL_V + lv % HANGUL_V_COUNT, class: 0 })
+        if t != 0 { part.push(NfcCharacter { c: HANGUL_T + t, class: 0 }) }
+        return
+    }
+    if p.len == 0 { nfc_insert(NfcCharacter { c, class: p.class }, mut part) }
+    for i in 0..p.len {
+        let x = NFC_DECOMPOSED[p.from + i]
+        nfc_insert(NfcCharacter { c: x, class: nfc_record(x).class }, mut part)
+    }
+}
+
+/// Puts a mark after those of the same or a lower class. The limit on the
+/// marks also limits the time that this takes.
+priv fn nfc_insert(x: NfcCharacter, mut part: Vec<NfcCharacter>) {
+    part.push(x)
+    if x.class == 0 { return }
+    let i = part.len() - 1
+    while i > 0 && part[i - 1].class > x.class {
+        part[i] = part[i - 1]
+        i = i - 1
+    }
+    part[i] = x
+}
+
+/// Composes the characters of `part`, writes them, and makes `part` empty.
+priv fn nfc_flush(mut part: Vec<NfcCharacter>, mut out: str) {
+    // The place of the last character with class zero, if there is one.
+    let start: Option<u64> = .None
+    let kept: u64 = 0
+    for i in 0..part.len() {
+        let x = part[i]
+        if start is .Some(s) {
+            // A character between the two blocks them, unless its class is lower.
+            let blocked = kept - 1 != s && (part[kept - 1].class == 0 || part[kept - 1].class >= x.class)
+            if !blocked {
+                if nfc_compose(part[s].c, x.c) is .Some(c) {
+                    part[s] = NfcCharacter { c, class: 0 }
+                    continue
+                }
+            }
+        }
+        if x.class == 0 { start = .Some(kept) }
+        part[kept] = x
+        kept = kept + 1
+    }
+    for i in 0..kept { out.push_scalar(part[i].c) }
+    part.clear()
+}
+
+/// The single character that is equivalent to `a` and then `b`.
+priv fn nfc_compose(a: u32, b: u32) -> Option<u32> {
+    if a >= HANGUL_L && a < HANGUL_L + HANGUL_L_COUNT && b >= HANGUL_V && b < HANGUL_V + HANGUL_V_COUNT {
+        return .Some(HANGUL_FIRST + ((a - HANGUL_L) * HANGUL_V_COUNT + b - HANGUL_V) * HANGUL_T_COUNT)
+    }
+    if a >= HANGUL_FIRST && a <= HANGUL_LAST && b > HANGUL_T && b < HANGUL_T + HANGUL_T_COUNT {
+        return if (a - HANGUL_FIRST) % HANGUL_T_COUNT == 0 { .Some(a + b - HANGUL_T) } else { .None }
+    }
+    let key = (a.to_u64() << 21) | b.to_u64()
+    let lo: u64 = 0
+    let hi = NFC_PAIRS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if NFC_PAIRS[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < NFC_PAIRS.len() && NFC_PAIRS[lo] == key { .Some(NFC_COMPOSED[lo]) } else { .None }
+}

@@ -9,16 +9,16 @@ priv const CHECKS: [str; 14] = [
 /// The layers of a deep type or value. A chain has one kind only, and a mix has
 /// a different kind at each level.
 @derive(Copy, Eq)
-priv enum Layers { List, Map, Set, Tuple, Object, Mix }
+pub enum Layers { List, Map, Set, Tuple, Object, Mix }
 
-priv const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
+pub const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
 
 priv fn layer_at(layers: Layers, i: u64) -> Layers {
     if layers != .Mix { return layers }
     match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
 }
 
-priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
+pub fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
     let t = move leaf
     for i in 0..depth {
         t = match layer_at(layers, i) {
@@ -33,7 +33,7 @@ priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
 }
 
 /// A value of the type that [[deep_type]] gives.
-priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+pub fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
     let v = move leaf
     for i in 0..depth {
         v = match layer_at(layers, i) {

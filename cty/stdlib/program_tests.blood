@@ -1,269 +1,5 @@
-/// What the tests of the library share: programs that describe values, and the
-/// comparison of calls with go-cty. The programs are those of
-/// tools/fixtures/containers.go, and a copy of the code in the tests of `cty`,
-/// because a package cannot use the private tests of another one.
+/// The comparison of a set of functions with go-cty.
 namespace cty.stdlib
-
-/// Runs the programs of containers.tsv. tools/fixtures/containers.go describes
-/// their words.
-priv struct Machine { types: Vec<cty.Type>, values: Vec<cty.Value> }
-
-priv fn names_in(move list: str) -> Vec<str> { if list == "" { [] } else { list.split(",") } }
-
-priv fn Machine.pop_type(mut m: Machine) -> cty.Type { m.types.pop() ?? cty.Type.Dynamic }
-
-priv fn Machine.pop_types(mut m: Machine, n: u64) -> Vec<cty.Type> {
-    let out: Vec<cty.Type> = []
-    for _ in 0..n { out.push(m.pop_type()) }
-    out.reverse()
-    out
-}
-
-priv fn Machine.step(mut m: Machine, word: str) fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
-    if word == "string" { m.types.push(cty.Type.String); return }
-    if word == "number" { m.types.push(cty.Type.Number); return }
-    if word == "bool" { m.types.push(cty.Type.Bool); return }
-    if word == "dynamic" { m.types.push(cty.Type.Dynamic); return }
-    if word == "list" { let e = m.pop_type(); m.types.push(cty.Type.List(move e)); return }
-    if word == "map" { let e = m.pop_type(); m.types.push(cty.Type.Map(move e)); return }
-    if word == "set" { let e = m.pop_type(); m.types.push(cty.Type.Set(move e)); return }
-    if word.starts_with("capsule/") { m.types.push(.Capsule(word[8..].clone())); return }
-    if word.starts_with("tuple/") {
-        let types = m.pop_types(std.num.parse_u64(word[6..])?)
-        m.types.push(cty.Type.Tuple(move types))
-        return
-    }
-    if word.starts_with("object/") {
-        let names = names_in(word[7..].clone())
-        let types = m.pop_types(names.len())
-        let pairs: Vec<(str, cty.Type)> = []
-        let optional: Vec<str> = []
-        for ty in move types {
-            let name = names[pairs.len()].clone()
-            if name.ends_with("?") {
-                name = name[..name.len() - 1].clone()
-                optional.push(name.clone())
-            }
-            pairs.push((move name, move ty))
-        }
-        m.types.push(cty.Type.object_with_optional(move pairs, optional)?)
-        return
-    }
-    m.values.push(m.value_for(word)?)
-}
-
-priv fn Machine.pop_values(mut m: Machine, n: u64) -> Vec<cty.Value> {
-    let out: Vec<cty.Value> = []
-    for _ in 0..n { out.push(m.values.pop() ?? cty.Value.null(.Dynamic)) }
-    out.reverse()
-    out
-}
-
-priv fn Machine.pop_pairs(mut m: Machine, names: Vec<str>) -> Vec<(str, cty.Value)> {
-    let out: Vec<(str, cty.Value)> = []
-    let values = m.pop_values(names.len())
-    for v in move values { out.push((names[out.len()].clone(), move v)) }
-    out
-}
-
-/// The value that a word makes, from the values and types before it.
-priv fn Machine.value_for(mut m: Machine, word: str) -> cty.Value fails { std.Malformed, std.Overflow, cty.NotANumber, cty.ElementsError } {
-    if word == "true" || word == "false" { return cty.Value.bool(word == "true") }
-    if word == "null" { return cty.Value.null(m.pop_type()) }
-    if word == "unknown" { return cty.Value.unknown(m.pop_type()) }
-    if word == "notnull" { return refined(cty.Value.unknown(m.pop_type()), "set") ?? { fail std.Malformed { at: 0 } } }
-    if is_refine_word(word) { return refined(m.values.pop() ?? cty.Value.null(.Dynamic), word) ?? { fail std.Malformed { at: 0 } } }
-    if word == "emptylist" { return cty.Value.list_of(m.pop_type(), [])? }
-    if word == "emptymap" { return cty.Value.map_of(m.pop_type(), [])? }
-    if word == "emptyset" { return cty.Value.set_of(m.pop_type(), [])? }
-    if word.starts_with("#") { return cty.Value.set(m.pop_values(std.num.parse_u64(word[1..])?))? }
-    if word.starts_with("x:") { return cty.Value.string_from_bytes(bytes_of_hex(word[2..])?) }
-    if word.starts_with("mark/") { return (m.values.pop() ?? cty.Value.null(.Dynamic)).with_mark(word[5..]) }
-    if word.starts_with("s:") { return cty.Value.string(word[2..].clone()) }
-    if word.starts_with("c:") {
-        let parts = word.split(":")
-        return cty.Value.capsule(parts[1].clone(), std.num.parse_u64(parts[2])?)
-    }
-    if word.starts_with("n:") { return cty.Value.number(cty.Number.parse(word[2..])?) }
-    let inner = word[1..word.len() - 1].clone()
-    if word.starts_with("[") { return cty.Value.list(m.pop_values(std.num.parse_u64(inner)?))? }
-    if word.starts_with("(") { return cty.Value.tuple(m.pop_values(std.num.parse_u64(inner)?)) }
-    let names = names_in(move inner)
-    if word.starts_with("{") { return cty.Value.map(m.pop_pairs(names))? }
-    if word.starts_with("<") { return cty.Value.object(m.pop_pairs(names)) }
-    fail std.Malformed { at: 0 }
-}
-
-priv fn value_of_program(program: str) -> cty.Value fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
-    let m = Machine { types: [], values: [] }
-    for word in program.split(" ") { m.step(word)? }
-    m.values.pop() ?? { fail std.Malformed { at: 0 } }
-}
-
-priv fn type_of_program(program: str) -> cty.Type fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
-    let m = Machine { types: [], values: [] }
-    for word in program.split(" ") { m.step(word)? }
-    m.pop_type()
-}
-
-/// The words in reverse order.
-priv fn program_of(move words: Vec<str>) -> str {
-    words.reverse()
-    std.text.join(words, " ")
-}
-
-@derive(Copy)
-priv struct TypeAt { ty: view cty.Type }
-
-priv fn push_type_words(root: cty.Type, mut words: Vec<str>) {
-    let steps: Vec<TypeAt> = [TypeAt { ty: root }]
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        words.push(type_word(step.ty))
-        push_types_at(step.ty, mut steps)
-    }
-}
-
-priv fn push_types_at(t: cty.Type, mut steps: Vec<TypeAt>) from { steps, t } {
-    if t.element_type() is .Some(e) { steps.push(TypeAt { ty: e }) }
-    if t is .Tuple(types) { for e in types { steps.push(TypeAt { ty: e }) } }
-    if t.attribute_types() is .Some(types) { for e in types { steps.push(TypeAt { ty: e }) } }
-}
-
-priv fn type_word(t: cty.Type) -> str {
-    if t is .List(_) { return "list" }
-    if t is .Map(_) { return "map" }
-    if t is .Set(_) { return "set" }
-    if t is .Tuple(types) { return "tuple/${types.len()}" }
-    if t is .Capsule(name) { return "capsule/$name" }
-    let .Some(names) = t.attribute_names() else { return t.name() }
-    let marked: Vec<str> = []
-    for name in names { marked.push(if t.is_optional(name) { "$name?" } else { name.clone() }) }
-    "object/${std.text.join(marked, ",")}"
-}
-
-/// A program that builds the type.
-priv fn program_for_type(t: cty.Type) -> str {
-    let words: Vec<str> = []
-    push_type_words(t, mut words)
-    program_of(move words)
-}
-
-priv fn hex_of(bytes: [u8]) -> str {
-    let out = ""
-    for b in bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
-    out
-}
-
-priv fn bytes_of_hex(digits: str) -> Vec<u8> fails { std.Malformed } {
-    let out: Vec<u8> = []
-    let _ = out.push_hex_decoded(digits)?
-    out
-}
-
-/// The word for a string. stringWord in tools/fixtures/containers.go has the
-/// same rule.
-priv fn string_word(s: str) -> str {
-    let bytes: [u8] = s
-    for b in bytes { if b <= 32 || b == 127 || b == 194 || b >= 196 { return "x:${hex_of(bytes)}" } }
-    "s:$s"
-}
-
-/// The word for a value, and whether it needs the program for `of` before it.
-priv fn value_word(move v: cty.ValueView) -> (str, bool) fails { cty.TooManyDigits, cty.Error } {
-    if v.is_null() { return ("null", true) }
-    if !v.is_known() { return ("${if v.is_definitely_not_null() { "notnull" } else { "unknown" }}${refinement_words(v)?}", true) }
-    if (try v.as_str()) is .Ok(s) { return (string_word(s), false) }
-    if (try v.as_number()) is .Ok(n) { return ("n:${n.to_text()?}", false) }
-    if (try v.as_bool()) is .Ok(b) { return ("$b", false) }
-    let .Some(ty) = v.known_type() else { return ("?", false) }
-    if ty is .Capsule(name) { return ("c:$name:${v.as_capsule(name)?}", false) }
-    let n = v.count()?
-    let names: Vec<str> = []
-    if ty is .Map(_) || ty.is_object() { for i in 0..n { names.push(v.key_at(i)?.as_str()?.to_owned()) } }
-    let list = std.text.join(names, ",")
-    if ty is .Tuple(_) { return ("($n)", false) }
-    if ty.is_object() { return ("<$list>", false) }
-    if ty is .Set(_) { return if n == 0 { ("emptyset", true) } else { ("#$n", false) } }
-    if n == 0 { return (if ty is .Map(_) { "emptymap" } else { "emptylist" }, true) }
-    (if ty is .Map(_) { "{$list}" } else { "[$n]" }, false)
-}
-
-/// Adds the words of the type that a word such as "null" needs.
-priv fn push_types_of(move v: cty.ValueView, mut words: Vec<str>) {
-    let .Some(ty) = v.known_type() else { words.push("dynamic"); return }
-    if v.is_known() && !v.is_null() {
-        if ty.element_type() is .Some(e) { push_type_words(e, mut words) }
-    } else { push_type_words(ty, mut words) }
-}
-
-/// A program that builds the value. It reads the value only through its views.
-priv fn program_for(root: cty.ValueView) -> str fails { cty.TooManyDigits, cty.Error } {
-    let words: Vec<str> = []
-    let steps: Vec<cty.ValueView> = [root]
-    while steps.len() > 0 {
-        let marked = steps.pop() ?? { break }
-        // The words are in reverse order, and so are the marks.
-        let marks = cty.Marks.new()
-        let v = marked.unmark(mut marks)
-        let names = marks.names()
-        for i in 0..names.len() { words.push("mark/${names[names.len() - 1 - i]}") }
-        let (word, needs_type) = value_word(v)?
-        words.push(move word)
-        if needs_type { push_types_of(v, mut words); continue }
-        let n = v.count() ?? 0
-        for i in 0..n { steps.push(v.value_at(i)?) }
-    }
-    program_of(move words)
-}
-
-/// Whether a word of a program refines the value on top of the stack.
-/// tools/fixtures/operations.go describes these words.
-priv fn is_refine_word(word: str) -> bool {
-    word.starts_with("len") || word.starts_with("^") || (word.starts_with(">") || word.starts_with("<")) && !word.ends_with(">")
-}
-
-priv fn add_refinement(move r: cty.Refinements, word: str) -> cty.Refinements from {} fails { cty.RefineError, cty.NotANumber, std.Malformed, std.Overflow } {
-    if word == "set" { return r.not_null()? }
-    if word == "null" { return r.null()? }
-    if word.starts_with("len>=") { return r.length_range(std.num.parse_u64(word[5..])?, .None)? }
-    if word.starts_with("len<=") { return r.length_range(0, .Some(std.num.parse_u64(word[5..])?))? }
-    if word.starts_with("^") { return r.full_prefix(word[1..].clone())? }
-    if word.starts_with("~") { return r.prefix(word[1..].clone())? }
-    let inclusive = word.byte(1) == '='
-    let n = cty.Number.parse(word[if inclusive { 2 } else { 1 }..])?
-    let bound: cty.Bound = if inclusive { .Inclusive(move n) } else { .Exclusive(move n) }
-    if word.starts_with(">") { r.number_range(move bound, .Unbounded)? } else { r.number_range(.Unbounded, move bound)? }
-}
-
-priv fn refined(move v: cty.Value, words: str) -> cty.Value fails { cty.RefineError, cty.NotANumber, std.Malformed, std.Overflow } {
-    let r = v.refine()
-    for word in words.split(" ") { r = add_refinement(move r, word)? }
-    r.finish()
-}
-
-/// The words for what is known about an unknown value, apart from whether it
-/// can be null.
-priv fn refinement_words(move v: cty.ValueView) -> str fails { cty.TooManyDigits, cty.Error } {
-    let r = v.range()?
-    let words = ""
-    if v.known_type() is .Some(.Number) {
-        let low = bound_text(r.lower_bound()?)?
-        let high = bound_text(r.upper_bound()?)?
-        if low != "" { words.push(" >$low") }
-        if high != "" { words.push(" <$high") }
-    } else if v.known_type() is .Some(.String) {
-        if r.prefix()? is .Some(s) { words.push(" ^$s") }
-    } else if v.known_type() is .Some(.List(_) | .Map(_) | .Set(_)) {
-        if r.min_length()? > 0 { words.push(" len>=${r.min_length()?}") }
-        if r.max_length()? is .Some(n) { words.push(" len<=$n") }
-    }
-    words
-}
-
-priv fn bound_text(b: cty.Bound) -> str fails { cty.TooManyDigits } {
-    match b { .Unbounded => "", .Inclusive(n) => "=${n.to_text()?}", .Exclusive(n) => n.to_text()? }
-}
 
 /// `skip` is the number of arguments that Go leaves out of the index.
 priv fn call_error_text(e: cty.CallError, skip: u64) -> str {
@@ -271,10 +7,13 @@ priv fn call_error_text(e: cty.CallError, skip: u64) -> str {
     "argument ${index - skip}: $error"
 }
 
+/// Whether an error is the one from Go. For a panic, Go gives only "error".
+priv fn agrees(e: cty.CallError, want: str, skip: u64) -> bool { want == "error" || want == call_error_text(e, skip) }
+
 /// Compares calls of the functions in a set with the results from go-cty, which
 /// tools/fixtures/stdlib.go describes. `least` is the least number of rows, so
 /// that a test cannot pass without them.
-priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.TooManyDigits } {
+priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
     let text = std.sys.Fs.read_text("cty/stdlib/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
@@ -285,27 +24,19 @@ priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs {
         let skip = if f[0] == "variadic" { signature.parameters.len() } else { 0 }
         let args: Vec<cty.Value> = []
         if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
-        let ty = match try cty.call_type_named(set, f[1], args.clone()) {
-            .Ok(t) => match t { .Some(found) => program_for_type(found), .None => "none" },
-            .Err(e) => call_error_text(e, skip),
+        let type_agrees = match try cty.call_type_named(set, f[1], args.clone()) {
+            .Ok(t) => !is_error(f[3]) && t == .Some(type_of_program(f[3])?),
+            .Err(e) => agrees(e, f[3], skip),
         }
-        let result = match try cty.call_named(set, f[1], move args) {
-            .Ok(v) => match v { .Some(found) => program_for(found.as_view())?, .None => "none" },
-            .Err(e) => call_error_text(e, skip),
+        let result_agrees = match try cty.call_named(set, f[1], move args) {
+            .Ok(v) => !is_error(f[4]) && v == .Some(value_of_program(f[4])?),
+            .Err(e) => agrees(e, f[4], skip),
         }
-        if !agrees(ty, f[3]) || !agrees(result, f[4]) {
+        if !type_agrees || !result_agrees {
             wrong = wrong + 1
-            if wrong <= 12 { dbg("got $ty | $result, want $line") }
+            if wrong <= 12 { dbg("type $type_agrees, result $result_agrees: $line") }
         }
     }
     assert wrong == 0
     assert rows >= least
-}
-
-/// Whether the result is one from Go. For a panic, Go gives only "error". It can
-/// have several results with " or " between them, because it visits the elements
-/// of a map in a random order.
-priv fn agrees(got: str, want: str) -> bool {
-    if got == want || want == "error" && (got.starts_with("error") || got.starts_with("argument")) { return true }
-    want.split(" or ").contains(got)
 }

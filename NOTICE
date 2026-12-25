@@ -47,12 +47,15 @@ go-textseg (github.com/apparentlymart/go-textseg)
             Atkins")
   Source:   https://github.com/apparentlymart/go-textseg (v17.0.1)
 
-Go (the Go standard library, src/math/big, src/strconv, src/regexp and
-src/encoding/json)
-  Location: cty/number.blood, cty/number_text.blood, cty/set_hash.blood,
-            cty/print_tables.blood, cty/json_scan.blood,
-            cty/stdlib/char_ranges.blood, cty/stdlib/pattern.blood,
-            cty/stdlib/regex.blood, cty/stdlib/regex_tables.blood
+Go (the Go standard library: src/math, src/math/big, src/strconv,
+src/strings, src/unicode, src/regexp and src/encoding/json)
+  Location: cty/number.blood, cty/number_text.blood, cty/number_whole.blood,
+            cty/set_hash.blood, cty/print_tables.blood,
+            cty/json_scan.blood,
+            cty/stdlib/float.blood, cty/stdlib/text.blood,
+            cty/stdlib/case_tables.blood, cty/stdlib/char_ranges.blood,
+            cty/stdlib/pattern.blood, cty/stdlib/regex.blood,
+            cty/stdlib/regex_tables.blood
   License:  BSD-3-Clause (the notice follows)
   Source:   https://go.dev
 
@@ -84,6 +87,25 @@ src/encoding/json)
   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+FreeBSD (the logarithm and the exponential function, through src/math of Go)
+  Location: cty/stdlib/float.blood
+  License:  the notices follow
+  Source:   https://github.com/freebsd/freebsd-src (lib/msun/src/e_log.c and
+            lib/msun/src/e_exp.c)
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+
+  Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+
 Go text packages (golang.org/x/text, unicode/norm)
   Location: cty/nfc.blood, cty/nfc_tables.blood, cty/string_prefix.blood
   License:  BSD-3-Clause (the notice for Go, above, with "Google Inc." in
@@ -93,7 +115,8 @@ Go text packages (golang.org/x/text, unicode/norm)
 
 Unicode Character Database
   Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt,
-            cty/print_tables.blood, cty/stdlib/regex_tables.blood,
+            cty/print_tables.blood, cty/stdlib/case_tables.blood,
+            cty/stdlib/regex_tables.blood,
             cty/grapheme_tables.blood, hcl/identifier_tables.blood,
             hcl/testdata/graphemes.tsv
   License:  Unicode-3.0 (the notice follows)

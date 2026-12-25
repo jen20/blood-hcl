@@ -3,9 +3,8 @@
 //
 //	nix develop .#fixtures -c go -C tools/fixtures run . ../../cty/testdata
 //
-// With the flag -nfc it writes the tables for Unicode normalization and their
-// test data instead, and also the other tables of characters. It downloads the
-// test data from unicode.org.
+// With the flag -nfc it writes the tables for Unicode characters and the test
+// data for normalization instead. It downloads the test data from unicode.org.
 //
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
@@ -50,25 +49,30 @@ func main() {
 		if err := regexTables(filepath.Join(dir, "..", "stdlib", "regex_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
+		if err := caseTables(filepath.Join(dir, "..", "stdlib", "case_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	// The areas of the standard library have a directory of their own.
 	library := filepath.Join("..", "stdlib", "testdata")
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
-		"capsules.tsv":                      capsules,
-		"containers.tsv":                    containers,
-		"conversions.tsv":                   conversions,
-		"functions.tsv":                     functions,
-		"marks.tsv":                         valueMarks,
-		"numbers.tsv":                       numbers,
-		"operations.tsv":                    operations,
-		"primitives.tsv":                    primitives,
-		"set_operations.tsv":                setOperations,
-		"sets.tsv":                          sets,
-		"walk.tsv":                          walks,
-		filepath.Join(library, "regex.tsv"): regexes,
-		"json.tsv":                          jsonTexts,
+		"capsules.tsv":                       capsules,
+		"containers.tsv":                     containers,
+		"conversions.tsv":                    conversions,
+		"functions.tsv":                      functions,
+		"integers.tsv":                       integers,
+		"json.tsv":                           jsonTexts,
+		"marks.tsv":                          valueMarks,
+		"numbers.tsv":                        numbers,
+		"operations.tsv":                     operations,
+		"primitives.tsv":                     primitives,
+		"set_operations.tsv":                 setOperations,
+		"sets.tsv":                           sets,
+		"walk.tsv":                           walks,
+		filepath.Join(library, "regex.tsv"):  regexes,
+		filepath.Join(library, "scalar.tsv"): stdlibScalar,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

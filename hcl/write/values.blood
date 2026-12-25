@@ -1,0 +1,151 @@
+/// The source of values.
+namespace hcl.write
+
+/// A list, map, set, tuple or object whose parts wait for their tokens.
+@derive(Copy)
+priv struct OpenLiteral {
+    value: cty.ValueView,
+    /// Whether the parts have names.
+    named: bool,
+    count: u64,
+    /// The place of the first part without tokens.
+    next: u64,
+}
+
+/// The tokens of an expression that gives this value, in the canonical layout.
+///
+/// The source has no literal for a list, a map or a set. They become tuples and
+/// objects, so convert the result of the expression to the type of the value to
+/// get an equal value again.
+///
+/// It fails for a value that the source cannot express, with the path of the
+/// first such part: an unknown value, a capsule, an infinity, a number with more
+/// digits than [[cty.Number.to_text]] gives, or one with more than 512 bits. It also fails for each value
+/// with marks, because a mark can mean that the value is a secret. To write it,
+/// first take the marks off, for example with [[cty.Value.unmark_deep]].
+///
+/// In the path, the key of an element of a set is unknown.
+pub fn Tokens.from_value(v: cty.Value) -> Tokens from {} fails { cty.PathError } {
+    let all = Tokens { items: literal_tokens(v)? }
+    all.format()
+    all
+}
+
+/// An expression that gives this value. See [[Tokens.from_value]].
+pub fn NewExpression.from_value(v: cty.Value) -> NewExpression from {} fails { cty.PathError } { NewExpression.from_tokens(Tokens { items: literal_tokens(v)? }) }
+
+/// The tokens without spaces.
+priv fn literal_tokens(v: cty.Value) -> Vec<Token> from {} fails { cty.PathError } {
+    let out: Vec<Token> = []
+    let open: Vec<OpenLiteral> = []
+    let at = v.as_view()
+    while true {
+        if push_leaf(mut out, at) catch { reason => fail literal_error(open, move reason.message) } {} else {
+            let named = has_names(at)
+            let count = at.count() ?? 0
+            push_token(mut out, if named { .OBrace } else { .OBrack }, if named { "{" } else { "[" })
+            if named && count > 0 { push_token(mut out, .Newline, "\n") }
+            open.push(OpenLiteral { value: at, named, count, next: 0 })
+        }
+        // The end of a part, and of those around it that have no more parts.
+        while open.len() > 0 {
+            let last = open.len() - 1
+            let around = open[last]
+            if around.next > 0 && (around.named || around.next < around.count) {
+                push_token(mut out, if around.named { .Newline } else { .Comma }, if around.named { "\n" } else { "," })
+            }
+            if around.next < around.count { break }
+            push_token(mut out, if around.named { .CBrace } else { .CBrack }, if around.named { "}" } else { "]" })
+            let _ = open.try_pop()
+        }
+        if open.len() == 0 { return out }
+        let last = open.len() - 1
+        let i = open[last].next
+        open[last].next = i + 1
+        let around = open[last]
+        if around.named {
+            push_name(mut out, around.value.key_at(i) ?? cty.Value.null(.String), i == 0)
+            push_token(mut out, .Equal, "=")
+        }
+        at = around.value.value_at(i) catch { _ => fail literal_error(open, "the value has no such part") }
+    }
+    out
+}
+
+/// Why a value has no literal.
+priv struct NoLiteral { message: str }
+
+/// Adds the tokens of a value without parts. If the value can have parts, this
+/// adds nothing and gives false.
+priv fn push_leaf(mut out: Vec<Token>, v: cty.ValueView) -> bool fails { NoLiteral } {
+    if v.is_marked() { fail NoLiteral { message: "a value with marks cannot be written as source" } }
+    if !v.is_known() { fail NoLiteral { message: "an unknown value cannot be written as source" } }
+    if v.is_null() { push_token(mut out, .Ident, "null"); return true }
+    if (try v.as_bool()) is .Ok(b) { push_token(mut out, .Ident, if b { "true" } else { "false" }); return true }
+    if (try v.as_str()) is .Ok(text) { push_quoted(mut out, text); return true }
+    if (try v.as_number()) is .Ok(n) {
+        if n.is_infinite() { fail NoLiteral { message: "an infinity cannot be written as source" } }
+        let digits = number_literal(n)?
+        push_token(mut out, .NumberLit, digits)
+        return true
+    }
+    if v.known_type() is .Some(ty) { if ty is .Capsule(_) { fail NoLiteral { message: "a capsule cannot be written as source" } } }
+    false
+}
+
+/// The digits that give this number again.
+///
+/// The fewest digits, which Go writes, are enough only for a reader with the
+/// precision of the number. The parser always has 512 bits. So a whole number
+/// from a float, such as 1e23, needs all of its digits.
+priv fn number_literal(n: cty.Number) -> str fails { NoLiteral } {
+    let digits = n.to_text() ?? { fail NoLiteral { message: "the number has too many digits" } }
+    // Fewer digits always give the number again, or one with the same text.
+    if digits.len() < (if n.is_integer() { 16u64 } else { 154 }) || gives(digits, n) { return digits }
+    let whole = n.to_base(10) ?? { fail NoLiteral { message: "the number has too many digits" } }
+    if whole is .Some(all) { if gives(all, n) { return all } }
+    fail NoLiteral { message: "the number has more digits than a number in a source can have" }
+}
+
+priv fn gives(digits: str, n: cty.Number) -> bool { if (try cty.Number.parse(digits)) is .Ok(found) { found == n } else { false } }
+
+/// Whether the value is a map or an object.
+priv fn has_names(v: cty.ValueView) -> bool {
+    if v.known_type() is .Some(ty) { return ty is .Map(_) || ty.is_object() }
+    false
+}
+
+/// Adds the key of an item of an object, with quotes only if it needs them.
+priv fn push_name(mut out: Vec<Token>, key: cty.Value, is_first: bool) {
+    let name = key.as_str() ?? { return }
+    if is_bare_key(name, is_first) { push_token(mut out, .Ident, name) } else { push_quoted(mut out, name) }
+}
+
+/// Whether a key of an object can be there without quotes.
+priv fn is_bare_key(name: str, is_first: bool) -> bool {
+    // After the opening brace, `for` starts a for expression.
+    hcl.is_identifier(name) && !name.starts_with("\u{FEFF}") && (name != "for" || !is_first)
+}
+
+priv fn push_token(mut out: Vec<Token>, kind: hcl.TokenKind, text: str) { out.push(Token { kind, bytes: bytes_of(text) }) }
+
+/// The error about the part that is next to the last one of the open values.
+///
+/// The key of a step into a set is an unknown value, as for
+/// [[cty.Value.to_json]]. If it were the element, nested sets would need memory
+/// for the square of their number.
+priv fn literal_error(open: [OpenLiteral], move message: str) -> cty.PathError {
+    let path = cty.Path.new()
+    for around in open { path = add_step(move path, around.value, around.next - 1) }
+    cty.PathError { path, message }
+}
+
+priv fn add_step(move path: cty.Path, v: cty.ValueView, i: u64) -> cty.Path {
+    if v.known_type() is .Some(ty) {
+        if ty is .Set(_) { return (move path).index(cty.Value.unknown(.Dynamic)) }
+        let key = v.key_at(i) ?? cty.Value.unknown(.Dynamic)
+        if ty.is_object() { if (try key.as_str()) is .Ok(name) { return (move path).attribute(name) } }
+        return (move path).index(key)
+    }
+    path
+}

@@ -158,9 +158,13 @@ The decoder works on any `AnyBody`, and has two parts:
 1. `read_all_bodies` reads a body and all the bodies in it. A `BodyPlan` gives the schema for one body, and names the plans for the blocks in it by their index. So the plan of a struct that contains itself can name itself. The result is a flat list, where a body comes before the bodies in it. This part does not know what a specification is, and `@derive(hcl.Decode)` uses it too.
 2. A loop from the last body to the first one makes the values. So the results of the blocks are ready before the body that contains them.
 
-For `@derive(hcl.Decode)`, each struct type has one plan. The derive writes three functions for a type: one gives its name, one adds its fields to a plan, and one makes the struct from a body that was read. The trait is not generic, because Blood 0.0.22 cannot derive a generic trait. So a function of the trait does not know the kind of the body or the functions of the caller. The decoder thus evaluates all attributes and converts them to their types before the first struct. A field cannot have a body as its value for the same reason, so it holds the number of one.
+For `@derive(hcl.Decode)`, each struct type has one plan. For a decode, the derive writes three functions for a type: one gives its name, one adds its fields to a plan, and one makes the struct from a body that was read. The trait is not generic, because Blood 0.0.22 cannot derive a generic trait. So a function of the trait does not know the kind of the body or the functions of the caller. The decoder thus evaluates all attributes and converts them to their types before the first struct. A field cannot have a body as its value for the same reason, so it holds the number of one.
 
 The attributes of a struct convert with the trait `cty.Convertible`, which works in both directions. It has a derive too, for objects.
+
+The same trait also encodes, because a derive sees only the attributes of its own trait. So one description of the fields serves both directions. One more function adds the fields of a struct to the current body of an encoder, and another one lends the blocks of the same type. `hcl.encode` keeps those blocks in a list, so its depth does not follow the depth of the struct. Its result is a flat list of bodies with `cty` values. The package `hcl` thus does not need to know `hcl.write`, which makes the source from that list. It makes the tokens of all values before it changes the file, so an error changes nothing.
+
+A field for the rest of a body writes what it holds if that is values. The other kinds, such as a body or an expression, have no text that is sure to be right in another file, so they write nothing.
 
 A test cannot hold code that the compiler refuses. The script `refusals/run.sh` thus compiles wrong uses of the two derives, and compares the messages.
 
@@ -231,6 +235,8 @@ The nodes are in one list, and each one has the numbers of its parent, its neigh
 Two indexes find an attribute or an item by its name, and the first block by its type and labels. Each edit updates them, so its time does not grow with the size of the file.
 
 A new expression is a small tree of its own. An edit moves its nodes into the file.
+
+The source of a value never has the contents of a value with marks. A mark can mean a secret, so only the caller can decide to write it, and takes the marks off first. The text of a value is the one that Go writes, but only if it gives the same value again.
 
 A token of `hcl.write` owns its bytes and holds the number of spaces before it, because an edit makes the positions in the source wrong. The formatter works on a list of these tokens, and changes only the spaces.
 

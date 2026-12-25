@@ -1,0 +1,150 @@
+/// Source of values and structs: deep values, tokens from deep parts, and
+/// structs that contain themselves.
+namespace depth.hcl_write_values
+
+priv const CHECKS: [str; 16] = [
+    "lists", "maps", "sets", "tuples", "objects", "mixed", "builders", "steps", "struct_list", "struct_box", "struct_both", "struct_error", "struct_value", "wide_value", "wide_struct",
+    "wide_builders",
+]
+
+priv const KINDS: [str; 5] = ["lists", "maps", "sets", "tuples", "objects"]
+
+priv fn deep_value(kind: str, n: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..n {
+        v = match if kind == "mixed" { KINDS[i % 5] } else { kind } {
+            "lists" => cty.Value.list([move v])?,
+            "maps" => cty.Value.map([("k", move v)])?,
+            "sets" => cty.Value.set([move v])?,
+            "tuples" => cty.Value.tuple([move v]),
+            _ => cty.Value.object([("a b", move v)]),
+        }
+    }
+    v
+}
+
+/// Writes a deep value. The source of nested maps and objects would need memory
+/// for the square of `n`, because of the indentation, so this looks only at their
+/// tokens.
+priv fn check_value(kind: str, n: u64) -> bool fails { cty.ElementsError, cty.PathError, hcl.write.EditError } {
+    let v = deep_value(kind, n, cty.Value.bool(true))?
+    let tokens = hcl.write.Tokens.from_value(v)?
+    let count = tokens.items.len()
+    let file = hcl.write.File.new()
+    let new = hcl.write.NewExpression.from_value(v)?
+    let same = new.to_tokens().items.len() == count
+    let a = file.set_attribute(file.body(), "a", move new)?
+    let set = file.expression_tokens(file.expression(a)?)?.items.len() == count
+    let good = match kind {
+        "lists" | "sets" | "tuples" => count == 2 * n + 1 && "$tokens".len() == 2 * n + 4 && (try hcl.write.File.parse(file.to_bytes(), "")) is .Ok(_),
+        "maps" => count == 6 * n + 1,
+        // A key in quotes has two more tokens.
+        "objects" => count == 8 * n + 1,
+        _ => count > 2 * n,
+    }
+    let unknown = deep_value(kind, n, cty.Value.unknown(.Bool))?
+    let .Err(error) = try hcl.write.Tokens.from_value(unknown) else { return false }
+    let marked = deep_value(kind, n, cty.Value.bool(true).with_mark("m"))?
+    let secret = (try hcl.write.NewExpression.from_value(marked)) is .Err(_)
+    same && set && good && secret && error.path.steps().len() == n
+}
+
+priv fn deep_list(n: u64) -> hcl.write.Tokens fails { cty.ElementsError, cty.PathError } { hcl.write.Tokens.from_value(deep_value("lists", n, cty.Value.bool(true))?)? }
+
+/// Tokens from deep parts.
+priv fn check_builders(n: u64) -> bool fails { cty.ElementsError, cty.PathError, hcl.write.EditError } {
+    let part = deep_list(n)?
+    let size = part.items.len()
+    let items: Vec<hcl.write.ItemTokens> = [hcl.write.ItemTokens { key: part.clone(), value: part.clone() }]
+    let good = hcl.write.Tokens.tuple([part.clone(), part.clone()]).items.len() == 2 * size + 3
+    good = good && hcl.write.Tokens.object(move items).items.len() == 2 * size + 5
+    good = good && hcl.write.Tokens.call("a::f", [part.clone()])?.items.len() == size + 5
+    good && hcl.write.Tokens.call_expanding("f", [part.clone()])?.items.len() == size + 4
+}
+
+/// Traversals with many steps.
+priv fn check_steps(n: u64) -> bool fails { hcl.write.EditError } {
+    let src: Vec<u8> = b"x".to_vec()
+    for _ in 0..n { src.push_str(".y[0]") }
+    let found = hcl.parse_traversal(src, "", .initial()).value
+    let .Some(t) = found else { return false }
+    hcl.write.Tokens.from_traversal(t)?.items.len() == 5 * n + 1 && hcl.write.Tokens.from_steps(t.steps)?.items.len() == 5 * n
+}
+
+@derive(hcl.Decode)
+priv struct Tree { @hcl.Decode(label) name: str = "", v: Option<cty.Value>, @hcl.Decode(block, name: "b") all: Vec<Tree>, @hcl.Decode(block, name: "n") next: Option<Box<Tree>> }
+
+priv fn deep_tree(name: str, n: u64, move leaf: Option<cty.Value>) -> Tree {
+    let t = Tree { name: "x", v: move leaf, all: [], next: .None }
+    for i in 0..n {
+        t = if name == "struct_box" || (name == "struct_both" && i % 2 == 0) {
+            Tree { name: "x", v: .None, all: [], next: .Some(Box.new(move t)) }
+        } else { Tree { name: "x", v: .None, all: [move t], next: .None } }
+    }
+    t
+}
+
+priv fn check_struct(name: str, n: u64) -> bool fails { cty.ElementsError, hcl.EncodeError, hcl.write.EditError } {
+    if name == "struct_error" {
+        let bad = deep_tree("struct_both", n, .Some(cty.Value.unknown(.Bool)))
+        let .Err(error) = try hcl.write.File.from_struct<Tree>(bad) else { return false }
+        return error.blocks.len() == n && error.name == "v" && "$error".len() > n && error == error.clone()
+    }
+    if name == "struct_value" {
+        let x = deep_tree("struct_list", 1, .Some(deep_value("lists", n, cty.Value.bool(true))?))
+        let file = hcl.write.File.from_struct<Tree>(x)?
+        return file.to_bytes().len() > 2 * n
+    }
+    let x = deep_tree(name, n, .Some(cty.Value.bool(true)))
+    let all = hcl.encode<Tree>(x)?
+    let last = all.bodies.len() - 1
+    let good = last == n && all.bodies[last].labels == ["x"] && all.error(last, "v", .InvalidName).blocks.len() == n
+    // The indentation makes the source too large, so look only at the tokens.
+    let file = hcl.write.File.from_struct<Tree>(x)?
+    let count = file.to_tokens().items.len()
+    let block = file.append_struct<Tree>(file.body(), "t", x)?
+    let two = file.to_tokens().items.len()
+    file.set_contents<Tree>(file.block_body(block)?, x)?
+    good && count > 5 * n && two > 2 * count && file.to_tokens().items.len() == two
+}
+
+@derive(hcl.Decode)
+priv struct Item { @hcl.Decode(label) name: str, v: u64 }
+
+@derive(hcl.Decode)
+priv struct Items { @hcl.Decode(block, name: "b") all: Vec<Item>, @hcl.Decode(remain) rest: Map<str, u64> }
+
+priv fn check_wide(name: str, n: u64) -> bool fails { cty.PathError, hcl.Diagnostics, hcl.EncodeError, hcl.write.EditError } {
+    if name == "wide_value" {
+        let v = cty.Value.object([("k$i", cty.Value.tuple([cty.Value.string("a\nb"), cty.Value.number(.from_u64(i))])) for i in 0..n])
+        return hcl.write.Tokens.from_value(v)?.items.len() > 8 * n
+    }
+    if name == "wide_builders" {
+        let parts: Vec<hcl.write.Tokens> = [hcl.write.Tokens.from_value(cty.Value.bool(true))? for _ in 0..n]
+        let items: Vec<hcl.write.ItemTokens> = []
+        for p in parts { items.push(hcl.write.ItemTokens { key: p.clone(), value: p.clone() }) }
+        let called = hcl.write.Tokens.call("f", parts.clone())?
+        return called.items.len() == 2 * n + 2 && hcl.write.Tokens.object(move items).items.len() == 4 * n + 3 && hcl.write.Tokens.tuple(move parts).items.len() == 2 * n + 1
+    }
+    let rest: Map<str, u64> = .new()
+    for i in 0..n { rest.insert("a$i", i) }
+    let x = Items { all: [Item { name: "k$i", v: i } for i in 0..n], rest }
+    let file = hcl.write.File.from_struct<Items>(x)?
+    let made = hcl.decode<Items, hcl.Body>(hcl.parse(file.to_formatted_bytes(), "").get()?, .new()).value ?? { return false }
+    made.all.len() == n && made.all[n - 1].v == n - 1 && made.rest.len() == n
+}
+
+priv fn check_all(name: str, n: u64) -> bool fails { cty.ElementsError, cty.PathError, hcl.EncodeError, hcl.write.EditError, hcl.Diagnostics } {
+    // The decode of many blocks needs much memory.
+    if name.starts_with("wide") { return check_wide(name, if name == "wide_struct" { n / 4 } else { n })? }
+    if name.starts_with("struct") { return check_struct(name, n)? }
+    match name {
+        "builders" => check_builders(n)?,
+        "steps" => check_steps(n)?,
+        _ => check_value(name, n)?,
+    }
+}
+
+priv fn check(name: str, n: u64) -> bool { check_all(name, n) ?? false }
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

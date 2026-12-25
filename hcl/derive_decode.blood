@@ -37,6 +37,12 @@ namespace hcl
 /// The `T` in a `Map<str, T>` is an [[Expression]], an [[Attribute]] or a
 /// [[cty.Convertible]].
 ///
+/// [[encode]] makes attributes and blocks from the struct again, and `hcl.write`
+/// writes them. These fields write nothing: an [[Expression]] or an [[Attribute]],
+/// `remain` with these or a [[KeptBody]], `body`, a range, and `skip`. A `remain`
+/// with another struct or other values writes them in the place of the field. An
+/// attribute that is none writes nothing, but `null` if the field has a default.
+///
 /// A struct can contain itself as `Vec<Self>` or `Option<Box<Self>>` blocks. The
 /// decoder does not call itself for them, so they can nest to any depth. The
 /// derive refuses a struct that contains itself in any other way, also through

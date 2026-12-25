@@ -19,10 +19,10 @@ priv struct OpenLiteral {
 /// get an equal value again.
 ///
 /// It fails for a value that the source cannot express, with the path of the
-/// first such part: an unknown value, a capsule, an infinity, a number with more
-/// digits than [[cty.Number.to_text]] gives, or one with more than 512 bits. It also fails for each value
-/// with marks, because a mark can mean that the value is a secret. To write it,
-/// first take the marks off, for example with [[cty.Value.unmark_deep]].
+/// first such part: an unknown value, a capsule, an infinity, or a number with more
+/// digits than one in a source can have. It also fails for each value with marks,
+/// because a mark can mean that the value is a secret. To write it, first take the
+/// marks off, for example with [[cty.Value.unmark_deep]].
 ///
 /// In the path, the key of an element of a set is unknown.
 pub fn Tokens.from_value(v: cty.Value) -> Tokens from {} fails { cty.PathError } {

@@ -42,8 +42,8 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
         if links.len() == 0 { return base }
         return follow_links(mut ev, e, scope, links, keys, base.value, base.problems)
     }
-    let .Some(root) = variable_in(scope, name) else {
-        let problems = problem_about(mut ev, e, scope, start, unknown_in(scope, name, mut ev.budget), name_span, .None)
+    let .Some(root) = find_variable(scope, name) else {
+        let problems = problem_about(mut ev, e, scope, start, unknown_variable(scope, name, mut ev.suggestions), name_span, .None)
         return follow_links(mut ev, e, scope, links, keys, cty.Value.unknown(.Dynamic), problems)
     }
     links.push(start)

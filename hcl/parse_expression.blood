@@ -25,6 +25,8 @@ priv enum Pending {
     Parentheses { open: Token, before: u64 },
     /// A value and an opening bracket, which wait for the key.
     Key { of: StepsOf, open: Span, before: u64 },
+    /// The call on top of `Parser.calls`, which waits for an argument.
+    Argument { before: u64 },
     /// A value and `[*]`, which wait for the end of the steps after them.
     Splat { of: StepsOf, marker: Span },
     /// The start of a tuple, which waits for an element.
@@ -137,7 +139,7 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
         .Ident => {
             let _ = read(mut p)
             if !(peek(p).kind is .OParen | .DoubleColon) { return name_term(mut p, start) }
-            unsupported(mut p, start.span)
+            return start_call(mut p, mut waiting, start)
         },
         .OQuote | .OHeredoc => return open_template(mut p, mut waiting),
         .OBrack => return start_tuple(mut p, mut waiting),
@@ -148,10 +150,6 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
     p.recovery = true
     // The placeholder keeps the syntax tree complete.
     add_literal(mut p, start.span, cty.Value.unknown(.Dynamic))
-}
-
-priv fn unsupported(mut p: Parser, span: Span) {
-    if !p.recovery { report(mut p, "Unsupported expression", "This version of the parser cannot read function calls.", span) }
 }
 
 /// The node for a name: a keyword or a variable.
@@ -167,6 +165,7 @@ priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner
     match pending {
         .Parentheses { open, before } => finish_parentheses(mut p, open, before, inner),
         .Key { of, open, before } => finish_key(mut p, mut waiting, of, open, before, inner),
+        .Argument { before } => finish_argument(mut p, mut waiting, before, inner),
         .FirstResult { condition, start, before } => finish_first_result(mut p, mut waiting, condition, start, before, inner),
         .SecondResult { condition, yes, start, before } => {
             if is_lost(p, before) { return .Whole { node: condition } }

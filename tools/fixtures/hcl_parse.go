@@ -43,14 +43,15 @@ func diagnostics(diags hcl.Diagnostics) string {
 }
 
 // constant gives the source of an expression and its value without variables,
-// or false if blood-hcl does not have all the kinds of expressions in it.
+// or false if blood-hcl cannot read it in the same way.
 func constant(e hclsyntax.Expression) (string, bool) {
-	ok := true
+	ok := !hasLostCall(e)
 	_ = hclsyntax.VisitAll(e, func(node hclsyntax.Node) hcl.Diagnostics {
 		switch node.(type) {
 		case *hclsyntax.ParenthesesExpr, *hclsyntax.LiteralValueExpr, *hclsyntax.UnaryOpExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.ConditionalExpr,
 			*hclsyntax.ScopeTraversalExpr, *hclsyntax.RelativeTraversalExpr, *hclsyntax.IndexExpr, *hclsyntax.ExprSyntaxError,
 			*hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr, *hclsyntax.ForExpr, *hclsyntax.SplatExpr, *hclsyntax.AnonSymbolExpr, hclsyntax.ChildScope,
+			*hclsyntax.FunctionCallExpr,
 			*hclsyntax.TemplateExpr, *hclsyntax.TemplateWrapExpr, *hclsyntax.TemplateJoinExpr:
 		default:
 			ok = false
@@ -122,7 +123,7 @@ func hclAttributes(w *bufio.Writer) error {
 			all = all && ok
 			list = append(list, strings.Join([]string{a.Name, span(a.SrcRange), span(a.NameRange), span(a.EqualsRange), value}, " "))
 		}
-		if !all || !supported([]byte(source)) {
+		if !all {
 			continue
 		}
 		_, _ = fmt.Fprintf(w, "config\t%s\t%x\t%s\t%s\t%s\n", position(start.Line, start.Column, start.Byte), source,
@@ -132,28 +133,12 @@ func hclAttributes(w *bufio.Writer) error {
 		start := startPos(i)
 		e, diags := hclsyntax.ParseExpression([]byte(source), "f", start)
 		value, ok := constant(e)
-		if !ok || !supported([]byte(source)) {
+		if !ok {
 			continue
 		}
 		_, _ = fmt.Fprintf(w, "expression\t%s\t%x\t%s\t%s\n", position(start.Line, start.Column, start.Byte), source, diagnostics(diags), value)
 	}
 	return nil
-}
-
-// supported reports whether the parser of blood-hcl can read all parts of the
-// source. It cannot read a call yet.
-func supported(source []byte) bool {
-	tokens, _ := hclsyntax.LexConfig(source, "", hcl.InitialPos)
-	tokens = slices.DeleteFunc(tokens, func(t hclsyntax.Token) bool {
-		return t.Type == hclsyntax.TokenNewline || t.Type == hclsyntax.TokenComment
-	})
-	for i, t := range tokens {
-		isCall := t.Type == hclsyntax.TokenOParen || t.Type == hclsyntax.TokenDoubleColon
-		if isCall && i > 0 && tokens[i-1].Type == hclsyntax.TokenIdent {
-			return false
-		}
-	}
-	return true
 }
 
 // hclRanges writes the results of the operations on pairs of ranges.

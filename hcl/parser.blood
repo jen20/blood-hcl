@@ -33,6 +33,8 @@ priv struct Parser {
     expression_from: u64,
     /// Whether the current expression has a [[NodeKind.SyntaxError]].
     syntax_errors: bool,
+    /// The function calls around the next token.
+    calls: Vec<OpenCall>,
 }
 
 /// Parses a configuration. If there are errors, the body has the parts that
@@ -66,7 +68,7 @@ priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } { pa
 
 priv fn parser_of(src: [u8], filename: str, move lexed: Outcome<Vec<Token>>) -> Parser from { src } {
     let Outcome { value: tokens, diagnostics } = move lexed
-    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], items: [], fors: [], templates: [], expression_from: 0, syntax_errors: false }
+    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [], items: [], fors: [], templates: [], calls: [], expression_from: 0, syntax_errors: false }
 }
 
 /// The next token that is not a comment, and the index of the token after it.

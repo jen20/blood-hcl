@@ -1,0 +1,173 @@
+/// Functions that expressions can call.
+///
+/// Blood cannot keep a function in a value, so a caller implements
+/// [[Functions]], and the evaluator is generic over it. A set of functions on
+/// values needs only [[OnValues]]:
+///
+/// ```blood
+/// let result = e.value_with(ctx, hcl.OnValues { set: MyFunctions {} })
+/// ```
+///
+/// A wrapper adds functions to any other [[Functions]]. It answers for its own
+/// names, and passes on everything else:
+///
+/// ```blood
+/// pub struct WithKeyword<F> { inner: F }
+///
+/// impl<F: hcl.Functions> hcl.Functions for WithKeyword<F> {
+///     fn signature(f: WithKeyword<F>, name: str, within: Option<u64>) -> Option<cty.Signature> {
+///         if name != "keyword" { return F.signature(f.inner, name, within) }
+///         .Some(cty.Signature { parameters: [cty.Parameter { name: "expression", ty: hcl.expression_type() }] })
+///     }
+///     fn names(f: WithKeyword<F>, within: Option<u64>) -> Option<Vec<str>> {
+///         let all = F.names(f.inner, within) ?? { return .None }
+///         all.push("keyword")
+///         .Some(all)
+///     }
+///     fn call(f: WithKeyword<F>, site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer fails { cty.CallError } {
+///         if site.name() != "keyword" { return F.call(f.inner, site, move state)? }
+///         let .Some(e) = site.expression(0) else { fail cty.CallError.argument(0, "the argument must be an expression") }
+///         hcl.CallAnswer.Value(cty.Value.string(e.keyword() ?? ""))
+///     }
+///     fn body(f: WithKeyword<F>, id: u64) -> Option<hcl.FunctionBody> { F.body(f.inner, id) }
+/// }
+/// ```
+///
+/// A function never calls the evaluator, because nested calls would then use
+/// the stack. It gives an [[CallAnswer]] instead, which can ask the evaluator to
+/// evaluate something.
+namespace hcl
+
+/// The functions that expressions can call.
+///
+/// `within` says where a call is: none for the expression that the caller of the
+/// evaluator gave, and otherwise the number of the body that has the call. So a
+/// body can have other functions than the expression that uses it.
+///
+/// A function must always give the same result for the same arguments. The
+/// evaluator can call it more than once for a part of the source, or use a result
+/// again without a call.
+pub trait Functions {
+    /// The rules for the arguments of the function with this name, or none if
+    /// there is no such function.
+    fn signature(f: Self, name: str, within: Option<u64>) -> Option<cty.Signature> from {}
+
+    /// The names of the functions, for suggestions. If this is none, an
+    /// expression cannot call functions at all, and the error says so.
+    fn names(f: Self, within: Option<u64>) -> Option<Vec<str>> from {}
+
+    /// Runs the function, or says what the evaluator must do. The number of the
+    /// arguments is right, and each one has the type of its parameter, but it can
+    /// be null, unknown or marked. [[cty.call]] and [[cty.prepare_arguments]]
+    /// handle these.
+    fn call(f: Self, site: CallSite, move state: CallState) -> CallAnswer from {} fails { cty.CallError }
+
+    /// Lends the body with a number from [[CallAnswer.Body]].
+    fn body(f: Self, id: u64) -> Option<FunctionBody> from { f }
+}
+
+/// What a function gives back.
+pub enum CallAnswer {
+    /// The result of the call.
+    Value(cty.Value),
+    /// The evaluator runs the body with this number, and its value is the
+    /// result. It sees each parameter as a variable with its name, and the
+    /// variadic one as a tuple. The rules of the parameters for null, unknown,
+    /// dynamic and marked arguments apply, as in [[cty.call]].
+    Body { id: u64, state: CallState },
+    /// The evaluator evaluates the argument at `index`, which must have the type
+    /// [[expression_type]]. It then calls the function again, with the result at
+    /// the end of `state.outcomes`. The variables hide those of the call. Without
+    /// any, use `Map.new()`.
+    Evaluate { index: u64, variables: Map<str, cty.Value>, state: CallState },
+    /// The call fails because of these diagnostics. `message` is a sentence. It
+    /// does not have to repeat them.
+    Failed { message: str, causes: Diagnostics },
+}
+
+/// The arguments of a call, and what the evaluator did for it.
+///
+/// A function that asks for an evaluation gives the state back, and gets it
+/// again. It can change `args` to remember something.
+pub struct CallState {
+    /// An argument for a parameter of the type [[expression_type]] is a capsule
+    /// that stands for the expression.
+    pub args: Vec<cty.Value>,
+    /// The results of the evaluations that the function asked for, in order.
+    pub outcomes: Vec<Outcome<cty.Value>> = [],
+    /// The arguments that come from `...` and are for a parameter of the type
+    /// [[expression_type]]. The first one has the index `written`.
+    priv expanded: Vec<cty.Value> = [],
+}
+
+/// The place of a call in the source.
+@derive(Copy)
+pub struct CallSite { priv of: view Expression, priv node: u64, priv within: Option<u64> }
+
+/// The name of the function. One in a namespace has `::` between its parts.
+pub fn CallSite.name(move s: CallSite) -> view str from { s } {
+    if call_at(s.of, s.node) is .Some(call) { call.name } else { s.of.filename }
+}
+
+/// The number of the body that has the call, or none.
+pub fn CallSite.within(move s: CallSite) -> Option<u64> { s.within }
+
+/// The source of the call.
+pub fn CallSite.range(move s: CallSite) -> Range from {} { node_range(s.of, s.node) }
+
+/// Lends the expression of an argument. It is none if there is no such
+/// argument, or if the argument is an element of the one before `...`, because
+/// that has only a value.
+pub fn CallSite.expression(move s: CallSite, index: u64) -> Option<ExpressionView> from { s } {
+    let .Some(call) = call_at(s.of, s.node) else { return .None }
+    if index >= written_count(call) { return .None }
+    .Some(ExpressionView { tree: s.of, node: call.arguments[index] })
+}
+
+/// The number of arguments without the one before `...`.
+priv fn written_count(call: CallNode) -> u64 { call.arguments.len() - (if call.expands { 1 } else { 0 }) }
+
+/// The type for a parameter that takes an expression and not its value. The
+/// evaluator does not evaluate the argument. The function can read it through
+/// [[CallSite.expression]], or ask for its value with [[CallAnswer.Evaluate]].
+///
+/// It stands for both types of the package `customdecode` of Go: the evaluator
+/// always knows the variables for the expression.
+pub fn expression_type() -> cty.Type { .Capsule("expression") }
+
+priv fn takes_expression(p: cty.Parameter) -> bool { p.ty is .Capsule(name) && name == "expression" }
+
+/// An expression that is the body of a function.
+@derive(Copy)
+pub struct FunctionBody {
+    pub expression: ExpressionView,
+    /// The variables that the body can use besides its parameters.
+    pub variables: Option<view EvalContext> = .None,
+}
+
+/// No functions. An expression that calls one has the error "Function calls not
+/// allowed".
+@derive(Copy)
+pub struct NoFunctions { unused: u8 = 0 }
+
+impl Functions for NoFunctions {
+    fn signature(_f: NoFunctions, _name: str, _within: Option<u64>) -> Option<cty.Signature> { .None }
+    fn names(_f: NoFunctions, _within: Option<u64>) -> Option<Vec<str>> { .None }
+    fn call(_f: NoFunctions, _site: CallSite, move _state: CallState) -> CallAnswer fails { cty.CallError } { fail cty.CallError.failed("there are no functions") }
+    fn body(_f: NoFunctions, _id: u64) -> Option<FunctionBody> { .None }
+}
+
+/// The functions of a [[cty.FunctionSet]], which take and give only values.
+@derive(Copy)
+pub struct OnValues<S> { pub set: S }
+
+impl<S: cty.FunctionSet> Functions for OnValues<S> {
+    fn signature(f: OnValues<S>, name: str, _within: Option<u64>) -> Option<cty.Signature> { cty.find_signature<S>(f.set, name) }
+    fn names(f: OnValues<S>, _within: Option<u64>) -> Option<Vec<str>> { .Some(cty.function_names<S>(f.set)) }
+    fn call(f: OnValues<S>, site: CallSite, move state: CallState) -> CallAnswer fails { cty.CallError } {
+        let CallState { args, .. } = move state
+        let result = cty.call_named<S>(f.set, site.name(), move args)? ?? { fail cty.CallError.failed("there is no such function") }
+        CallAnswer.Value(result)
+    }
+    fn body(_f: OnValues<S>, _id: u64) -> Option<FunctionBody> { .None }
+}

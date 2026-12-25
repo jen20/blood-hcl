@@ -33,6 +33,17 @@ Only `hcl.file` and `hclfmt` use the file system. The other packages declare `ca
 
 Blood cannot store a function in a value. The caller implements a `Functions` trait, and the evaluator is generic over it. A wrapper type adds functions to another set. The standard library is one implementation.
 
+The trait `hcl.Functions` has four methods: the signature of a function, the names for suggestions, the call, and the body with a number. The call gives one of these answers:
+
+- A value.
+- The number of a body. The evaluator checks the arguments with the rules of the signature, gives the parameters to the body as variables, and runs it.
+- The number of an argument to evaluate, perhaps with more variables. The evaluator then calls the function again with the result. The answer hands the state of the call back, so nothing needs a second evaluation. `try` and `can` use this.
+- A failure, with other diagnostics as its causes.
+
+A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
+
+`hcl.OnValues` makes this trait from any `cty.FunctionSet`.
+
 In `cty`, each function is a type that implements the trait `Function`. It gives its signature, its return type and its result. The function `call` checks the arguments against the signature, as `Function.Call` does in Go. A type that wraps a function implements the same trait, as `Unpredictable` does.
 
 A `FunctionSet` lists its functions in one method, which gives each name and function to a `Lookup`. The lookup uses only the function that it is for: it calls it, gets its signature, or gets the names. So a set names each function once, and a wrapper lists its own functions and then those of the set in it. The first function with a name counts. The time to find a function grows with the number of functions, but one step only compares two names.
@@ -71,6 +82,8 @@ The nodes of an expression are in one `Vec`, and a node names the nodes in it by
 
 Each group of constructs has its own files, for example `parse_operators.blood` and `evaluate_operators.blood`. The parser is one loop over the constructs that wait for an expression (`Pending`). A new construct adds a case to `Pending` and a kind of node. It also adds the nodes in this node to `children`, the steps for them to `prepare`, and its result to `apply`.
 
+The nodes are private, so their form can change. `SyntaxNode` and `ExpressionView` are the public form: small borrowed references to a part of a tree. `ExpressionView.kind` gives an `ExpressionKind`, which has a case for each kind of node, with borrowed parts. A new kind of node adds a case to it, and a missing one does not compile. The walk through a tree uses only `children`, so it needs no change.
+
 One function parses all binary operators. It keeps the operators that wait for a right operand in a `Vec`. An operator takes its operands when the next operator does not bind more strongly.
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
@@ -87,7 +100,9 @@ A part of an expression is an `ExpressionView`, a borrowed expression and the in
 
 ### Loops
 
-A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A `for` directive in a template uses the same list.
+A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one `Scope` with the variables of all open loops and function bodies. It looks for a name there first, and then in the context of the caller. In the body of a function, the variables of its callers do not count. A `for` directive in a template uses the same scope.
+
+A mark can mean that a value is a secret. A loop and a function take the marks off the collection or the arguments, so the variables that they add no longer have them. The `Scope` therefore knows which variables are hidden, and a diagnostic says only that they are marked. All variables that are added in a hidden loop or body are hidden too, because an expression such as `[x]` gives the element again. A search for the variables that a collection uses would miss such cases or need much time.
 
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
@@ -131,11 +146,17 @@ A diagnostic of an evaluation owns the source range of its expression and a summ
 
 An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
 
+The text of a diagnostic comes from that summary and from a `SourceFile`, which owns the bytes of a file and an index of its lines and top-level blocks. A caller makes it once for each file. Without the index, each diagnostic would need time for the size of the file. The causes of a diagnostic can be as deep as the source, and all of them can be on one long line. Thus the writer keeps them in a list, and limits the source that they show together.
+
 ### Loops in the conditions of loops
 
 As in Go, a `for` expression evaluates its condition once without an element, to find errors that do not depend on one, and then for each element. A splat evaluates the keys after it for each element. If such a part contains another loop with such a part, and so on, a direct evaluation needs time that doubles for each level.
 
 The evaluator thus keeps the result of the first loop in such a part. A number stands for each element of a loop. The key of a result is the node and the numbers of the elements whose variables the node uses. A search of the tree finds these variables before the first such loop, in time that is proportional to the number of nodes. A loop that uses the variables of more than 16 other loops does not keep its result, so a key has a fixed largest size. The evaluator drops all kept results after the outermost loop.
+
+The kept results belong to one expression. If a function has a body, the evaluator starts without results for each call of it, and has those of the caller again after the call. The parameters thus do not need a number. A function can also add variables for the evaluation of an argument, and the search of the tree does not find their names. Each set of such variables has a number, which is in the keys of all results in that argument.
+
+The diagnostics of a kept result can occur again. A function such as `try` thus gets copies of them.
 
 A new kind of loop takes its numbers from `element_numbers` and gives them to `enter_loop`. If it evaluates a part more than once, it also needs a case in `repeated_part`.
 
@@ -145,7 +166,7 @@ No input can overflow the stack, at any size of file or depth of nesting. Memory
 
 Code that follows the nesting of its input must not call itself, directly or through other functions. It keeps its pending work in a `Vec` on the heap. This rule covers every operation: parsing, evaluation, conversion, comparison, hashing, JSON, formatting, and decoding. There is no nesting limit, because a limit is safe only if the size of the stack is known.
 
-A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator limits the number of active calls, because a function that calls itself never ends. This limit gives a normal diagnostic.
+A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator permits 1,000 active bodies, because a function that calls itself never ends, and each active call can hold a copy of a large value. More of them end the whole evaluation with one diagnostic. A function such as `try` cannot catch it: if each level tried two calls, the evaluation would need 2^1,000 of them. Calls in the arguments of other calls do not count.
 
 A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
 

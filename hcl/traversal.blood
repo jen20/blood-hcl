@@ -58,7 +58,8 @@ pub fn Traversal.into_relative(move t: Traversal) -> Vec<TraversalStep> {
 /// the whole variable. After an error, the value is unknown.
 pub fn Traversal.value(t: Traversal, ctx: EvalContext) -> Outcome<cty.Value> from {} {
     let .Some(root) = ctx.variable(t.root) else {
-        return failed_step(unknown_variable(ctx, t.root), .Some(t.root_span.in_file(t.filename)))
+        let suggestions = SUGGESTION_BUDGET
+        return failed_step(unknown_variable(new_scope(ctx), t.root, mut suggestions), .Some(t.root_span.in_file(t.filename)))
     }
     follow_steps(root, t.steps, t.filename)
 }

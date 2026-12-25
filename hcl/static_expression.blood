@@ -40,9 +40,6 @@ pub fn ExpressionView.to_expression(move v: ExpressionView) -> Expression from {
     Expression { filename: e.filename.clone(), nodes: move nodes, root: v.node - from, errors: move own }
 }
 
-/// See [[Expression.value]].
-pub fn ExpressionView.value(move v: ExpressionView, ctx: EvalContext) -> Outcome<cty.Value> from {} { evaluate(v.tree, v.node, ctx) }
-
 /// See [[Expression.range]].
 pub fn ExpressionView.range(move v: ExpressionView) -> Range from {} { node_range(v.tree, v.node) }
 

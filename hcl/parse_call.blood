@@ -1,0 +1,119 @@
+/// The parser of function calls.
+namespace hcl
+
+/// The parts of a function call in the syntax tree.
+priv struct CallNode {
+    /// The name. One in a namespace has `::` between its parts.
+    name: str,
+    arguments: Vec<u64>,
+    /// Whether `...` is after the last argument, so that each of its elements
+    /// is an argument.
+    expands: bool,
+    name_end: Pos,
+    /// The opening parenthesis.
+    open: Pos,
+    /// The start of the closing parenthesis.
+    close: Pos,
+}
+
+/// A function call that the parser did not read to its end.
+priv struct OpenCall { start: Pos, node: CallNode }
+
+/// Reads the rest of a name and the opening parenthesis, after the first part
+/// of the name.
+priv fn start_call(mut p: Parser, mut waiting: Vec<Pending>, first: Token) -> ParseState {
+    let name = text_of(p, first)
+    let end = first.span.end
+    let next = read(mut p)
+    while next.kind == .DoubleColon {
+        let part = read(mut p)
+        if part.kind != .Ident { return lost_call(mut p, first, part.span, "Missing function name", "The name of a function must come after \"::\".") }
+        name.push("::")
+        name.push(text_of(p, part))
+        end = part.span.end
+        next = read(mut p)
+    }
+    if next.kind != .OParen { return lost_call(mut p, first, next.span, "Missing open parenthesis", "An opening parenthesis must come after the name of a function.") }
+    p.newlines.push(false)
+    p.calls.push(OpenCall { start: first.span.start, node: CallNode { name, arguments: [], expands: false, name_end: end, open: next.span.start, close: next.span.end } })
+    next_argument(mut p, mut waiting)
+}
+
+/// Goes on after a name that is not the start of a call.
+priv fn lost_call(mut p: Parser, first: Token, at: Span, summary: str, detail: str) -> ParseState {
+    let span = first.span.to(at)
+    let index = p.diagnostics.items.len() - p.expression_from
+    report_in(mut p, summary, detail, at, .Some(span))
+    p.syntax_errors = true
+    while !(read(mut p).kind is .OParen | .EOF) {}
+    recover(mut p, .CParen)
+    .Term { node: add_node(mut p, span, .SyntaxError { first: index, end: index + 1 }) }
+}
+
+/// Ends the call at a closing parenthesis, or starts an argument.
+priv fn next_argument(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
+    if peek(p).kind == .CParen {
+        let close = read(mut p).span
+        return end_call(mut p, close)
+    }
+    waiting.push(Pending.Argument { before: p.diagnostics.items.len() })
+    start_expression(p, mut waiting)
+}
+
+/// Adds an argument to the call, and reads what comes after it.
+priv fn finish_argument(mut p: Parser, mut waiting: Vec<Pending>, before: u64, argument: u64) -> ParseState {
+    let call = p.calls.len() - 1
+    push_exact(mut p.calls[call].node.arguments, argument)
+    if is_lost(p, before) { return abandon_call(mut p) }
+    let separator = read(mut p)
+    let start = p.calls[call].start
+    let around: Option<Span> = .Some(Span { start, end: separator.span.end })
+    match separator.kind {
+        .Comma => return next_argument(mut p, mut waiting),
+        .CParen => return end_call(mut p, separator.span),
+        .Ellipsis => {
+            p.calls[call].node.expands = true
+            if peek(p).kind == .CParen {
+                let close = read(mut p).span
+                return end_call(mut p, close)
+            }
+            if !p.recovery { report_in(mut p, "Missing closing parenthesis", "Only a closing parenthesis can come after \"...\".", separator.span, around) }
+        },
+        .EOF => {
+            let open = p.calls[call].node.open
+            report(mut p, "Unterminated function call", "The source ends before the closing parenthesis of this function call.", Span { start, end: forward(open, 1, 1) })
+        },
+        _ => report_in(mut p, "Missing argument separator", "There must be a comma between two arguments.", separator.span, around),
+    }
+    abandon_call(mut p)
+}
+
+/// Goes on after the closing parenthesis of a call with an error. If there is
+/// none, the call ends with the source.
+priv fn abandon_call(mut p: Parser) -> ParseState {
+    recover(mut p, .CParen)
+    let close = previous_span(p)
+    end_call(mut p, close)
+}
+
+priv fn end_call(mut p: Parser, close: Span) -> ParseState {
+    let _ = p.newlines.pop() ?? true
+    let .Some(OpenCall { start, node }) = p.calls.try_pop() else { return .Whole { node: 0 } }
+    let one = Vec.with_capacity<CallNode>(1)
+    one.push(CallNode { close: close.start, ..node })
+    .Term { node: add_node(mut p, Span { start, end: close.end }, .Call(move one)) }
+}
+
+/// Lends the call at a node, or none for another node.
+priv fn call_at(e: Expression, node: u64) -> Option<view CallNode> from { e } {
+    match e.nodes[node].kind { .Call(one) => .Some(one[0]), _ => .None }
+}
+
+/// The source of the name.
+priv fn name_span(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: call.name_end } }
+
+/// The source from the name to the opening parenthesis.
+priv fn call_start(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: forward(call.open, 1, 1) } }
+
+/// See [[moved_node]].
+priv fn moved_call(c: CallNode, n: u64) -> CallNode from {} { CallNode { arguments: [i.saturating_sub(n) for i in c.arguments], name: c.name.clone(), expands: c.expands, name_end: c.name_end, open: c.open, close: c.close } }

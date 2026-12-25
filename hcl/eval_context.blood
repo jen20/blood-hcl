@@ -48,33 +48,91 @@ priv fn allows_variables(c: EvalContext) -> bool {
     true
 }
 
-/// The error about a name that no context has, as a summary and a detail.
-priv fn unknown_variable(c: EvalContext, name: str) -> Problem {
-    if !allows_variables(c) { return Problem { summary: "Variables not allowed", detail: "This expression cannot use variables." } }
-    missing_variable(name, similar_variable(c, name))
+/// The variables at a place of an evaluation.
+priv struct Scope {
+    context: view EvalContext,
+    /// The variables that the evaluation adds. The last ones hide the others, and
+    /// all of them hide those of the context.
+    added: Vec<AddedVariables>,
+    /// The last item of `added` with each name. So a search does not need more
+    /// time if there are many items.
+    latest: Map<str, u64>,
+    /// The first item of `added` that counts here. The ones before it belong to
+    /// the callers of the function whose body this is.
+    first: u64,
+    /// The number of the current element of each open loop, and the first of
+    /// these loops that counts here. See [[element_numbers]].
+    elements: Vec<u64>,
+    first_loop: u64,
+    /// How many items of `added` are hidden.
+    hidden: u64,
 }
 
-/// The error about an unknown name, with a similar one if there is one.
-priv fn missing_variable(name: str, similar: Option<str>) -> Problem {
+/// Variables, and the values that `Scope.latest` had for their names before.
+///
+/// If `hidden`, a diagnostic must not show the values, apart from those with a
+/// name in `shown`.
+priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>>, hidden: bool, shown: Set<str> }
+
+priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0, elements: [], first_loop: 0, hidden: 0 } }
+
+priv fn add_variables(mut s: Scope, move values: Map<str, cty.Value>, hidden: bool, move shown: Set<str>) {
+    let before = Vec.with_capacity<Option<u64>>(values.len())
+    for name in values.keys_view() {
+        before.push(s.latest.lookup_str(name))
+        s.latest.insert(name.clone(), s.added.len())
+    }
+    s.added.push(AddedVariables { values, before, hidden, shown })
+    if hidden { s.hidden = s.hidden + 1 }
+}
+
+/// Removes the variables that [[add_variables]] added last.
+priv fn remove_variables(mut s: Scope) {
+    let AddedVariables { values, before, hidden, .. } = s.added.pop() ?? { return }
+    if hidden { s.hidden = s.hidden - 1 }
+    let names = values.keys_view()
+    for i in 0..names.len() {
+        if before[i] is .Some(last) { s.latest.insert(names[i].clone(), last) } else { let _ = s.latest.remove(names[i]) }
+    }
+}
+
+/// Lends the value of a variable. See [[EvalContext.variable]].
+priv fn find_variable(s: Scope, name: str) -> Option<view cty.Value> from { s } {
+    if s.latest.lookup_str(name) is .Some(i) { if i >= s.first { return s.added[i].values.get_view(name) } }
+    s.context.variable(name)
+}
+
+/// Whether a diagnostic must not show the value of a variable, although it has
+/// no marks.
+priv fn is_hidden(s: Scope, name: str) -> bool {
+    if s.latest.lookup_str(name) is .Some(i) { i >= s.first && s.added[i].hidden && !s.added[i].shown.contains(name) } else { false }
+}
+
+/// How many bytes of names the suggestions of one evaluation can compare. As for
+/// the descriptions in diagnostics, many errors would need too much time without
+/// a limit.
+priv const SUGGESTION_BUDGET: u64 = 20000000
+
+/// The error about a name that no context has, as a summary and a detail.
+priv fn unknown_variable(s: Scope, name: str, mut budget: u64) -> Problem {
+    if s.first == s.added.len() && !allows_variables(s.context) { return Problem { summary: "Variables not allowed", detail: "This expression cannot use variables." } }
     let detail = "There is no variable with the name \"$name\"."
-    if similar is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+    if similar_variable(s, name, mut budget) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
     Problem { summary: "Unknown variable", detail }
 }
 
 /// The name of a variable that is almost the same: the first one by the order
 /// of the text, from the nearest context that has one.
-priv fn similar_variable(c: EvalContext, name: str) -> Option<str> {
-    let at: view EvalContext = c
+priv fn similar_variable(s: Scope, name: str, mut budget: u64) -> Option<str> {
+    let i = s.added.len()
+    while i > s.first {
+        i = i - 1
+        if first_similar(name, s.added[i].values.keys_view(), mut budget) is .Some(other) { return .Some(other) }
+        if budget == 0 { return .None }
+    }
+    let at: view EvalContext = s.context
     while true {
-        if at.variables is .Some(all) {
-            let best: Option<str> = .None
-            for other in all.keys_view() {
-                if !is_similar(name, other) { continue }
-                if best is .Some(b) { if !(other < b) { continue } }
-                best = .Some(other.clone())
-            }
-            if best.is_some() { return best }
-        }
+        if at.variables is .Some(all) { if first_similar(name, all.keys_view(), mut budget) is .Some(other) { return .Some(other) } }
         let .Some(up) = at.parent else { return .None }
         at = up
     }

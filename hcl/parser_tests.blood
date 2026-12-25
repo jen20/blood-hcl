@@ -35,7 +35,7 @@ test "attributes, ranges, values and diagnostics agree with Go" {
             let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
             assert "${f[2]} $all" == "${f[2]} ${f[5]}"
         }
-        assert rows == 5291
+        assert rows == 5550
     }
 }
 
@@ -83,4 +83,83 @@ test "a body with many attributes finds each one, and each second definition" {
     assert body.attribute("a20").is_none()
     src.append_copy(src.clone())
     assert parse(src, "f").diagnostics.items.len() == 20
+}
+
+priv const LAST_POSITION: u64 = 18446744073709551615
+
+/// A position as it is in source that starts at `start`, if it is `p` in
+/// source that starts at the initial position.
+priv fn moved(p: Pos, start: Pos) -> Pos {
+    let column = if p.line == 1 { start.column.saturating_add(p.column - 1) } else { p.column }
+    Pos { line: start.line.saturating_add(p.line - 1), column, byte: start.byte.saturating_add(p.byte) }
+}
+
+priv fn moved_range(r: Range, start: Pos) -> Range from {} { Range { filename: r.filename.clone(), start: moved(r.start, start), end: moved(r.end, start) } }
+
+/// Whether the diagnostics are the same, but for the position of the source.
+priv fn same_but_moved(a: Diagnostics, b: Diagnostics, start: Pos) -> bool {
+    if a.items.len() != b.items.len() { return false }
+    for i in 0..a.items.len() {
+        // The detail can name a position, so it is not compared.
+        if a.items[i].summary != b.items[i].summary { return false }
+        let .Some(subject) = a.items[i].subject else { return false }
+        if b.items[i].subject != .Some(moved_range(subject, start)) { return false }
+        if a.items[i].context is .Some(c) { if b.items[i].context != .Some(moved_range(c, start)) { return false } }
+    }
+    true
+}
+
+test "source can start near the largest position" {
+    let bodies: [str; 14] = [
+        "a = 1 # one\nb = [1, true]\n\nc \"x\\ny\" z {\n  d = -(2 + 3)\n}\n", "\u{FEFF}a = 1\n", "a \"b\" {}\na = {b = [1]}\n", "a \"b\\q\\u12\" {}\n",
+        "a \"b", "a \"b\nc\" {}\n", "a \"$${b}\" {}\n", "a { b = 1 }\na {", "a = 1\na = 2\nb = ' ;\n", "a = [1\n",
+        "a = <<E\n  x\n $${b}\nE\nc = <<-E\n    x\n  $${1}\n    y\n  E\n", "a = <<E\nx", "b \"l\" {\n  a = f(<<-E\n    x\n  E\n  , 1)\n}\n", "a = f(1,\n  2\nb = 1\n",
+    ]
+    let others: [str; 27] = [
+        "f(1, 2)", "ns::f(a, [b]...)", "f(", "f(1 2)", "f(a, g(b)[0].c)", "ns::", "f(1,\n  2\n).a", "\"a$${b}c\"", "\"$${b}\"", "\"x  $${~ f(\"y\") ~}  z\"", "\"%{ if a }b%{ else }c%{ endif }\"", "\"%{ for k, v in a ~}\n  $${v}\n%{ endfor ~}\n d\"", "\"%{ if a }b", "\"%{ endfor }\"", "\"a\\qb$${c d}\"", "\"a$${b", "<<-E\n    a\n  $${b}\n    c\nE\n", "\"$$$${a}%%{b}\"",
+        "a.b[0].c", "a[\"b\\tc\"].d", "a[\"b", "[for x in [1, 2] : x]", "(1 +\n 2) * 3", "a[*].b", "a.*.b", "$${a}", ""]
+    for back in 0..16 {
+        let near = LAST_POSITION - back
+        for start in [Pos { line: near, column: near, byte: near }, Pos { line: near, column: 1, byte: 0 }, Pos { line: 1, column: near, byte: 0 }, Pos { line: 1, column: 1, byte: near }] {
+            for text in bodies {
+                let src = std.bytes.of_str(text)
+                let Outcome { value: want, diagnostics: wanted } = parse(src, "f")
+                let Outcome { value: got, diagnostics } = parse_at(src, "f", start)
+                assert same_but_moved(wanted, diagnostics, start)
+                assert got.range() == moved_range(want.range(), start) && got.end_range() == moved_range(want.end_range(), start)
+                assert got.attributes().len() == want.attributes().len() && got.blocks().len() == want.blocks().len()
+                for i in 0..want.attributes().len() {
+                    let a = want.attributes()[i]
+                    let b = got.attributes()[i]
+                    assert a.name() == b.name() && b.range() == moved_range(a.range(), start)
+                    assert b.expression().start_range() == moved_range(a.expression().start_range(), start)
+                    assert a.value(EvalContext.new()).value == b.value(EvalContext.new()).value
+                }
+                for i in 0..want.blocks().len() { assert got.blocks()[i].header() == want.blocks()[i].header() }
+            }
+            for text in others {
+                let src = std.bytes.of_str(text)
+                let Outcome { value: want, diagnostics: wanted } = parse_expression(src, "f", .initial())
+                let Outcome { value: got, diagnostics } = parse_expression(src, "f", start)
+                assert same_but_moved(wanted, diagnostics, start)
+                assert got.range() == moved_range(want.range(), start) && got.start_range() == moved_range(want.start_range(), start)
+                assert got.value(EvalContext.new()).value == want.value(EvalContext.new()).value && got.variables().len() == want.variables().len()
+                for pattern in [false, true] {
+                    let one = if pattern { parse_traversal_pattern(src, "f", .initial()) } else { parse_traversal(src, "f", .initial()) }
+                    let two = if pattern { parse_traversal_pattern(src, "f", start) } else { parse_traversal(src, "f", start) }
+                    assert same_but_moved(one.diagnostics, two.diagnostics, start)
+                    assert one.value.is_some() == two.value.is_some()
+                    if one.value is .Some(a) { if two.value is .Some(b) { assert a.root == b.root && a.steps.len() == b.steps.len() && b.range() == moved_range(a.range(), start) } }
+                }
+                let one = parse_template(src, "f", .initial())
+                let two = parse_template(src, "f", start)
+                assert same_but_moved(one.diagnostics, two.diagnostics, start) && two.value.range() == moved_range(one.value.range(), start)
+                assert two.value.value(EvalContext.new()).value == one.value.value(EvalContext.new()).value
+                let plain = lex_template(src, "f", .initial()).value
+                let tokens = lex_template(src, "f", start).value
+                assert plain.len() == tokens.len()
+                for i in 0..plain.len() { assert plain[i].kind == tokens[i].kind && plain[i].bytes(src) == tokens[i].bytes(src) && tokens[i].span.end == moved(plain[i].span.end, start) }
+            }
+        }
+    }
 }

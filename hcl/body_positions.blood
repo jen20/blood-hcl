@@ -9,13 +9,21 @@ pub fn Body.block_at(b: Body, byte: u64) -> Option<view Block<Body>> from { b } 
     .Some(b.blocks[i])
 }
 
+/// Lends the block that contains the byte and that has no block in it that
+/// does.
+pub fn Body.innermost_block_at(b: Body, byte: u64) -> Option<view Block<Body>> from { b } {
+    let found = b.block_at(byte) ?? { return .None }
+    while found.body.block_at(byte) is .Some(inner) { found = inner }
+    .Some(found)
+}
+
 /// Lends the attribute that contains the byte, in the innermost block at the
 /// byte.
 pub fn Body.attribute_at(b: Body, byte: u64) -> Option<view Attribute> from { b } {
     let body: view Body = b
     while body.block_index_at(byte) is .Some(i) { body = body.blocks[i].body }
-    for i in 0..body.attributes.len() { if body.attributes[i].span.contains(byte) { return .Some(body.attributes[i]) } }
-    .None
+    let i = last_from(body.attributes.len(), byte, |i| body.attributes[i].span.start.byte) ?? { return .None }
+    if body.attributes[i].span.contains(byte) { .Some(body.attributes[i]) } else { .None }
 }
 
 /// Lends the expression of the attribute at the byte, if the expression
@@ -25,8 +33,9 @@ pub fn Body.expression_at(b: Body, byte: u64) -> Option<view Expression> from { 
     if a.expression.nodes[a.expression.root].span.contains(byte) { .Some(a.expression) } else { .None }
 }
 
-/// The index of the block in this body that contains the byte.
+/// The index of the block in this body that contains the byte. The blocks are
+/// in the order of the source.
 priv fn Body.block_index_at(b: Body, byte: u64) -> Option<u64> {
-    for i in 0..b.blocks.len() { if b.blocks[i].type_span.to(b.blocks[i].close_brace_span).contains(byte) { return .Some(i) } }
-    .None
+    let i = last_from(b.blocks.len(), byte, |i| b.blocks[i].type_span.start.byte) ?? { return .None }
+    if byte < b.blocks[i].close_brace_span.end.byte { .Some(i) } else { .None }
 }

@@ -50,6 +50,10 @@ priv enum NodeKind {
     Unary { op: UnaryOperator, operand: u64, symbol: Span },
     Binary { op: BinaryOperator, left: u64, right: u64 },
     Conditional { condition: u64, yes: u64, no: u64 },
+    /// A function call. The span goes from the name to the closing parenthesis.
+    /// The list has one item. It makes the other nodes smaller, and lets a
+    /// function lend the item.
+    Call(Vec<CallNode>),
     Tuple { elements: Vec<u64> },
     /// Each key, and after it its value. Each key is an [[NodeKind.ObjectKey]].
     Object { items: Vec<u64> },
@@ -87,6 +91,7 @@ priv fn children(kind: NodeKind, mut out: Vec<u64>) {
         .Unary { operand, .. } => out.push(operand),
         .Binary { left, right, .. } => { out.push(left); out.push(right) },
         .Conditional { condition, yes, no } => { out.push(condition); out.push(yes); out.push(no) },
+        .Call(one) => for i in one[0].arguments { out.push(i) },
         .Tuple { elements } => out.append_copy(elements),
         .Object { items } => out.append_copy(items),
         .ObjectKey { wrapped, name } => if name.is_none() { out.push(wrapped) },
@@ -104,7 +109,7 @@ priv fn children(kind: NodeKind, mut out: Vec<u64>) {
 
 /// The names of the variables of a loop: that of the key, if there is one, and
 /// that of the value.
-priv struct LoopNames { key: Option<str>, value: str }
+pub struct LoopNames { pub key: Option<str>, pub value: str }
 
 /// The names that a loop adds, or none for another node. The first node of
 /// [[children]] is the collection. All the others can use these names.
@@ -131,6 +136,7 @@ priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
         .Unary { op, operand, symbol } => .Unary { op, operand: operand.saturating_sub(n), symbol },
         .Binary { op, left, right } => .Binary { op, left: left.saturating_sub(n), right: right.saturating_sub(n) },
         .Conditional { condition, yes, no } => .Conditional { condition: condition.saturating_sub(n), yes: yes.saturating_sub(n), no: no.saturating_sub(n) },
+        .Call(one) => .Call([moved_call(one[0], n)]),
         .Tuple { elements } => .Tuple { elements: [i.saturating_sub(n) for i in elements] },
         .Object { items } => .Object { items: [i.saturating_sub(n) for i in items] },
         .ObjectKey { wrapped, name } => .ObjectKey { wrapped: wrapped.saturating_sub(n), name: name.clone() },
@@ -158,31 +164,34 @@ priv fn node_range(e: Expression, node: u64) -> Range from {} { e.nodes[node].sp
 /// left operand of an operator or the opening bracket of an index.
 pub fn Expression.start_range(e: Expression) -> Range { start_range_at(e, e.root) }
 
-priv fn start_range_at(e: Expression, node: u64) -> Range from {} {
+priv fn start_range_at(e: Expression, node: u64) -> Range from {} { start_of(e, node).in_file(e.filename) }
+
+/// The span for [[Expression.start_range]] of a node.
+priv fn start_of(e: Expression, node: u64) -> Span {
     let at = node
     while true {
         match e.nodes[at].kind {
-            .Unary { symbol, .. } => return symbol.in_file(e.filename),
+            .Unary { symbol, .. } => return symbol,
             // As in Go, this is only the opening bracket.
-            .Index { brackets, .. } => return first_character(brackets).in_file(e.filename),
-            .Tuple { .. } | .Object { .. } | .For { .. } => return first_character(e.nodes[at].span).in_file(e.filename),
-            .Splat { marker, .. } => return marker.in_file(e.filename),
+            .Index { brackets, .. } => return first_character(brackets),
+            .Tuple { .. } | .Object { .. } | .For { .. } => return first_character(e.nodes[at].span),
+            .Splat { marker, .. } => return marker,
             .Binary { left, .. } => at = left,
             .Conditional { condition, .. } => at = condition,
             .Parentheses { inner } => at = inner,
+            .Call(one) => return call_start(one[0], e.nodes[at].span),
             .ObjectKey { wrapped, .. } => at = wrapped,
             .Template { parts } => at = parts[0],
-            .ForDirective { open, .. } => return open.in_file(e.filename),
-            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return node_range(e, at),
+            .ForDirective { open, .. } => return open,
+            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return e.nodes[at].span,
         }
     }
-    node_range(e, node)
+    e.nodes[node].span
 }
 
 /// The span of the bracket at the start of a span.
 priv fn first_character(s: Span) -> Span {
-    let p = s.start
-    Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }
+    Span { start: s.start, end: forward(s.start, 1, 1) }
 }
 
 /// Whether the expression is only text in quotes or in a heredoc. This is false
@@ -224,7 +233,8 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
     let out: Vec<u64> = []
     let inside: Vec<u64> = []
     // The names count here, and not the values.
-    let hidden = no_loop_variables()
+    let none = EvalContext.new()
+    let hidden = new_scope(none)
     let work: Vec<SearchStep> = [SearchStep.Visit(root)]
     while (try work.pop()) is .Ok(step) {
         match step {
@@ -256,8 +266,8 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
     out
 }
 
-priv fn is_loop_variable(e: Expression, node: u64, hidden: LoopVariables) -> bool {
-    if e.nodes[node].kind is .Variable { name, .. } { loop_variable(hidden, name).is_some() } else { false }
+priv fn is_loop_variable(e: Expression, node: u64, hidden: Scope) -> bool {
+    if e.nodes[node].kind is .Variable { name, .. } { hidden.latest.lookup_str(name).is_some() } else { false }
 }
 
 /// The traversal of a variable node, or none for another node.

@@ -117,18 +117,14 @@ func hclTemplates(w *bufio.Writer) error {
 	seen := map[string]bool{}
 	i := 0
 	row := func(kind, source string, parse func(source []byte, start hcl.Pos) (hclsyntax.Expression, hcl.Diagnostics)) {
-		lexed := source
-		if kind == "template" {
-			lexed = "<<EOT\n" + source + "\nEOT\n"
-		}
-		if seen[kind+source] || !supported([]byte(lexed)) || hasInfinity(source) {
+		if seen[kind+source] || hasInfinity(source) {
 			return
 		}
 		seen[kind+source] = true
 		start := startPos(i)
 		i++
 		e, diags := parse([]byte(source), start)
-		if e == nil {
+		if e == nil || hasLostCall(e) {
 			return
 		}
 		if text, ok := expressionText(e, ctx); ok {

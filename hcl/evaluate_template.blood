@@ -53,19 +53,19 @@ priv enum TextStep {
     NextElement(u64),
 }
 
-priv fn write_text(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, ctx: EvalContext, step: TextStep, mut steps: Vec<EvalStep>) {
+priv fn write_text(mut ev: Evaluator, mut scope: Scope, e: Expression, step: TextStep, mut steps: Vec<EvalStep>) {
     match step {
         .Write(node) => start_text(mut ev, e, node, mut steps),
-        .AddResult { template, part } => add_result(mut ev, e, Scope { ctx, loops }, template, part),
+        .AddResult { template, part } => add_result(mut ev, e, scope, template, part),
         .Join => join_text(mut ev),
         .Drop => {
             let text = pop_text(mut ev)
             ev.writer.buffer.truncate(text.from)
             add_marks(mut ev.writer.texts[ev.writer.texts.len() - 1].marks, text.marks)
         },
-        .Choose(node) => choose_text(mut ev, e, Scope { ctx, loops }, node, mut steps),
-        .StartLoop(node) => start_directive(mut ev, e, Scope { ctx, loops }, node, mut steps),
-        .NextElement(node) => next_in_directive(mut ev, mut loops, e, node, mut steps),
+        .Choose(node) => choose_text(mut ev, e, scope, node, mut steps),
+        .StartLoop(node) => start_directive(mut ev, e, scope, node, mut steps),
+        .NextElement(node) => next_in_directive(mut ev, mut scope, e, node, mut steps),
     }
 }
 
@@ -178,19 +178,19 @@ priv fn start_directive(mut ev: Evaluator, e: Expression, scope: Scope, node: u6
     let .Some(collection) = move opened else { push_text_from_here(mut ev, false, cty.Marks.new(), problems); return }
     if !collection.is_known() { push_text_from_here(mut ev, false, cty.Marks.new(), problems); return }
     let count = collection.count() ?? 0
-    let first = element_numbers(mut ev.reuse, scope.loops, at, count, ev.quiet > 0)
-    let hidden = hides_elements(e, scope.loops, at, marks)
+    let first = element_numbers(mut ev.reuse, scope, at, count, ev.quiet > 0)
+    let hidden = hides_values(scope, marks)
     push_text_from_here(mut ev, true, move marks, problems)
     ev.writer.loops.push(OpenLoop { collection, count, next: 0, first, marks: cty.Marks.new(), hidden })
     steps.push(EvalStep.Text(.NextElement(node)))
 }
 
-priv fn next_in_directive(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+priv fn next_in_directive(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, mut steps: Vec<EvalStep>) {
     let .ForDirective { names, body, .. } = e.nodes[node].kind else { return }
     let top = ev.writer.loops.len() - 1
     let i = ev.writer.loops[top].next
     if i > 0 {
-        leave_loop(mut loops)
+        leave_loop(mut scope)
         // The marks of the elements count only if all of them are known.
         let text = ev.writer.texts.len() - 1
         let marks = std.mem.replace(mut ev.writer.texts[text].marks, cty.Marks.new())
@@ -203,7 +203,7 @@ priv fn next_in_directive(mut ev: Evaluator, mut loops: LoopVariables, e: Expres
         let key: Option<(str, cty.Value)> = .None
         if names.key is .Some(k) { key = .Some((k.clone(), ev.writer.loops[top].collection.key_at(i) ?? any.clone())) }
         let value = if (try ev.writer.loops[top].collection.value_at(i)) is .Ok(v) { v.to_value() } else { any }
-        enter_loop(mut loops, move key, names.value, move value, ev.writer.loops[top].first + i, ev.writer.loops[top].hidden)
+        enter_loop(mut scope, move key, names.value, move value, ev.writer.loops[top].first + i, ev.writer.loops[top].hidden)
         steps.push(EvalStep.Text(.NextElement(node)))
         steps.push(EvalStep.Text(.Write(body)))
         return

@@ -1,13 +1,27 @@
 /// Suggestions for names with a typing error.
 namespace hcl
 
+/// The first name, by the order of the text, that is almost the same. Each name
+/// takes its length and one from the budget, and the search ends if it is empty.
+priv fn first_similar(name: str, all: [str], mut budget: u64) -> Option<str> from {} {
+    let x: Vec<u32> = characters_of(name)
+    let best: Option<str> = .None
+    for other in all {
+        if budget == 0 { return .None }
+        budget = budget.saturating_sub(other.len() + 1)
+        if !is_similar(x, other) { continue }
+        if best is .Some(b) { if !(other < b) { continue } }
+        best = .Some(other.clone())
+    }
+    best
+}
+
 /// Whether at most two characters must be added, removed or replaced to make
-/// one name from the other.
-priv fn is_similar(a: str, b: str) -> bool {
-    let x: Vec<u32> = characters_of(a)
+/// the name `b` from the one with the characters `x`.
+priv fn is_similar(x: [u32], b: str) -> bool {
     let y: Vec<u32> = characters_of(b)
     if x.len() > y.len() + 2 || y.len() > x.len() + 2 { return false }
-    // The distances from a start of `a` to each start of `b`. Only starts with
+    // The distances from a start of `x` to each start of `b`. Only starts with
     // almost the same length matter, so the time does not grow with the square
     // of the length.
     let far: u64 = 3

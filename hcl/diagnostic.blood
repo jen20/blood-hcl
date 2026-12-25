@@ -5,7 +5,6 @@ namespace hcl
 pub enum Severity { Error, Warning }
 
 /// An error or a warning about a configuration.
-@derive(Eq)
 pub struct Diagnostic {
     pub severity: Severity,
     /// The kind of problem, in a few words.
@@ -18,6 +17,78 @@ pub struct Diagnostic {
     pub context: Option<Range>,
     /// The expression that has the problem, if it was found in an evaluation.
     pub evaluated: Option<EvaluatedExpression> = .None,
+    /// More about a problem with a function call.
+    pub call: Option<CallProblem> = .None,
+}
+
+/// What a diagnostic says about a function call.
+pub enum CallProblem {
+    /// There is no function with this name. `prefix` is its namespace: empty, or it ends
+    /// with `::`.
+    Unknown { prefix: str, name: str },
+    /// The call of a function has a problem.
+    Failed {
+        name: str,
+        /// The error of the function itself, if it has one.
+        error: Option<cty.CallError>,
+        /// The errors in the body of the function, or in the arguments that it
+        /// evaluated.
+        causes: Vec<Diagnostic>,
+    },
+}
+
+/// Lends the diagnostics that are the reason for this one.
+pub fn Diagnostic.causes(d: Diagnostic) -> Option<[Diagnostic]> from { d } {
+    let .Some(call) = d.call else { return .None }
+    match call { .Failed { causes, .. } => .Some(causes), .Unknown { .. } => .None }
+}
+
+@derive(Copy)
+priv struct DiagnosticPair { a: view Diagnostic, b: view Diagnostic }
+
+/// A diagnostic can have causes that have causes. So this keeps the pairs that
+/// it must compare in a list.
+impl std.Eq for Diagnostic {
+    fn eq(a: Diagnostic, b: Diagnostic) -> bool {
+        let work: Vec<DiagnosticPair> = [DiagnosticPair { a, b }]
+        while (try work.pop()) is .Ok(pair) {
+            if !same_problem(pair.a, pair.b) { return false }
+            if !add_causes(pair.a, pair.b, mut work) { return false }
+        }
+        true
+    }
+}
+
+/// Whether two diagnostics are equal without their causes.
+priv fn same_problem(a: Diagnostic, b: Diagnostic) -> bool {
+    if a.severity != b.severity || a.summary != b.summary || a.detail != b.detail || a.subject != b.subject { return false }
+    a.context == b.context && a.evaluated == b.evaluated && same_call(a.call, b.call)
+}
+
+priv fn same_call(a: Option<CallProblem>, b: Option<CallProblem>) -> bool {
+    let .Some(x) = a else { return b.is_none() }
+    let .Some(y) = b else { return false }
+    if x is .Unknown { prefix, name } { return y is .Unknown { prefix: other_prefix, name: other } && prefix == other_prefix && name == other }
+    x is .Failed { name, error, .. } && y is .Failed { name: other, error: other_error, .. } && name == other && error == other_error
+}
+
+/// Adds the causes to the pairs. It is false if the numbers of them differ.
+priv fn add_causes(a: Diagnostic, b: Diagnostic, mut work: Vec<DiagnosticPair>) -> bool from { work, a, b } {
+    let .Some(x) = a.causes() else { return b.causes().is_none() }
+    let .Some(y) = b.causes() else { return false }
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { work.push(DiagnosticPair { a: x[i], b: y[i] }) }
+    true
+}
+
+/// The first cause that has no other cause, or the diagnostic itself.
+pub fn Diagnostic.first_cause(d: Diagnostic) -> view Diagnostic from { d } {
+    let at: view Diagnostic = d
+    while at.causes() is .Some(all) {
+        if all.len() == 0 { return at }
+        at = all[0]
+    }
+    at
 }
 
 /// An expression with the variables that it had when a diagnostic was made.
@@ -58,11 +129,22 @@ pub enum ValueSummary {
     Collection { type_name: str, elements: u64 },
 }
 
+/// The form is the range, the summary and the detail, and then those of the
+/// first cause.
 impl std.Show for Diagnostic {
     fn show(d: Diagnostic, mut out: str) {
-        if d.subject is .Some(r) { out.push("$r: ") }
-        out.push("${d.summary}; ${d.detail}")
+        show_alone(d, mut out)
+        if d.causes() is .Some(all) {
+            if all.len() == 0 { return }
+            out.push(" The first cause is ")
+            show_alone(d.first_cause(), mut out)
+        }
     }
+}
+
+priv fn show_alone(d: Diagnostic, mut out: str) {
+    if d.subject is .Some(r) { out.push("$r: ") }
+    out.push("${d.summary}; ${d.detail}")
 }
 
 /// Diagnostics, in the order in which the problems were found.

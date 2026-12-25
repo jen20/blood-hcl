@@ -99,7 +99,7 @@ func hclBlocks(w *bufio.Writer) error {
 		file, diags := hclsyntax.ParseConfig([]byte(source), "f", start)
 		body := file.Body.(*hclsyntax.Body)
 		tree, ok := syntaxTree(body)
-		if !ok || len(body.Blocks) == 0 || !supported([]byte(source)) {
+		if !ok || len(body.Blocks) == 0 {
 			continue
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%x\t%s\t%s\n", position(start.Line, start.Column, start.Byte), source, diagnostics(diags), tree)
@@ -212,7 +212,7 @@ func hclSchemas(w *bufio.Writer) error {
 		for i, source := range parts {
 			// The positions show the order of the sources.
 			file, _ := hclsyntax.ParseConfig([]byte(source), "f", hcl.Pos{Line: 1, Column: 1, Byte: 1000 * i})
-			if _, ok := syntaxTree(file.Body.(*hclsyntax.Body)); !ok || !supported([]byte(source)) {
+			if _, ok := syntaxTree(file.Body.(*hclsyntax.Body)); !ok {
 				return
 			}
 			bodies = append(bodies, file.Body)

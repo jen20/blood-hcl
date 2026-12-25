@@ -259,7 +259,7 @@ pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
 }
 
 /// The number with at most ten digits, as Go writes it for `%.10g`.
-priv fn number_short_text(x: Number) -> str {
+pub fn Number.to_short_text(x: Number) -> str {
     let sign = if x.neg { "-" } else { "" }
     if x.kind == .Zero { return "${sign}0" }
     if x.kind == .Infinite { return if x.neg { "-Inf" } else { "+Inf" } }

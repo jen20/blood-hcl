@@ -126,7 +126,7 @@ priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
     }
     let name = text_of(p, word)
     let detail = "\"$name\" is not a keyword of a template."
-    for other in ["if", "for", "else", "endif", "endfor"] { if is_similar(name, other) { detail.push(" Did you mean \"$other\"?"); break } }
+    for other in ["if", "for", "else", "endif", "endfor"] { if is_similar(characters_of(name), other) { detail.push(" Did you mean \"$other\"?"); break } }
     abandon_directive(mut p, "Invalid template control keyword", detail, word.span, .Some(open.span.to(word.span)))
     .None
 }

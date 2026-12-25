@@ -33,24 +33,33 @@ priv struct Reuse {
     /// The number of the first element of each collection.
     firsts: Map<Vec<u64>, u64>,
     next_element: u64,
+    /// The number for the variables that functions such as the ones with
+    /// [[CallAnswer.Evaluate]] added around the current node, or 0.
+    variables: u64,
+    /// The last variables for each argument, and their number.
+    added: Map<Vec<u64>, NumberedVariables>,
+    /// Whether the evaluator is in one of the outermost loops.
+    is_active: bool,
 }
+
+priv struct NumberedVariables { values: Map<str, cty.Value>, number: u64 }
 
 /// The nodes with results to keep.
 priv struct ReusePlan {
     /// The outermost loops. The kept results are of use only in one of them.
     outermost: Set<u64>,
     /// For each loop, the open loops whose variables it uses, as places in
-    /// `LoopVariables.scopes`.
+    /// the list of open loops.
     loops: Map<u64, Vec<u64>>,
     /// The same, for the collection of each loop.
     collections: Map<u64, Vec<u64>>,
 }
 
-priv fn no_reuse() -> Reuse { Reuse { plan: .None, places: Map.new(), kept: [], firsts: Map.new(), next_element: ANY_ELEMENT() + 1 } }
+priv fn no_reuse() -> Reuse { Reuse { plan: .None, places: Map.new(), kept: [], firsts: Map.new(), next_element: ANY_ELEMENT() + 1, variables: 0, added: Map.new(), is_active: false } }
 
 /// Adds the kept result of a node, if there is one. If not, this adds a step
 /// that keeps it if it is of use.
-priv fn reuse_result(mut ev: Evaluator, e: Expression, root: u64, loops: LoopVariables, node: u64, mut steps: Vec<EvalStep>) -> bool {
+priv fn reuse_result(mut ev: Evaluator, e: Expression, root: u64, scope: Scope, node: u64, mut steps: Vec<EvalStep>) -> bool {
     match e.nodes[node].kind {
         .For { condition, .. } => if ev.reuse.plan.is_none() && condition.is_none() { return false },
         .Splat { .. } => (),
@@ -58,13 +67,12 @@ priv fn reuse_result(mut ev: Evaluator, e: Expression, root: u64, loops: LoopVar
     }
     if ev.reuse.plan.is_none() { ev.reuse.plan = .Some(plan_reuse(e, root)) }
     let .Some(plan) = ev.reuse.plan else { return false }
-    if plan.outermost.contains(node) { steps.push(EvalStep.Forget); return false }
+    if plan.outermost.contains(node) { ev.reuse.is_active = true; steps.push(EvalStep.Forget); return false }
     let .Some(uses) = plan.loops.get_view(node) else { return false }
-    let key = reuse_key(node, uses.view_of(), loops, ev.quiet > 0)
+    let key = reuse_key(node, uses.view_of(), scope, ev.reuse.variables, ev.quiet > 0)
     if ev.reuse.places.lookup(key) is .Some(place) {
         let .Some(found) = ev.reuse.kept[place] else { return false }
         let again = Found { value: found.value.clone(), problems: found.problems }
-        if again.problems != 0 { ev.problems.shared = true }
         ev.results.push(move again)
         return true
     }
@@ -77,6 +85,7 @@ priv fn reuse_result(mut ev: Evaluator, e: Expression, root: u64, loops: LoopVar
 
 priv fn keep_result(mut ev: Evaluator, place: u64) {
     let last = ev.results.len() - 1
+    ev.problems.shared = std.num.max(ev.problems.shared, ev.results[last].problems)
     ev.reuse.kept[place] = .Some(Found { value: ev.results[last].value.clone(), problems: ev.results[last].problems })
 }
 
@@ -84,13 +93,32 @@ priv fn forget_results(mut r: Reuse) {
     r.places = Map.new()
     r.kept = []
     r.firsts = Map.new()
+    r.added = Map.new()
+    r.is_active = false
+}
+
+/// Notes that a function adds variables for the evaluation of its argument
+/// `index`, and gives the number for the variables around the call. The plan
+/// does not know these variables, so each result in the argument depends on all
+/// of them. If they are the same as the last time, they get the same number.
+priv fn number_variables(mut r: Reuse, call: u64, index: u64, values: Map<str, cty.Value>) -> u64 {
+    let around = r.variables
+    if r.is_active {
+        let key: Vec<u64> = [call, index, around]
+        if r.added.get_view(key) is .Some(last) { if last.values == values { r.variables = last.number; return around } }
+        r.added.insert(move key, NumberedVariables { values: values.clone(), number: r.next_element })
+    }
+    r.variables = r.next_element
+    r.next_element = r.next_element + 1
+    around
 }
 
 /// What the result of a node depends on: the numbers of the elements in the
-/// loops whose variables it uses, and whether diagnostics count.
-priv fn reuse_key(node: u64, uses: [u64], loops: LoopVariables, quiet: bool) -> Vec<u64> from {} {
-    let key: Vec<u64> = [node, if quiet { 1 } else { 0 }]
-    for i in uses { key.push(loops.scopes[i].element) }
+/// loops whose variables it uses, the number of the variables that a function
+/// added, and whether diagnostics count.
+priv fn reuse_key(node: u64, uses: [u64], scope: Scope, variables: u64, quiet: bool) -> Vec<u64> from {} {
+    let key: Vec<u64> = [node, if quiet { 1 } else { 0 }, variables]
+    for i in uses { key.push(scope.elements[scope.first_loop + i]) }
     key
 }
 
@@ -98,10 +126,10 @@ priv fn reuse_key(node: u64, uses: [u64], loops: LoopVariables, quiet: bool) -> 
 /// Every kind of loop gives these numbers to [[enter_loop]]. If the evaluation
 /// of a collection must give the same value as before, the elements have the
 /// same numbers as before.
-priv fn element_numbers(mut r: Reuse, loops: LoopVariables, collection: u64, count: u64, quiet: bool) -> u64 {
+priv fn element_numbers(mut r: Reuse, scope: Scope, collection: u64, count: u64, quiet: bool) -> u64 {
     let first = r.next_element
     let key: Option<Vec<u64>> = .None
-    if r.plan is .Some(plan) { if plan.collections.get_view(collection) is .Some(uses) { key = .Some(reuse_key(collection, uses.view_of(), loops, quiet)) } }
+    if r.plan is .Some(plan) { if plan.collections.get_view(collection) is .Some(uses) { key = .Some(reuse_key(collection, uses.view_of(), scope, r.variables, quiet)) } }
     if move key is .Some(k) {
         if r.firsts.lookup(k) is .Some(before) { return before }
         r.firsts.insert(move k, first)
@@ -131,7 +159,7 @@ priv enum PlanStep {
 priv struct LoopUses {
     /// The number of open loops around the node.
     around: u64,
-    /// The places of these loops in `LoopVariables.scopes`. If there are too
+    /// The places of these loops in the list of open loops. If there are too
     /// many, these are the outer ones, because a node around this one can use
     /// fewer.
     places: Vec<u64>,
@@ -144,7 +172,6 @@ priv struct LoopUses {
 /// What the search in [[plan_reuse]] knows at the current node.
 priv struct PlanSearch {
     plan: ReusePlan,
-    loops: LoopVariables,
     uses: Vec<LoopUses>,
     /// The number of open conditions and splats around the node.
     repeated: u64,
@@ -157,25 +184,30 @@ priv struct PlanSearch {
     before: u64,
 }
 
+priv fn empty_plan() -> ReusePlan { ReusePlan { outermost: Set.new(), loops: Map.new(), collections: Map.new() } }
+
 /// Finds the nodes in `root` whose results the evaluator can use again. The
 /// time is proportional to the number of nodes.
 priv fn plan_reuse(e: Expression, root: u64) -> ReusePlan from {} {
-    let s = PlanSearch { plan: ReusePlan { outermost: Set.new(), loops: Map.new(), collections: Map.new() }, loops: no_loop_variables(), uses: [], repeated: 0, splats: 0, base: 0, before: 0 }
+    let no_context = EvalContext.new()
+    // The names count here, and not the values.
+    let loops = new_scope(no_context)
+    let s = PlanSearch { plan: empty_plan(), uses: [], repeated: 0, splats: 0, base: 0, before: 0 }
     let inside: Vec<u64> = []
     let work: Vec<PlanStep> = [PlanStep.Visit { node: root, is_first: false }]
     while (try work.pop()) is .Ok(step) {
         match step {
-            .Visit { node, is_first } => plan_node(mut s, e, node, is_first, mut inside, mut work),
+            .Visit { node, is_first } => plan_node(mut s, e, loops, node, is_first, mut inside, mut work),
             .Enter(node) => if loop_names(e.nodes[node].kind) is .Some(names) {
                 let LoopNames { key, value } = move names
                 let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
-                enter_loop(mut s.loops, move own, value, cty.Value.bool(true), ANY_ELEMENT(), false)
+                enter_loop(mut loops, move own, value, cty.Value.bool(true), ANY_ELEMENT(), false)
             },
-            .Leave => leave_loop(mut s.loops),
+            .Leave => leave_loop(mut loops),
             .StartRepeated { is_splat } => {
                 if s.repeated == 0 {
                     // The variables of the outermost `for` itself do change.
-                    s.base = s.loops.scopes.len() - if is_splat { 0 } else { 1 }
+                    s.base = loops.elements.len() - if is_splat { 0 } else { 1 }
                     s.before = s.plan.loops.len() + s.plan.collections.len()
                 }
                 s.repeated = s.repeated + 1
@@ -186,19 +218,18 @@ priv fn plan_reuse(e: Expression, root: u64) -> ReusePlan from {} {
                 if is_splat { s.splats = s.splats - 1 }
                 if s.repeated == 0 && s.plan.loops.len() + s.plan.collections.len() > s.before { let _ = s.plan.outermost.insert(node) }
             },
-            .StartUses => s.uses.push(LoopUses { around: s.loops.scopes.len(), places: [], splats: s.splats, item: false }),
+            .StartUses => s.uses.push(LoopUses { around: loops.elements.len(), places: [], splats: s.splats, item: false }),
             .EndUses { node, is_collection } => end_uses(mut s, node, is_collection),
         }
     }
-    let PlanSearch { plan, .. } = move s
-    plan
+    std.mem.replace(mut s.plan, empty_plan())
 }
 
 /// Adds the steps for the nodes in a node. The last one runs first.
-priv fn plan_node(mut s: PlanSearch, e: Expression, node: u64, is_first: bool, mut inside: Vec<u64>, mut work: Vec<PlanStep>) {
+priv fn plan_node(mut s: PlanSearch, e: Expression, loops: Scope, node: u64, is_first: bool, mut inside: Vec<u64>, mut work: Vec<PlanStep>) {
     let kind = e.nodes[node].kind
     if kind is .Variable { name, .. } {
-        if loop_of(s.loops, name) is .Some(place) { add_use(mut s, place) }
+        if loops.latest.lookup_str(name) is .Some(place) { add_use(mut s, place) }
         return
     }
     if kind is .Item { use_item(mut s, s.splats); return }

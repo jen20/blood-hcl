@@ -145,7 +145,7 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Num(n) => {
             // The text of a fraction has only 10 digits, and -0 is equal to 0.
             if !n.is_integer() || n.is_zero() && n.neg { out.may_vary = true }
-            write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { number_short_text(n) })
+            write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { n.to_short_text() })
         },
         .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
         // Go has no number to write. So the order of capsules in a set is the one in

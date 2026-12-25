@@ -1,0 +1,214 @@
+/// Diagnostics as text for people, with the source and the variables.
+namespace hcl
+
+/// Writes diagnostics as text for a terminal, where all characters have the
+/// same width.
+///
+/// For each diagnostic it writes the summary, the lines of the source, the
+/// top-level block around them, the values of the variables, and the detail. The
+/// causes of the diagnostic follow in the same form. It
+/// says nothing about a variable that is unknown or has marks, because a mark
+/// can mean that the value is a secret.
+///
+/// A byte of the source that is not part of valid UTF-8 becomes `U+FFFD`.
+pub struct DiagnosticWriter {
+    /// The number of characters in a line of the detail, or none for lines of
+    /// any length. A longer word stays whole. The lines of the source do not
+    /// change.
+    pub width: Option<u64>,
+    /// Whether to add the VT100 codes for colors.
+    pub color: bool,
+    priv files: Map<str, SourceFile>,
+}
+
+/// A writer without files.
+pub fn DiagnosticWriter.new(width: Option<u64>, color: bool) -> DiagnosticWriter { DiagnosticWriter { width, color, files: .new() } }
+
+/// Adds a file, or replaces the one with the same name. The name is that in the
+/// ranges of the diagnostics.
+pub fn DiagnosticWriter.add(mut w: DiagnosticWriter, filename: str, move file: SourceFile) { w.files.insert(filename.clone(), move file) }
+
+/// The text of the diagnostics, in order.
+pub fn DiagnosticWriter.text(w: DiagnosticWriter, all: Diagnostics) -> str from {} {
+    let out = ""
+    for d in all.items { w.write(d, mut out) }
+    out
+}
+
+/// Adds the text of a diagnostic to `out`, and then that of its causes.
+///
+/// Each cause comes before its own causes. Its level is 1 for a cause of the
+/// diagnostic, 2 for a cause of such a cause, and so on.
+pub fn DiagnosticWriter.write(w: DiagnosticWriter, d: Diagnostic, mut out: str) {
+    push_message(w, d, true, mut out)
+    let work: Vec<Cause> = []
+    push_causes(d, 1, mut work)
+    let source: u64 = 0
+    while work.try_pop() is .Some(cause) {
+        out.push("Cause (level ${cause.level}): ")
+        let shows_source = source < MAX_CAUSE_SOURCE
+        let used = push_message(w, cause.d, shows_source, mut out)
+        source = source + used
+        push_causes(cause.d, cause.level + 1, mut work)
+    }
+}
+
+/// How many bytes of source the causes of a diagnostic show before the others
+/// show only their positions. All of them can be on the same long line, so
+/// without a limit the text can grow with the square of the source.
+priv const MAX_CAUSE_SOURCE: u64 = 65536
+
+@derive(Copy)
+priv struct Cause { d: view Diagnostic, level: u64 }
+
+/// Adds the causes to the work. The last one is the first to write.
+priv fn push_causes(d: Diagnostic, level: u64, mut work: Vec<Cause>) from { work, d } {
+    let .Some(all) = d.causes() else { return }
+    for i in 0..all.len() { work.push(Cause { d: all[all.len() - 1 - i], level }) }
+}
+
+/// Adds the text of one diagnostic without its causes. The result is the number
+/// of bytes for the source.
+priv fn push_message(w: DiagnosticWriter, d: Diagnostic, shows_source: bool, mut out: str) -> u64 {
+    let (name, code) = match d.severity { .Error => ("Error", "\u{1b}[31m"), .Warning => ("Warning", "\u{1b}[33m") }
+    if w.color { out.push("$code$name\u{1b}[0m") } else { out.push(name) }
+    out.push(": ${d.summary}\n\n")
+    let used: u64 = 0
+    if d.subject is .Some(subject) {
+        out.push("  on ${subject.filename} line ${subject.start.line}")
+        let before = out.len()
+        if !shows_source {
+            out.push(", column ${subject.start.column}\n")
+        } else if w.files.get_view(subject.filename) is .Some(file) {
+            if header_at(file, subject.start.byte) is .Some(header) { out.push(", in $header") }
+            out.push(":\n")
+            push_source(w, file, subject, d.context, mut out)
+        } else {
+            out.push(":\n  (source code not available)\n")
+        }
+        used = out.len() - before
+        out.push("\n")
+        if d.evaluated is .Some(e) { push_variables(e.variables, mut out) }
+    }
+    if d.detail == "" { return used }
+    let width = w.width ?? 0
+    if width == 0 { out.push(d.detail) } else { push_wrapped(mut out, d.detail, width) }
+    out.push("\n\n")
+    used
+}
+
+/// Part of a source, from a byte up to, but not including, another.
+@derive(Copy)
+priv struct Bytes { from: u64, to: u64 }
+
+/// The bytes of a range. An empty range becomes one byte, so that there is
+/// something to show.
+priv fn bytes_to_show(r: Range) -> Bytes { Bytes { from: r.start.byte, to: if r.is_empty() { r.end.byte.saturating_add(1) } else { r.end.byte } } }
+
+/// Whether two parts that are not empty have the same byte, or one ends where
+/// the other starts. This is `Range.overlaps`.
+priv fn touches(a: Bytes, b: Bytes) -> bool {
+    a.from != a.to && (is_in(a, b.from) || is_in(a, b.to) || is_in(b, a.from) || is_in(b, a.to))
+}
+
+priv fn is_in(r: Bytes, byte: u64) -> bool { byte >= r.from && byte < r.to }
+
+/// Adds the lines with the subject and the context. The subject has the color.
+priv fn push_source(w: DiagnosticWriter, f: SourceFile, subject: Range, context: Option<Range>, mut out: str) {
+    let marked = bytes_to_show(subject)
+    let shown = marked
+    if context is .Some(c) { shown = bytes_to_show(subject.cover(c)) }
+    let line = last_from(f.lines.len(), std.num.min(shown.from, shown.to), |i| f.lines[i].from) ?? { return }
+    while line < f.lines.len() && f.lines[line].from <= std.num.max(shown.from, shown.to) {
+        let whole = Bytes { from: f.lines[line].from, to: line_end(f, line) }
+        if touches(whole, shown) { push_line(w, f, f.lines[line].number, whole, marked, mut out) }
+        line = line + 1
+    }
+}
+
+priv fn push_line(w: DiagnosticWriter, f: SourceFile, number: u64, whole: Bytes, marked: Bytes, mut out: str) {
+    std.text.push_pad_start(mut out, "$number", 4, std.text.Char(32))
+    out.push(": ")
+    let from = std.num.max(whole.from, marked.from)
+    let to = std.num.min(whole.to, marked.to)
+    if !w.color || !touches(whole, marked) || from >= to {
+        push_valid(mut out, f.src[whole.from..whole.to])
+    } else {
+        // An empty subject became one byte, which can be a part of a character.
+        to = char_end(f.src, to)
+        push_valid(mut out, f.src[whole.from..from])
+        out.push("\u{1b}[1;4m")
+        push_valid(mut out, f.src[from..to])
+        out.push("\u{1b}[0m")
+        push_valid(mut out, f.src[to..whole.to])
+    }
+    out.push("\n")
+}
+
+/// The end of the character that the byte is in, or the byte itself if a
+/// character starts there.
+priv fn char_end(src: [u8], byte: u64) -> u64 {
+    for back in 1..4 {
+        if back > byte { break }
+        if decode_char(src, byte - back) is .Some((_, end)) { return std.num.max(end, byte) }
+    }
+    byte
+}
+
+/// Adds the values of the variables, in the order of the text. Each one is
+/// there once.
+priv fn push_variables(variables: [EvaluatedVariable], mut out: str) {
+    let all: Vec<str> = []
+    for v in variables {
+        if v.value is .Marked | .Unknown(_) { continue }
+        let text = traversal_text(v.traversal)
+        if v.value is .Null(_) { text.push(" set to null") } else { text.push(" as ${summary_text(v.value)}") }
+        all.push(move text)
+    }
+    all.sort()
+    all.dedup()
+    for i in 0..all.len() {
+        out.push(if i == 0 { "with " } else { "     " })
+        out.push(all[i])
+        out.push(if i + 1 == all.len() { ".\n\n" } else { ",\n" })
+    }
+}
+
+/// The traversal as a short text. A key that is not a string, number or bool is
+/// only `...`.
+priv fn traversal_text(t: Traversal) -> str {
+    let out = t.root.clone()
+    for s in t.steps {
+        match s {
+            .Attribute { name, .. } => out.push(".$name"),
+            .Index { key, .. } => out.push("[${key_text_of(key)}]"),
+            .Splat { .. } => (),
+        }
+    }
+    out
+}
+
+priv fn key_text_of(key: cty.Value) -> str {
+    match summary_of(key.as_view()) { .Primitive(v) => primitive_text(v), .Null(_) => "null", _ => "..." }
+}
+
+priv fn summary_text(s: ValueSummary) -> str {
+    match s {
+        // The caller leaves these two out.
+        .Marked | .Unknown(_) => "(not known)",
+        .Null(_) => "null",
+        .Primitive(v) => primitive_text(v),
+        .Capsule(type_name) => type_name.clone(),
+        .Collection { type_name, elements } => if elements == 0 { "empty $type_name" } else if elements == 1 { "$type_name with 1 element" } else { "$type_name with $elements elements" },
+        .Object { attributes, only } => {
+            if only is .Some(name) { return "object with 1 attribute ${cty.quoted(name)}" }
+            if attributes == 0 { "object with no attributes" } else { "object with $attributes attributes" }
+        },
+    }
+}
+
+priv fn primitive_text(v: cty.Value) -> str {
+    if (try v.as_str()) is .Ok(s) { return cty.quoted(s) }
+    if (try v.as_number()) is .Ok(n) { return n.to_short_text() }
+    "${v.as_bool() ?? false}"
+}

@@ -51,14 +51,15 @@ priv fn for_nodes(e: Expression, node: u64) -> ForNodes {
 }
 
 /// Reads the last result, and goes on with the loop.
-priv fn step_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, ctx: EvalContext, node: u64, stage: ForStage, mut steps: Vec<EvalStep>) {
+priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, stage: ForStage, mut steps: Vec<EvalStep>) {
     let found = pop_result(mut ev)
     let nodes = for_nodes(e, node)
     if stage is .Collection {
-        if start_loop(mut ev, e, Scope { ctx, loops }, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
-        let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut loops, e, node, nodes, mut steps) }
+        if start_loop(mut ev, e, scope, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
+        let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut scope, e, node, nodes, mut steps) }
         let any = cty.Value.unknown(.Dynamic)
-        enter_for(mut loops, e, node, any.clone(), any, ANY_ELEMENT(), false)
+        let hidden = ev.fors[ev.fors.len() - 1].hidden
+        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT(), hidden)
         steps.push(EvalStep.For { node, stage: .TrialCondition })
         steps.push(EvalStep.Prepare(condition))
         return
@@ -66,21 +67,21 @@ priv fn step_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, ctx
     if stage is .TrialCondition {
         // As in Go, a diagnostic about this has only the variables around the
         // loop.
-        leave_loop(mut loops)
-        if !try_condition(mut ev, e, Scope { ctx, loops }, node, nodes, move found) { return }
-        return next_in_for(mut ev, mut loops, e, node, nodes, mut steps)
+        leave_loop(mut scope)
+        if !try_condition(mut ev, e, scope, node, nodes, move found) { return }
+        return next_in_for(mut ev, mut scope, e, node, nodes, mut steps)
     }
     let last = ev.fors.len() - 1
     let Found { value, problems } = move found
     ev.fors[last].problems = join_problems(mut ev.problems, ev.fors[last].problems, problems)
     let goes_on = match stage {
-        .Condition => test_element(mut ev, e, Scope { ctx, loops }, node, nodes, move value),
-        .Key => read_key(mut ev, e, Scope { ctx, loops }, node, nodes, move value),
-        _ => { add_element(mut ev, e, Scope { ctx, loops }, node, nodes, move value); false },
+        .Condition => test_element(mut ev, e, scope, node, nodes, move value),
+        .Key => read_key(mut ev, e, scope, node, nodes, move value),
+        _ => { add_element(mut ev, e, scope, node, nodes, move value); false },
     }
     if goes_on { evaluate_element(node, nodes, stage is .Key, mut steps); return }
-    leave_loop(mut loops)
-    next_in_for(mut ev, mut loops, e, node, nodes, mut steps)
+    leave_loop(mut scope)
+    next_in_for(mut ev, mut scope, e, node, nodes, mut steps)
 }
 
 /// The collection of a loop without its own marks, or none if there can be no
@@ -112,9 +113,9 @@ priv fn open_collection(mut ev: Evaluator, e: Expression, scope: Scope, node: u6
 priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, nodes: ForNodes, move found: Found) -> Option<Found> from {} {
     let OpenCollection { collection: opened, marks, problems } = open_collection(mut ev, e, scope, node, nodes.collection, move found)
     let .Some(collection) = move opened else { return .Some(Found { value: cty.Value.unknown(.Dynamic), problems }) }
-    let hidden = hides_elements(e, scope.loops, nodes.collection, marks)
+    let hidden = hides_values(scope, marks)
     let count = if collection.is_known() { collection.count() ?? 0 } else { 0 }
-    let first = element_numbers(mut ev.reuse, scope.loops, nodes.collection, count, ev.quiet > 0)
+    let first = element_numbers(mut ev.reuse, scope, nodes.collection, count, ev.quiet > 0)
     ev.fors.push(ForLoop { collection, count, first, hidden, marks, problems, places: Map.new() })
     .None
 }
@@ -147,7 +148,7 @@ priv fn report_in_for(mut ev: Evaluator, e: Expression, scope: Scope, node: u64,
 }
 
 /// Starts the next element, or ends the loop.
-priv fn next_in_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, node: u64, nodes: ForNodes, mut steps: Vec<EvalStep>) {
+priv fn next_in_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, nodes: ForNodes, mut steps: Vec<EvalStep>) {
     let last = ev.fors.len() - 1
     let i = ev.fors[last].next
     if i >= ev.fors[last].count {
@@ -162,7 +163,7 @@ priv fn next_in_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, 
     let item = value ?? any.clone()
     // This element gives the same results as the check of a condition.
     let is_any = item == any && !has_key_name(e, node)
-    enter_for(mut loops, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i }, ev.fors[last].hidden)
+    enter_for(mut scope, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i }, ev.fors[last].hidden)
     let .Some(condition) = nodes.condition else { return evaluate_element(node, nodes, false, mut steps) }
     steps.push(EvalStep.For { node, stage: .Condition })
     steps.push(EvalStep.Prepare(condition))
@@ -171,10 +172,10 @@ priv fn next_in_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, 
 priv fn has_key_name(e: Expression, node: u64) -> bool { if e.nodes[node].kind is .For { key_name, .. } { key_name.is_some() } else { false } }
 
 /// Starts the scope of an element.
-priv fn enter_for(mut loops: LoopVariables, e: Expression, node: u64, move key: cty.Value, move value: cty.Value, element: u64, hidden: bool) {
+priv fn enter_for(mut scope: Scope, e: Expression, node: u64, move key: cty.Value, move value: cty.Value, element: u64, hidden: bool) {
     let .For { key_name, value_name, .. } = e.nodes[node].kind else { return }
     let own: Option<(str, cty.Value)> = if key_name is .Some(k) { .Some((k.clone(), move key)) } else { .None }
-    enter_loop(mut loops, move own, value_name, move value, element, hidden)
+    enter_loop(mut scope, move own, value_name, move value, element, hidden)
 }
 
 /// Adds the steps for the key of an element, or for its value if there is no

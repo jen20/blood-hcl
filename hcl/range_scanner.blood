@@ -1,0 +1,64 @@
+/// Parts of a source with their positions.
+namespace hcl
+
+/// Splits a source into parts, and gives the position of each part. The parts
+/// are lines, for example, if the function that splits is [[split_line]].
+///
+/// Lines count newlines, and columns count characters, as in the parser. The
+/// positions are right only if the parts do not split a character.
+/// A position that would be larger than the largest `u64` stays there.
+@derive(Copy)
+pub struct RangeScanner { priv src: [u8], priv at: u64, priv next: Pos }
+
+/// What a function that splits finds at the start of the bytes.
+@derive(Copy, Eq)
+pub struct Split {
+    /// The number of bytes in the part.
+    pub length: u64,
+    /// The number of bytes up to the next part. It is larger than `length` if
+    /// there is something between the parts, such as a newline.
+    pub advance: u64,
+}
+
+/// A part of a source.
+@derive(Copy)
+pub struct SourcePart { pub bytes: [u8], pub span: Span }
+
+/// Starts at the first byte of `src`, and `start` is its position.
+pub fn RangeScanner.new(src: [u8], start: Pos) -> RangeScanner from { src } { RangeScanner { src, at: 0, next: start } }
+
+/// The position after the last part and what follows it.
+pub fn RangeScanner.position(s: RangeScanner) -> Pos { s.next }
+
+/// Lends the next part, or gives none at the end of the source. `split` gets
+/// all the bytes that are left. The scan also ends if it gives none, or a part
+/// that does not advance.
+pub fn RangeScanner.next(mut s: RangeScanner, split: |[u8]| -> Option<Split>) -> Option<SourcePart> from { s } {
+    if s.at >= s.src.len() { return .None }
+    let rest = s.src[s.at..]
+    let .Some(found) = split(rest) else { return .None }
+    let advance = std.num.min(found.advance, rest.len())
+    if advance == 0 { return .None }
+    let length = std.num.min(found.length, advance)
+    let start = s.next
+    let end = start
+    let at: u64 = 0
+    while at < advance {
+        let to = next_grapheme(rest[..advance], at)
+        let newline = rest[at] == '\r' || rest[at] == '\n'
+        s.next = if newline { next_line(s.next, to - at) } else { forward(s.next, 1, to - at) }
+        if at < length { end = s.next }
+        at = to
+    }
+    s.at = s.at + advance
+    .Some(SourcePart { bytes: rest[..length], span: Span { start, end } })
+}
+
+/// Finds a line, without the newline at its end. See [[RangeScanner.next]].
+pub fn split_line(src: [u8]) -> Option<Split> {
+    let end: u64 = 0
+    while end < src.len() && src[end] != '\n' { end = end + 1 }
+    let advance = if end < src.len() { end + 1 } else { end }
+    let length = if end > 0 && src[end - 1] == '\r' { end - 1 } else { end }
+    .Some(Split { length, advance })
+}

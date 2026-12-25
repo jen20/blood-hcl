@@ -182,12 +182,15 @@ func writeCollections(w *bufio.Writer, sources []string) error {
 	ctx := collectionContext()
 	seen := map[string]bool{}
 	for i, source := range sources {
-		if seen[source] || !supported([]byte(source)) || hasInfinity(source) {
+		if seen[source] || hasInfinity(source) {
 			continue
 		}
 		seen[source] = true
 		start := startPos(i)
 		e, diags := hclsyntax.ParseExpression([]byte(source), "f", start)
+		if hasLostCall(e) {
+			continue
+		}
 		kind, scope := "value", ctx
 		if i%9 == 8 {
 			kind, scope = "alone", nil

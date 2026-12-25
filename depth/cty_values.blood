@@ -1,9 +1,10 @@
 /// Types and values of cty: build, read, compare, copy and release.
 namespace depth.cty_values
 
-priv const CHECKS: [str; 12] = [
-    "type_build", "type_copy", "type_equal", "type_name", "type_optional", "value_build", "value_copy", "value_equal", "value_different",
-    "value_unknown", "value_read", "value_mixed",
+priv const CHECKS: [str; 18] = [
+    "type_build", "type_copy", "type_equal", "type_name", "type_parts", "type_optional", "value_build", "value_copy", "value_equal",
+    "value_different", "value_unknown", "value_read", "value_root", "value_null", "value_has_index", "value_contents", "value_collection",
+    "value_mixed",
 ]
 
 /// A type with `depth` levels around `leaf`: lists, maps, tuples and objects.
@@ -62,10 +63,12 @@ priv fn check_type(name: str, depth: u64) -> bool {
     }
     if name == "type_equal" { return t == deep_type(depth, .String) && t != deep_type(depth, .Number) }
     if name == "type_name" {
-        let list = cty.Type.Bool
-        for _ in 0..depth { list = .List(move list) }
-        return list.name().len() == depth * 8 + 4 && list.constraint_name().len() == depth * 8 + 4
+        let nested = cty.Type.Bool
+        for i in 0..depth { nested = if i % 2 == 0 { .List(move nested) } else { .Map(move nested) } }
+        let len = depth / 2 * 15 + depth % 2 * 8 + 4
+        return nested.name().len() == len && nested.constraint_name().len() == len && "$nested".len() == len && t.name() == "$t"
     }
+    if name == "type_parts" { return type_parts(depth) ?? false }
     let optional = cty.Type.object_with_optional([("x", .Bool)], ["x"]) ?? { return false }
     deep_type(depth, move optional).without_optional_attributes() == deep_type(depth, cty.Type.object([("x", .Bool)]))
 }
@@ -82,7 +85,7 @@ priv fn check_value(name: str, depth: u64) -> bool {
         return v == w && (v.equals(w).as_bool() ?? false)
     }
     if name == "value_different" {
-        let w = deep_value(depth, cty.Value.string("other")) ?? { return false }
+        let w = deep_value(depth, cty.Value.string_from_bytes([111, 255])) ?? { return false }
         let number = deep_value(depth, cty.Value.bool(true)) ?? { return false }
         return v != w && !(v.equals(w).as_bool() ?? true) && v != number && !(v.equals(number).as_bool() ?? true)
     }
@@ -94,15 +97,126 @@ priv fn check_value(name: str, depth: u64) -> bool {
         let other = cty.Value.unknown(deep_type(depth, .Bool))
         return !v.equals(w).is_known() && !v.equals(any).is_known() && !v.equals(whole).is_known() && !(v.equals(other).as_bool() ?? true)
     }
-    if name == "value_read" {
-        let last = (v.count() ?? { return false }) - 1
-        let key = v.key_at(last) ?? { return false }
-        let same = (v.value_at(last) ?? { return false }).equals(v.value_at(last) ?? { return false })
-        return (v.length() ?? { return false }).is_known() && !key.is_null() && (same.as_bool() ?? false) && read_down(v, depth)
+    if name == "value_read" { return read_down(v, depth) }
+    // Four deep values, so that the outer value is a list, a map, a tuple and
+    // an object.
+    for kind in 0..4 {
+        let outer = deep_value(depth + kind, cty.Value.string("leaf")) ?? { return false }
+        if !(check_outer(name, outer, depth + kind) ?? false) { return false }
     }
-    // Deep values of different types cannot be the elements of one list.
-    let w = deep_value(depth, cty.Value.bool(true)) ?? { return false }
-    (try cty.Value.list([move v, move w])) is .Err(.Mixed { .. })
+    true
+}
+
+priv fn check_outer(name: str, v: cty.Value, depth: u64) -> bool fails { cty.Error, cty.ElementsError } {
+    if name == "value_root" { return read_root(v, depth)? }
+    if name == "value_null" { return read_null(v, depth)? }
+    if name == "value_has_index" { return find_keys(v, depth)? }
+    if name == "value_contents" { return read_contents(v) }
+    if name == "value_collection" { return collect(v)? }
+    refuse_mixed(v, depth)
+}
+
+/// Reads the parts of a deep type of each kind.
+priv fn type_parts(depth: u64) -> bool fails { cty.Error } {
+    for kind in 0..4 {
+        let t = deep_type(depth + kind, .String)
+        let inner = deep_type(depth + kind, .String)
+        let list = cty.Type.List(t.clone())
+        let map = cty.Type.Map(t.clone())
+        let object = cty.Type.object_with_optional([("x", move inner), ("y", .Bool)], ["x"])?
+        let names = object.attribute_names() ?? { return false }
+        let types = object.attribute_types() ?? { return false }
+        let x = object.attribute_type("x") ?? { return false }
+        if names.len() != 2 || types.len() != 2 || types[0] != t || x != t { return false }
+        if !object.is_optional("x") || object.is_optional("y") || !object.is_object() { return false }
+        if (list.element_type() ?? { return false }) != t || (map.element_type() ?? { return false }) != t { return false }
+        // The same readers on a type that can have another kind.
+        if t.element_type().is_some() != (t is .List(_) | .Map(_)) || t.is_optional("b") { return false }
+        if t.attribute_names().is_some() != t.is_object() || t.attribute_types().is_some() != t.is_object() { return false }
+        if t.attribute_type("b").is_some() != t.is_object() { return false }
+    }
+    true
+}
+
+/// The key of the last element of the value that [[deep_value]] gives.
+priv fn last_key(depth: u64) -> cty.Value {
+    match (depth - 1) % 4 {
+        0 => cty.Value.number(cty.Number.from_i64(0)),
+        1 => cty.Value.string("k"),
+        2 => cty.Value.number(cty.Number.from_i64(1)),
+        _ => cty.Value.string("b"),
+    }
+}
+
+/// Reads the outer value and its last element, from the value and its view.
+priv fn read_root(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let w = v.as_view()
+    let last = v.count()? - 1
+    let key = last_key(depth)
+    if w.count()? != last + 1 || !v.length()?.is_known() || !w.length()?.is_known() { return false }
+    if v.key_at(last)? != key || w.key_at(last)? != key { return false }
+    if !read_down(v.value_at(last)?.to_value(), depth - 1) || !read_down(w.value_at(last)?.to_value(), depth - 1) { return false }
+    if v.type_of().is_object() {
+        if !read_down(v.attribute("b")?.to_value(), depth - 1) || !read_down(w.attribute("b")?.to_value(), depth - 1) { return false }
+    } else {
+        if !read_down(v.index(key)?.to_value(), depth - 1) || !read_down(w.index(key)?.to_value(), depth - 1) { return false }
+    }
+    if !v.is_known() || v.is_null() || !v.is_definitely_not_null() { return false }
+    if !w.is_known() || w.is_null() || !w.is_definitely_not_null() { return false }
+    let .Some(known) = w.known_type() else { return false }
+    known == v.type_of()
+}
+
+/// Makes a null and an unknown value of a deep type, and reads them.
+priv fn read_null(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let null = cty.Value.null(v.type_of().to_owned())
+    let unknown = cty.Value.unknown(v.type_of().to_owned())
+    if !null.is_null() || !null.is_known() || null.is_definitely_not_null() || unknown.is_known() || unknown.is_null() { return false }
+    if null != null.clone() || null == unknown || null.as_view().to_value() != null || unknown.as_view().to_value() != unknown { return false }
+    if v.equals(null).as_bool()? || !null.equals(null).as_bool()? || null.equals(unknown).is_known() { return false }
+    let key = last_key(depth)
+    if v.type_of().is_object() {
+        return !unknown.attribute("b")?.is_known() && (try null.attribute("b")) is .Err(.Null)
+    }
+    !unknown.index(key)?.is_known() && (try null.index(key)) is .Err(.Null)
+}
+
+/// Looks for keys, also with a deep value as the key.
+priv fn find_keys(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let key = last_key(depth)
+    if v.type_of().is_object() { return (try v.has_index(key)) is .Err(.WrongType) && (try v.index(v)) is .Err(.WrongType) }
+    if !v.has_index(key)?.as_bool()? || !v.as_view().has_index(key)?.as_bool()? { return false }
+    !v.has_index(v)?.as_bool()? && (try v.index(v)) is .Err(.WrongType) && (try v.attribute("b")) is .Err(.WrongType)
+}
+
+/// The readers of strings, numbers and bools refuse a deep value.
+priv fn read_contents(v: cty.Value) -> bool {
+    let w = v.as_view()
+    if !((try v.as_str()) is .Err(.WrongType)) || !((try w.as_str()) is .Err(.WrongType)) { return false }
+    if !((try v.as_number()) is .Err(.WrongType)) || !((try w.as_number()) is .Err(.WrongType)) { return false }
+    (try v.as_bool()) is .Err(.WrongType) && (try w.as_bool()) is .Err(.WrongType)
+}
+
+/// Makes each collection of two deep values, with and without a given type.
+priv fn collect(v: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), v.clone()])?
+    if list != cty.Value.list_of(v.type_of().to_owned(), [v.clone(), v.clone()])? { return false }
+    let map = cty.Value.map([("a", v.clone()), ("b", v.clone())])?
+    if map != cty.Value.map_of(v.type_of().to_owned(), [("a", v.clone()), ("b", v.clone())])? { return false }
+    // The second value for a name replaces the first one.
+    let object = cty.Value.object([("a", v.clone()), ("a", v.clone())])
+    let empty = cty.Value.list_of(v.type_of().to_owned(), [])?
+    list.count()? == 2 && map.count()? == 2 && object.count()? == 1 && empty.count()? == 0 && cty.Value.tuple([v.clone(), v.clone()]).count()? == 2
+}
+
+/// Deep values of different types cannot be the elements of one collection.
+priv fn refuse_mixed(v: cty.Value, depth: u64) -> bool {
+    let other = deep_value(depth, cty.Value.bool(true)) ?? { return false }
+    let .Err(a) = try cty.Value.list([v.clone(), other.clone()]) else { return false }
+    let .Err(b) = try cty.Value.map([("a", v.clone()), ("b", other.clone())]) else { return false }
+    let .Err(c) = try cty.Value.list_of(v.type_of().to_owned(), [other.clone()]) else { return false }
+    let .Err(d) = try cty.Value.map_of(v.type_of().to_owned(), [("a", move other)]) else { return false }
+    a is .Mixed { .. } && a == b && b == c && c == d
 }
 
 priv fn check(name: str, depth: u64) -> bool {

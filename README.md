@@ -2,9 +2,25 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. A program can build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A program can build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
+
+## Format files from the command line
+
+This builds the command `hclfmt`, and prints a file in the canonical layout:
+
+```sh
+mkdir -p bin
+blood build hclfmt.main --release -o bin/hclfmt
+bin/hclfmt main.hcl
+```
+
+With no files, the command reads standard input. Add `--write` to change the files. With `--list`, the command prints the names of the files that it would change, and exits with status 3 if there are any. Use that in a check before a merge.
+
+The command does not change a file that has a syntax error. It prints the error, goes on with the next file, and exits with status 1. Use `--skip-check` to format such a file too.
+
+`--write` makes a new file in the same directory, and then gives it the name of the old file. So the file is complete at each moment, also if the command stops in the middle. The new file has the permissions of the old file.
 
 ## Differences from the Go libraries
 
@@ -250,6 +266,20 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A variable with marks is never in the text. Go says that a null value with marks is null.
 - After a diagnostic, the text has its causes, each with a level that says how deep it is. Go has only the text of these errors in the detail. The causes of one diagnostic show at most about 64 KiB of source. After that, they have only their line and column.
 - A `RangeScanner` can start at any position. In Go, `NewRangeScannerFragment` also skips as many bytes as the byte offset of that position.
+
+### Formatting
+
+- If a source has spaces between two numbers or names that would be one number without them, one space stays: `x.1 .2` means `x[1][2]`, and `x.1 .e5` is the attribute `e5` of `x[1]`. Go writes `x.1.2`, which is an error, and `x.1.e5`, where `1.e5` is one number. All other valid sources give the same result as in Go.
+- As in Go, tokens that have no meaning next to each other can become a different token if the source has a syntax error. For example, `! =` becomes `!=`.
+- `hcl.write.Token` holds its own bytes. `Tokens.format` changes only the tokens that the caller gives to it.
+
+### `hclfmt`
+
+- The options are those of `swift-hcl`. `--write` is `-w` in Go. `--list` takes the place of `-require-no-change`, but it prints only the names and exits with status 3. In Go, that option prints the text too and exits with status 1. There is no `-version`.
+- The command always looks for syntax errors, as Go does with `-check`. `--skip-check` turns this off.
+- `--help` prints to standard output and exits with status 0. Go exits with status 2. As in Go, an unknown option gives status 2, and other problems give status 1.
+- `--write` replaces the file with a new one, so the command must be able to make a file in the directory. Another hard link to the old file keeps the old text, and the new file has none of the extended attributes of the old one. Go writes into the old file, and can leave a part of it if it stops in the middle.
+- `--write` refuses a pipe or a device.
 
 ## License
 

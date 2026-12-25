@@ -1,0 +1,112 @@
+namespace hclfmt
+
+/// What a run of the command does.
+priv struct Ran { status: Status, out: str, err: str }
+
+/// Runs the command. The arguments have a space between them.
+priv fn run_with(args: str, input: str) -> Ran needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    std.sys.Stdio.Capture.feed_text(input)
+    let status = run([a.clone() for a in args.split(" ") if a != ""])
+    Ran { status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+test "standard input goes to standard output" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let r = run_with("", "a=1\nbcd=2")?
+        assert r.status == .Success && r.out == "a   = 1\nbcd = 2" && r.err == ""
+        let listed = run_with("--list", "a=1\n")?
+        assert listed.status == .NotCanonical && listed.out == "<stdin>\n"
+        let bad = run_with("", "a=\n")?
+        assert bad.status == .Failure && bad.out == "" && bad.err.contains("on <stdin> line 1")
+        let refused = run_with("-w", "a=1\n")?
+        assert refused.status == .Failure && refused.out == "" && refused.err.contains("--write needs the name of a file")
+    }
+}
+
+test "files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("hclfmt")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (good, other, bad) = (dir.join("good.hcl")?, dir.join("other.hcl")?, dir.join("bad.hcl")?)
+        std.sys.write_text(good, "a = 1\n")?
+        std.sys.write_text(other, "a=1\n")?
+        std.sys.write_text(bad, "b=\na=1\n")?
+
+        let shown = run_with("$good $other", "")?
+        assert shown.status == .Success && shown.out == "a = 1\na = 1\n"
+        let listed = run_with("-l $good $other", "")?
+        assert listed.status == .NotCanonical && listed.out == "$other\n"
+        assert std.sys.Fs.read_text(other)? == "a=1\n"
+        let canonical = run_with("--list $good", "")?
+        assert canonical.status == .Success && canonical.out == ""
+
+        // The file after the one with an error changes too.
+        let written = run_with("--write $bad $other", "")?
+        assert written.status == .Failure && written.out == "" && written.err.contains("on $bad line 1")
+        assert std.sys.Fs.read_text(bad)? == "b=\na=1\n"
+        assert std.sys.Fs.read_text(other)? == "a = 1\n"
+        let both = run_with("-l $bad $good", "")?
+        assert both.status == .Failure && both.out == ""
+
+        let skipped = run_with("-w -l --skip-check $bad", "")?
+        assert skipped.status == .NotCanonical && skipped.out == "$bad\n"
+        assert std.sys.Fs.read_text(bad)? == "b =\na = 1\n"
+
+        // The run ends at a file that it cannot read.
+        std.sys.write_text(other, "a=1\n")?
+        let missing_file = dir.join("no.hcl")?
+        let missing = run_with("-w $missing_file $other", "")?
+        assert missing.status == .Failure && missing.err == "hclfmt: $missing_file: no such file or directory\n"
+        assert std.sys.Fs.read_text(other)? == "a=1\n"
+        let folder = run_with("-w ${dir.path()}", "")?
+        assert folder.status == .Failure && folder.err.contains("is a directory")
+        // No other file stays behind.
+        assert std.sys.Fs.list("${dir.path()}")?.len() == 3
+    }
+}
+
+priv fn create(path: str, mode: u32, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+test "a write keeps permissions and links" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("hclfmt")?
+        defer std.r#test.TempDir.close(move dir)?
+        for mode in [0o600u32, 0o700, 0o755, 0o640] {
+            let file = dir.join("mode$mode.hcl")?
+            create(file, mode, "a=1\n")?
+            let before = std.sys.Fs.stat(file)?.mode
+            assert run_with("-w $file", "")?.status == .Success
+            assert std.sys.Fs.stat(file)?.mode == before && std.sys.Fs.read_text(file)? == "a = 1\n"
+        }
+        let (target, link) = (dir.join("target.hcl")?, dir.join("link.hcl")?)
+        std.sys.write_text(target, "a=1\n")?
+        std.sys.Fs.symlink("target.hcl", link)?
+        assert run_with("-w $link", "")?.status == .Success
+        assert std.sys.Fs.read_text(target)? == "a = 1\n"
+        assert std.sys.Fs.read_link(link)? == "target.hcl"
+        // A file that the user must not write to stays as it is.
+        let locked = dir.join("locked.hcl")?
+        create(locked, 0o400, "a=1\n")?
+        let refused = run_with("-w $locked", "")?
+        assert refused.status == .Failure && refused.err.contains("permission denied")
+        assert std.sys.Fs.read_text(locked)? == "a=1\n"
+    }
+}
+
+test "options" {
+    assert Options.read(["-l", "a.hcl", "-", "--", "-w"])? == Options { list: true, files: ["a.hcl", "-", "-w"] }
+    assert Options.read(["-w", "--skip-check", "-h"])? == Options { write: true, skip_check: true, help: true }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let unknown = run_with("--unknown a.hcl", "")?
+        assert unknown.status == .Usage && unknown.out == "" && unknown.err.starts_with("hclfmt: unknown option --unknown\n\nUsage:")
+        let help = run_with("--help a.hcl", "")?
+        assert help.status == .Success && help.out.starts_with("Usage: hclfmt") && help.err == ""
+    }
+    assert [s.code() for s in [Status.Success, .Failure, .Usage, .NotCanonical]] == [0, 1, 2, 3]
+}

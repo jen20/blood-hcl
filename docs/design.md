@@ -23,7 +23,7 @@ The repository is a workspace. The compiler is pinned to 0.0.22.
 | `hcl.file`    | Reads a file and selects the parser by extension     | `hcl`                     |
 | `hcl.write`   | Generates, edits, and formats native syntax          | `cty`, `hcl`              |
 | `hcl.ext`     | Type expressions, dynamic blocks, `try`, `userfunc`  | `cty`, `hcl`              |
-| `hclfmt`      | The formatting command                               | `hcl.write`               |
+| `hclfmt`      | The formatting command                               | `hcl`, `hcl.write`        |
 
 Only `hcl.file` and `hclfmt` use the file system. The other packages declare `caps: []` and take bytes. No package uses foreign code. Tests can use `verify`.
 
@@ -204,6 +204,8 @@ The two packages also treat one kind of repeat in different ways: `x*`, if `x` c
 ### Editing
 
 An `hcl.write` file owns all of its nodes. The caller holds small ID handles and edits through the file. A handle of a removed node gives an error.
+
+A token of `hcl.write` owns its bytes and holds the number of spaces before it, because an edit makes the positions in the source wrong. The formatter works on a list of these tokens, and changes only the spaces.
 
 ### License
 

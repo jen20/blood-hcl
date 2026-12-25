@@ -1,0 +1,4 @@
+/// The command that formats configurations in the native syntax of HCL.
+Package {
+    name: "hclfmt", version: "0.1.0", entry: "hclfmt.main", caps: [.Env, .Fs, .Stdio], deps: [Dep { name: "hcl" }, Dep { name: "hcl.write" }]
+}

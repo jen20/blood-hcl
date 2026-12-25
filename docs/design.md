@@ -53,7 +53,7 @@ A function can fail with the errors of the operations on values, such as `Error`
 
 ### Values
 
-A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
+A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. A chain with another start, such as `(a ? b : c).d`, owns the value there. `Value.into_end` then takes the final result out of that value, and does not copy it. Only the type of the result is copied, and only if the chain goes into a list or map, because Blood 0.0.22 cannot take a `Type` out of a `Type` without a copy. An evaluation context borrows its parent.
 
 A value is a type together with contents. The contents of an element hold no type, because the type of the collection gives it, as in Go. If each element held its type, a value with many levels would need space for the square of the number of levels. A borrowed element is a `ValueView`, a small pair of views: one of its type and one of its contents.
 
@@ -135,9 +135,11 @@ Two capsule types are equal if their names are. In Go and `swift-hcl`, a capsule
 | --- | --- |
 | Equality | Two capsules are equal if their types and numbers are. A caller that wants data to be equal by its contents gives equal data one number. |
 | Hash key for sets | Not necessary. The number is the key. |
-| Conversion to and from other types | None. A function of the caller can take a capsule or give one, and `Value.transform` replaces capsules at any depth. |
+| Conversion to and from other types | None. A function of the caller can take a capsule or give one that has a number already, and `Value.transform` replaces capsules at any depth. |
 | Text for people | `Type.name` gives the name of the type. The caller has the data. |
 | Extension data | The name of the type identifies it. |
+
+A function only borrows its table, so it cannot add data to the table. It can still give a capsule for new data if the number says what the data is. The functions for bytes in `cty.stdlib` do this. A `BufferTable` gives a buffer of `n` bytes `(n + 1)²` numbers, one for each offset and length, so a part of a buffer has a number before a function asks for it. A table that functions can change would need a lock or a cell in each value of the caller, and the number of a result would depend on the order of the calls.
 
 A borrowed value is only a reference, so it cannot hold marks that come from both a collection and its key. A read of an element therefore adds these marks to a set that the caller passes, and the caller puts them on the final result. The compiler rejects a read without such a set, so a caller always sees that there can be marks. A borrowed value that owns its marks does not work: Blood 0.0.22 cannot put it in a `Vec`, and an evaluator without recursion needs that.
 

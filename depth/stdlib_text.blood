@@ -1,0 +1,77 @@
+/// The functions of `cty.stdlib` for formats, dates, CSV, JSON and bytes.
+namespace depth.stdlib_text
+
+priv const CHECKS: [str; 8] = ["format_json", "format_list", "format_errors", "encode", "encode_unknown", "decode", "sets", "scalar_functions"]
+
+/// Runs a check with a list, a map, a tuple, an object and a set as the outer value.
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "decode" { return decode(levels) ?? false }
+    for kind in 0..5 {
+        let v = nested(levels, kind, cty.Value.string("a")) ?? { return false }
+        let unknown = nested(levels, kind, cty.Value.unknown(.String)) ?? { return false }
+        if !(run_check(name, v, unknown) ?? false) { return false }
+    }
+    true
+}
+
+/// A deep value: nested sets, or for a kind below 4, a mix of the other kinds.
+priv fn nested(levels: u64, kind: u64, move leaf: cty.Value) -> Option<cty.Value> {
+    if kind < 4 { return depth.cty_values.deep_value(levels + kind, move leaf) }
+    let v = move leaf
+    for _ in 0..levels { v = cty.Value.set([move v]) ?? { return .None } }
+    .Some(move v)
+}
+
+priv fn run_check(name: str, v: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.PathError } {
+    let text = cty.Value.string("%v")
+    if name == "format_json" {
+        let json = v.to_json(v.type_of())?
+        return cty.stdlib.format(move text, [v.clone()])?.as_str()? == json && v.as_view().to_json()? == json
+    }
+    if name == "format_list" {
+        let two = cty.Value.tuple([v.clone(), v.clone()])
+        let all = cty.stdlib.format_list(move text, [move two])?
+        return all.count()? == 2 && all.value_at(0)?.as_str()? == v.to_json(v.type_of())?
+    }
+    if name == "format_errors" {
+        // The type cannot convert to a string, a number or a bool.
+        for verb in ["%s", "%d", "%t", "%q", "%5.2f"] {
+            if (try cty.stdlib.format(cty.Value.string(verb), [v.clone()])) is .Ok(_) { return false }
+        }
+        let marked = cty.stdlib.format(move text, [v.clone().with_mark("m")])?
+        let some = cty.stdlib.format(cty.Value.string("a%v"), [unknown.clone()])?
+        let list = cty.stdlib.format_list(cty.Value.string("a%v"), [cty.Value.tuple([unknown.clone()])])?
+        return marked.has_mark("m") && !some.is_known() && !list.is_wholly_known()
+    }
+    if name == "encode" {
+        let json = cty.stdlib.json_encode(v.clone())?
+        return json.as_str()? == v.to_json(v.type_of())?
+    }
+    if name == "encode_unknown" {
+        let inner = cty.stdlib.json_encode(unknown.clone())?
+        let outer = cty.stdlib.json_encode(cty.Value.unknown(v.type_of().to_owned()))?
+        return inner.range()?.prefix()?.is_some() && outer.range()?.prefix()?.is_none()
+    }
+    if name == "sets" {
+        // Each function gives a result or an error for a deep argument.
+        for f in cty.function_names(cty.stdlib.EncodingFunctions {}) { if (try cty.call_named(cty.stdlib.EncodingFunctions {}, f, [v.clone()])) is .Ok(.None) { return false } }
+        for f in cty.function_names(cty.stdlib.DateFunctions {}) { if (try cty.call_named(cty.stdlib.DateFunctions {}, f, [v.clone(), v.clone()])) is .Ok(.None) { return false } }
+        return cty.call_type_named(cty.stdlib.FormatFunctions {}, "format", [move text, v.clone()])? is .Some(.String)
+    }
+    let table = cty.stdlib.BufferTable.new()
+    let one = cty.Value.number(cty.Number.from_i64(1))
+    let e = try cty.stdlib.bytes_slice(table, v.clone(), one.clone(), move one)
+    let f = try cty.stdlib.bytes_len(table, v.clone())
+    e is .Err(_) && f is .Err(_) && (try table.bytes_of(v)) is .Err(_) && (try cty.stdlib.csv_decode(v.clone())) is .Err(_)
+}
+
+/// JSON with arrays and objects in each other, and JSON with an error at the end.
+priv fn decode(levels: u64) -> bool fails { cty.CallError, cty.Error } {
+    let text = "${std.text.repeat("[{\"a\":", levels / 2)}1${std.text.repeat("}]", levels / 2)}"
+    let v = cty.stdlib.json_decode(cty.Value.string(text))?
+    let back = cty.stdlib.json_encode(move v)?
+    let open = std.text.repeat("[", levels)
+    back.as_str()? == text && (try cty.stdlib.json_decode(cty.Value.string(open))) is .Err(_)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

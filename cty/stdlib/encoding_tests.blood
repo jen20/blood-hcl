@@ -1,0 +1,40 @@
+namespace cty.stdlib
+
+test "the functions for CSV and JSON match go-cty" { provide { std.sys.Host } { compare_rows(EncodingFunctions {}, "encodings.tsv", 1850)? } }
+
+test "the names of the columns are in NFC" {
+    let v = csv_decode(cty.Value.string("e\u{301},b\n1,2\n"))?
+    let row = cty.Value.object([("b", cty.Value.string("2")), ("\u{e9}", cty.Value.string("1"))])
+    assert v == cty.Value.list([move row])?
+}
+
+test "the names of the columns can have any character" {
+    let v = csv_decode(cty.Value.string("\"a\nb\",\"c,\"\"d\"\n1,2\n"))?
+    let row = cty.Value.object([("a\nb", cty.Value.string("1")), ("c,\"d", cty.Value.string("2"))])
+    assert v == cty.Value.list([move row])?
+    let unnamed = csv_decode(cty.Value.string("\"\"\n1\n"))?
+    assert unnamed == cty.Value.list([cty.Value.object([("", cty.Value.string("1"))])])?
+    // The number of the line counts the lines in the name.
+    assert text_or_error(try csv_decode(cty.Value.string("\"a\nb\",c\n1,2\n1"))) == "CSV parse error on line 4: wrong number of fields"
+}
+
+/// The number of allocations shows if each row has a copy of the names.
+@budget(max_heap_allocs: 200000)
+priv fn decode_table(rows: u64) -> cty.Value fails { cty.CallError } {
+    let text = "a,${std.text.repeat("n", 1000000)}\n${std.text.repeat("1,2\n", rows)}"
+    csv_decode(cty.Value.string(text))?
+}
+
+test "a long table with a long name holds the name once" { assert decode_table(20000)?.count()? == 20000 }
+
+priv fn decoded_type(prefix: str) -> str fails { cty.RefineError } {
+    let text = cty.Value.unknown(.String).refine().full_prefix(prefix)?.finish()
+    match try cty.call_type(JsonDecode {}, [move text]) { .Ok(ty) => ty.name(), .Err(e) => "$e" }
+}
+
+test "spaces before an unknown JSON text have no meaning" {
+    assert decoded_type("  \n\t[")? == "dynamic" && decoded_type(" \"a")? == "string" && decoded_type("\r5")? == "number"
+    // Go also skips the other spaces of Unicode here.
+    assert decoded_type("\u{a0}{")? == "dynamic" && decoded_type("\u{2003}t")? == "bool" && decoded_type("  ")? == "dynamic"
+    assert decoded_type("\u{85}x")? == "a JSON document cannot begin with the character 'x'"
+}

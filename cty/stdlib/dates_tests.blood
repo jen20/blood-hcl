@@ -1,0 +1,48 @@
+namespace cty.stdlib
+
+test "formatdate and timeadd match go-cty" { provide { std.sys.Host } { compare_rows(DateFunctions {}, "dates.tsv", 7200)? } }
+
+priv fn added(time: str, duration: str) -> str { text_or_error(try time_add(cty.Value.string(time), cty.Value.string(duration))) }
+
+test "dates before 1970 and with offsets" {
+    assert added("1969-12-31T23:59:59.5Z", "500ms") == "1970-01-01T00:00:00Z"
+    assert added("1970-01-01T00:00:00+05:30", "-1ns") == "1969-12-31T23:59:59+05:30"
+    assert added("0000-01-01T00:00:00Z", "-1s") == "-0001-12-31T23:59:59Z"
+    let text = format_date(cty.Value.string("EEEE D MMMM YYYY, HH:mm aa ZZZZ"), cty.Value.string("1883-11-18T12:03:58-04:56"))?
+    assert text == cty.Value.string("Sunday 18 November 1883, 12:03 pm -0456")
+}
+
+test "an error about a timestamp names the part with the problem" {
+    let bad = "not a valid RFC3339 timestamp: "
+    assert added("", "0") == "${bad}end of string before year"
+    assert added("2006-13-02T15:04:05Z", "0") == "${bad}month must be between 1 and 12 inclusive"
+    assert added("2023-02-29T15:04:05Z", "0") == "${bad}day of month must be between 1 and 28 inclusive"
+    assert added("2006-1-02T15:04:05Z", "0") == "${bad}month must have exactly two digits"
+    assert added("2006-01-02 15:04:05Z", "0") == "${bad}missing required time introducer 'T'"
+    assert added("2006-01-02T15.04", "0") == "${bad}found \".04\" where \":\" is expected"
+    assert added("2006-01-02T15:04:05", "0") == "${bad}end of string before UTC offset"
+    assert added("2006-01-02T15:04:05,5Z", "0") == "${bad}the fraction of a second must start with a period"
+    assert added("2006-01-02T15:04:05+07:00 ", "0") == "${bad}unexpected \" \" after the UTC offset"
+}
+
+test "an error about a duration has its text" {
+    let time = "2006-01-02T15:04:05Z"
+    assert added(time, "5") == "missing unit in duration \"5\""
+    assert added(time, "5x") == "unknown unit \"x\" in duration \"5x\""
+    assert added(time, "3000000h") == "invalid duration \"3000000h\""
+}
+
+test "the sum of the parts of a duration wraps around as in Go" {
+    let time = "2006-01-02T15:04:05Z"
+    let half = "9223372036854775808ns"
+    assert added(time, "$half$half") == time && added(time, "-$half$half") == time && added(time, "$half${half}1s") == "2006-01-02T15:04:06Z"
+    assert added(time, "${half}1ns") == "invalid duration \"${half}1ns\"" && added(time, "$half$half$half") == "invalid duration \"$half$half$half\""
+    assert added(time, "-$half") == "1713-09-23T15:16:48Z"
+}
+
+test "a date format can have a very long part" {
+    // Go stops without an error at a part of more than 64 KiB.
+    let long = std.text.repeat("-", 100000)
+    let text = format_date(cty.Value.string("'$long'YYYY"), cty.Value.string("2006-01-02T15:04:05Z"))?
+    assert text == cty.Value.string("${long}2006")
+}

@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -13,6 +13,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The remainder of a division treats every infinity in the same way. Go accepts only its own `PositiveInfinity` and `NegativeInfinity` objects, and panics for an infinity that comes from text or from arithmetic.
 - An operation without a numeric result, such as infinity minus infinity, gives an error. Go panics.
 - The conversion of a number to text gives an error if the text has more than about 1,300,000 digits. Go tries to make the text, which can take a very long time.
+- For a fraction with more than 512 bits of precision, which only comes from a calculation with a very large whole number, the limit is about 390,000 digits.
 - For a number with more than 100,000 digits, only the first 100,000 digits and whether the rest are zero affect the result. The last bit of the result can differ from Go for text that is written for this purpose.
 
 ### Strings
@@ -106,6 +107,16 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - `parseint` gives an error for more than 10,000,000 digits. Go tries to parse them, which can take a very long time.
 - The names in `Stdlib` are those of Terraform where it has the same function. go-cty gives no names. `tolist`, `toset`, `tomap`, `tostring`, `tonumber` and `tobool` are uses of `ConvertTo`, which is `MakeToFunc` in Go.
 
+### Format, date, CSV and byte functions
+
+- The texts that one call of `format` or `formatlist` makes can have at most 1 GiB together. A larger result, such as that of a very large width, gives an error. Go tries to make the text, and can run out of memory.
+- `format` gives an error for a number whose text has too many digits, such as `%d` with `1e600000000`. Go tries to make the text. The limit is the same as for the conversion of a number to text.
+- An argument index in a format string that does not fit in 64 bits gives an error. In Go, some of these indexes cause a panic.
+- In `formatdate`, a part of the format can have any length. Go stops without an error at a part of more than 64 KiB, and the result has only the text before it.
+- The text of an error about a timestamp or a duration can differ from Go. For example, the error for month 13 says "month must be between 1 and 12 inclusive", and Go says `cannot use "-02T15:04:05Z" as month`.
+- The bytes of a buffer are in a `BufferTable` of the caller, and `byteslen` and `bytesslice` take this table. So they are in `ByteFunctions`, and not in `Stdlib`. In Go, the capsule has a pointer to the bytes.
+- Two values for the same part of the same buffer are equal. In Go, each call of `BytesSlice` gives a different value.
+
 ### Capsules
 
 - A capsule holds the name of its type and a number, which is the place of the data in a table of the caller. In Go, it holds a pointer to the data.
@@ -124,6 +135,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 - There is no limit on the nesting of JSON. Go accepts 10,000 levels.
 - For JSON that is not valid, the text of the error can differ from Go, and so can the choice of the error if the text has more than one problem. The end of the text always gives "unexpected end of JSON input".
+- If several objects in JSON without types have two members with the same name and different types, the error can name another member than Go does. Go always names the first one in the text.
 - If the elements of a list, map or set of the dynamic type have different types, the JSON gives an error with the path of the collection. Go panics.
 - A tuple with too few elements gives an error with the path of the tuple. Go gives the path of the value around the tuple, and panics if there is none.
 - In the path of an error, the key of an element of a set is an unknown value of the dynamic type. In Go, it is the element when Go writes JSON, and has the type of the elements when Go reads it. For nested sets, this would need memory for the square of the depth.
@@ -175,7 +187,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. All the summaries of one evaluation together have a limit of 1,000,000 units, and after it the diagnostics have no variables. A node of the syntax tree is one unit. Each byte in the source of a variable, in a string value and in the name of a type is one more. Go evaluates all the variables again for each message, which can take time for the square of the source.
 - If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
-- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. A chain that starts at a conditional, such as `(a ? b : c).d`, also copies its end, so many such chains in each other can take time for the square of the depth. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. If many chains such as `(a ? b : c)[0]` are in each other, and each one goes into a list or map, the copies of the types need time for the square of the depth. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
 - If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
 - Go evaluates the condition of a `for` expression once without an element and then for each element, and the key in `list[*][key]` for each element. For loops in such parts of other loops, this takes exponential time. Here, the evaluator uses the result of an inner loop again while the variables that it uses come from the same elements. The results are the same. The time can still be exponential if the inner loops use the variables of many outer loops, or if each loop has two or more elements that the inner loops use, or if the loops are in the bodies of different functions that call each other.
 - A diagnostic never shows an element of a marked collection, although the elements have no marks of their own there. This is true for the variables of a `for` expression or a `for` directive, and for the parameters of a function if their arguments have marks. In such a loop or body, no variable that another loop or call adds is in a diagnostic. Go shows these values. This is a fix of `swift-hcl`.

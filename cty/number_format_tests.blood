@@ -1,0 +1,62 @@
+namespace cty
+
+/// The text that a row of formats.tsv describes, or "error".
+priv fn format_result(x: Number, style: str, precision: str) -> str fails { std.Malformed, std.Overflow } {
+    if style == "base" { return match try x.to_base(std.num.parse_u64(precision)?.to_u32()) { .Ok(.Some(text)) => move text, _ => "error" } }
+    let p: Option<u64> = if precision == "none" { .None } else { .Some(std.num.parse_u64(precision)?) }
+    x.format(if style == "e" { .Exponent } else if style == "f" { .Fixed } else { .General }, p) ?? "error"
+}
+
+test "numbers with a precision match go-cty" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("cty/testdata/formats.tsv")?
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            rows = rows + 1
+            let got = format_result(operand(f[0]), f[1], f[2])?
+            if got != f[3] {
+                wrong = wrong + 1
+                if wrong <= 10 { dbg("got $got, want $line") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 2000
+    }
+}
+
+test "numbers with extreme exponents have a text in each style, or give an error" {
+    let huge = Number.parse("1e600000000")?
+    let tiny = Number.parse("-1e-600000000")?
+    assert huge.format(.Exponent, .Some(3))? == "1.000e+600000000"
+    assert huge.format(.General, .None)? == "1e+600000000"
+    assert huge.format(.Exponent, .Some(300))?.len() == 313
+    assert tiny.format(.Fixed, .Some(2))? == "-0.00"
+    assert (try huge.format(.Fixed, .Some(2))) is .Err(_)
+    assert (try tiny.format(.Fixed, .None)) is .Err(_)
+    assert (try huge.format(.Exponent, .Some(5000000))) is .Err(_)
+    assert (try huge.to_base(2)) is .Err(_)
+    assert Number.parse("1e1000000")?.format(.Fixed, .None)?.len() == 1000001
+    assert Number.parse("0.1")?.format(.Fixed, .Some(10000000))?.len() == 10000002
+    assert (try huge.format(.Fixed, .Some(18446744073709551615))) is .Err(_)
+}
+
+test "digits in another base need a whole number" {
+    assert Number.from_i64(-255).to_base(16)? == .Some("-ff")
+    assert Number.parse("1.5")?.to_base(10)?.is_none() && Number.infinity(true).to_base(10)?.is_none()
+    assert Number.from_i64(3).to_base(37)?.is_none() && Number.from_i64(3).to_base(1)?.is_none()
+}
+
+test "a precision or a base at its limit gives a result or an error" {
+    for text in ["0", "1.5", "-1e600000000", "1e-600000000"] {
+        let x = Number.parse(text)?
+        for style in [NumberStyle.Exponent, NumberStyle.Fixed, NumberStyle.General] {
+            for precision in [10000010u64, std.i64.MAX.to_u64(), std.i64.MAX.to_u64() + 1, std.u64.MAX] { assert (try x.format(style, .Some(precision))) is .Err(_) }
+            let _ = x.format(style, .Some(0)) ?? ""
+            let _ = x.format(style, .Some(10000009)) ?? ""
+        }
+    }
+    for base in [0u32, 1, 37, std.u32.MAX] { assert Number.from_i64(5).to_base(base)?.is_none() }
+    assert Number.from_i64(std.i64.MIN).to_base(2)? == .Some("-1${std.text.repeat("0", 63)}")
+}

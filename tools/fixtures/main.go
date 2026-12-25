@@ -6,6 +6,8 @@
 // With the flag -nfc it writes the tables for Unicode characters and the test
 // data for normalization instead. It downloads the test data from unicode.org.
 //
+// With the flag -only NAME it writes only the file with that name.
+//
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
 package main
@@ -28,9 +30,10 @@ import (
 func main() {
 	tables := flag.Bool("nfc", false, "write the tables for Unicode normalization and their test data")
 	syntax := flag.Bool("hcl", false, "write the tables and the results of HCL")
+	only := flag.String("only", "", "write only the file with this name, such as numbers.tsv")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		log.Fatal("usage: fixtures [-nfc | -hcl] DIR")
+		log.Fatal("usage: fixtures [-nfc | -hcl | -only NAME] DIR")
 	}
 	dir := flag.Arg(0)
 	if *syntax {
@@ -54,28 +57,35 @@ func main() {
 		}
 		return
 	}
-	// The areas of the standard library have a directory of their own.
-	library := filepath.Join("..", "stdlib", "testdata")
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
-		"capsules.tsv":                       capsules,
-		"containers.tsv":                     containers,
-		"conversions.tsv":                    conversions,
-		"functions.tsv":                      functions,
-		"integers.tsv":                       integers,
-		"json.tsv":                           jsonTexts,
-		"marks.tsv":                          valueMarks,
-		"msgpack.tsv":                        messagePack,
-		"numbers.tsv":                        numbers,
-		"operations.tsv":                     operations,
-		"primitives.tsv":                     primitives,
-		"set_operations.tsv":                 setOperations,
-		"sets.tsv":                           sets,
-		"walk.tsv":                           walks,
-		filepath.Join(library, "regex.tsv"):  regexes,
-		filepath.Join(library, "scalar.tsv"): stdlibScalar,
-		filepath.Join(library, "collections.tsv"): collections,
+		"capsules.tsv":       capsules,
+		"containers.tsv":     containers,
+		"conversions.tsv":    conversions,
+		"formats.tsv":        formats,
+		"functions.tsv":      functions,
+		"integers.tsv":       integers,
+		"json.tsv":           jsonTexts,
+		"marks.tsv":          valueMarks,
+		"msgpack.tsv":        messagePack,
+		"numbers.tsv":        numbers,
+		"operations.tsv":     operations,
+		"primitives.tsv":     primitives,
+		"set_operations.tsv": setOperations,
+		"sets.tsv":           sets,
+		"walk.tsv":           walks,
+
+		// The areas of the standard library have a directory of their own.
+		"../stdlib/testdata/collections.tsv": collections,
+		"../stdlib/testdata/dates.tsv":       dates,
+		"../stdlib/testdata/encodings.tsv":   encodings,
+		"../stdlib/testdata/format.tsv":      textFormats,
+		"../stdlib/testdata/regex.tsv":       regexes,
+		"../stdlib/testdata/scalar.tsv":      stdlibScalar,
 	} {
+		if *only != "" && *only != filepath.Base(name) {
+			continue
+		}
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)
 		}
@@ -142,6 +152,7 @@ func numbers(path string) error {
 	bad := []string{
 		"", "-", ".", "e1", "1e", "1e+", "1.2.3", "0x10", "1_000", " 1", "1 ", "nan", "NaN", "infinity", "INF", "--1",
 		"1e99999999999", "1e-99999999999", "1e99999999999999999999999", "1e646456994", "abc", "1a", "0e99999999999",
+		"0e9223372036854775807", "0e-9223372036854775808", "0e9223372036854775808", "0e-9223372036854775809", "0e99999999999999999999", "0e0000000000000000000000001",
 	}
 	rnd := rand.New(rand.NewSource(1))
 	for range 60 {

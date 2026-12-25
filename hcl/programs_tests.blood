@@ -103,9 +103,6 @@ priv fn program_of(move words: Vec<str>) -> str {
     std.text.join(words, " ")
 }
 
-@derive(Copy)
-priv struct TypeAt { ty: view cty.Type }
-
 priv fn push_type_words(root: cty.Type, mut words: Vec<str>) {
     let steps: Vec<TypeAt> = [TypeAt { ty: root }]
     while steps.len() > 0 {

@@ -52,8 +52,7 @@ priv fn unknown_result(move ty: cty.Type) -> cty.Value from {} {
 /// The result for two values without own marks, which have the type that
 /// [[operand_type]] gives.
 priv fn apply_binary(op: BinaryOperator, a: cty.Value, b: cty.Value) -> cty.Value from {} fails { cty.Error } {
-    if op is .Equal { return a.equals(b) }
-    if op is .NotEqual { return a.not_equal(b) }
+    if op is .Equal | .NotEqual { return compare_equal(op, a, b) }
     // cty accepts a null operand if the other one is unknown, but HCL does not.
     if a.is_null() || b.is_null() { fail cty.Error.Null }
     let known = a.is_known() && b.is_known()
@@ -72,6 +71,18 @@ priv fn apply_binary(op: BinaryOperator, a: cty.Value, b: cty.Value) -> cty.Valu
         .Divide => a.div(b)?,
         _ => a.rem(b)?,
     }
+}
+
+/// The result has all the marks in both values. `Value.equals` leaves out the
+/// marks of elements if one value is null, but the operator does not in Go.
+priv fn compare_equal(op: BinaryOperator, a: cty.Value, b: cty.Value) -> cty.Value from {} {
+    if a.contains_marks() || b.contains_marks() {
+        let (x, marks) = a.clone().unmark_deep()
+        let (y, more) = b.clone().unmark_deep()
+        marks.add(more)
+        return (if op is .Equal { x.equals(y) } else { x.not_equal(y) }).with_marks(marks)
+    }
+    if op is .Equal { a.equals(b) } else { a.not_equal(b) }
 }
 
 priv fn apply_unary(op: UnaryOperator, a: cty.Value) -> cty.Value from {} fails { cty.Error } {

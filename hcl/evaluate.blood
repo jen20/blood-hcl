@@ -42,6 +42,8 @@ priv struct Evaluator {
     quiet: u64,
 }
 
+/// The start of [[Evaluator.budget]]. A node costs 1. Each byte in the source of
+/// a variable, in a string value and in the name of a type also costs 1.
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
 
 /// Evaluates the expression with the variables of a context.

@@ -4,11 +4,10 @@ namespace cty.stdlib
 /// error is right.
 priv fn is_wanted_error(e: cty.CallError, want: str, skip: u64) -> bool { want == "error" || want == error_text(e, skip) }
 
-/// Calls the functions with the arguments in testdata/collections.tsv, which
+/// Calls the functions of a set with the arguments in a file of testdata, which
 /// tools/fixtures/stdlib.go describes. It leaves out the rows of the kind "empty".
-priv fn compare_calls(least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
-    let text = std.sys.Fs.read_text("cty/stdlib/testdata/collections.tsv")?
-    let set = CollectionFunctions {}
+priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    let text = std.sys.Fs.read_text("cty/stdlib/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -42,7 +41,7 @@ priv fn compare_calls(least: u64) needs { std.sys.Fs, std.test.Asserts } fails {
     assert rows >= least
 }
 
-test "collection functions match go-cty" { provide { std.sys.Host } { compare_calls(13300)? } }
+test "collection functions match go-cty" { provide { std.sys.Host } { compare_calls(CollectionFunctions {}, "collections.tsv", 13300)? } }
 
 test "the product of a set that can be empty can be empty" {
     provide { std.sys.Host } {

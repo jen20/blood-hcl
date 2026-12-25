@@ -1,0 +1,295 @@
+/// Specifications: make, copy and release them, read them without a body, and
+/// decode bodies with them.
+namespace depth.hcl_specs
+
+/// The names of the kinds of blocks in blocks, and of nodes for one body.
+priv const BLOCK_KINDS: [str; 6] = ["block", "list", "tuple", "set", "map", "object"]
+
+priv const NODE_KINDS: [str; 7] = ["objects", "tuples", "defaults", "evaluated", "called", "refined", "validated"]
+
+priv const OTHERS: [str; 16] = [
+    "read_twice", "unknown_bodies", "constant", "expression", "nested_attribute", "nested_attributes", "wide_object", "wide_blocks", "wide_map", "wide_errors", "many_labels",
+    "many_label_names", "many_defaults", "different_types", "merged", "failed_types",
+]
+
+priv fn all_checks() -> Vec<str> {
+    let out: Vec<str> = []
+    // The checks with errors have an error in the innermost body.
+    for kind in BLOCK_KINDS { for what in ["decode", "error", "missing", "partial", "read"] { out.push("${kind}_$what") } }
+    for kind in NODE_KINDS { for what in ["decode", "error", "read"] { out.push("${kind}_$what") } }
+    for name in OTHERS { out.push(name.clone()) }
+    out
+}
+
+/// Actions for all the nodes that need them. They give the value back.
+@derive(Copy)
+priv struct Actions { calls: u64 }
+
+impl hcl.SpecActions for Actions {
+    fn call(mut a: Actions, _name: str, move v: cty.Value) -> cty.Value fails { cty.CallError } {
+        a.calls = a.calls + 1
+        v
+    }
+    fn call_type(mut _a: Actions, _name: str, move ty: cty.Type) -> cty.Type fails { cty.CallError } { ty }
+    fn validate(mut a: Actions, _name: str, _v: cty.Value) -> hcl.Diagnostics {
+        a.calls = a.calls + 1
+        return .new()
+    }
+}
+
+priv fn number(n: u64) -> cty.Value { cty.Value.number(cty.Number.from_u64(n)) }
+
+priv fn expression_of(text: str) -> hcl.Expression from {} {
+    let bytes: [u8] = text
+    hcl.parse_expression(bytes, "f", .initial()).value
+}
+
+/// `n` specifications in each other. The innermost one is an attribute.
+priv fn nested_spec(kind: str, n: u64) -> hcl.Spec from {} {
+    let spec = hcl.Spec.attribute("c", .Number)
+    let same = expression_of("v")
+    for _ in 0..n {
+        spec = match kind {
+            "block" => hcl.Spec.block("b", hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec])),
+            "list" => hcl.Spec.block_list("b", hcl.BlockCount { most: .Some(1) }, hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec])),
+            "tuple" => hcl.Spec.block_tuple("b", hcl.BlockCount { least: 1 }, hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec])),
+            "set" => hcl.Spec.block_set("b", hcl.BlockCount {}, hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec])),
+            "map" => hcl.Spec.block_map("b", ["name"], move spec),
+            "object" => hcl.Spec.block_object("b", ["name"], move spec),
+            "objects" => hcl.Spec.object([("x", move spec)]),
+            "tuples" => hcl.Spec.tuple([move spec]),
+            "defaults" => hcl.Spec.constant(cty.Value.null(.Number)).or_default(move spec),
+            "evaluated" => (move spec).evaluate(same.clone(), "v"),
+            "called" => (move spec).call("f"),
+            "refined" => (move spec).refine([.NotNull]),
+            _ => (move spec).validate("f"),
+        }
+    }
+    spec
+}
+
+priv fn body_of(src: [u8]) -> hcl.Body from {} { hcl.parse(src, "f").value }
+
+/// Blocks in blocks, around `inner`.
+priv fn blocks(inner: str, n: u64) -> hcl.Body from {} {
+    let src: Vec<u8> = []
+    for _ in 0..n { src.push_str("b \"x\" {\n") }
+    src.push_str(inner)
+    for _ in 0..n { src.push_str("}\n") }
+    body_of(src)
+}
+
+priv fn ends_with_error(o: hcl.Outcome<cty.Value>, count: u64) -> bool { o.diagnostics.items.len() == count && o.diagnostics.has_errors() }
+
+/// Runs all operations that do not decode.
+priv fn read_spec(spec: hcl.Spec, move body: hcl.Body, blocks: u64) -> bool {
+    let copy = spec.clone()
+    let actions = Actions { calls: 0 }
+    let ty = spec.implied_type_with<Actions>(mut actions)
+    if ty != copy.implied_type_with<Actions>(mut actions) { return false }
+    if !((try spec.check_with<Actions>(mut actions)) is .Ok(_)) { return false }
+    let schema = spec.implied_schema()
+    let inner = spec.blocks()
+    if schema.blocks.len() != blocks || inner.len() != blocks { return false }
+    for b in inner { if b.content is .Some(content) { if content.implied_schema().blocks.len() > 1 { return false } } }
+    if spec.source_range<hcl.Body>(body.clone()).is_none() { return false }
+    spec.variables<hcl.Body>(move body).len() == 1
+}
+
+priv fn decode(spec: hcl.Spec, move body: hcl.Body) -> hcl.Outcome<cty.Value> from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("one", number(1))
+    let actions = Actions { calls: 0 }
+    spec.decode_with<hcl.Body, hcl.NoFunctions, Actions>(move body, hcl.EvalContext.of(move variables), hcl.NoFunctions {}, mut actions)
+}
+
+priv fn check_blocks(kind: str, what: str, n: u64) -> bool {
+    let spec = nested_spec(kind, n)
+    match what {
+        "decode" => {
+            let result = decode(spec, blocks("c = one\n", n))
+            result.diagnostics.items.len() == 0 && result.value.is_wholly_known()
+        },
+        "error" => ends_with_error(decode(spec, blocks("c = [one]\nd = 1\n", n)), 2),
+        // The last block does not have a block in it.
+        "missing" => {
+            let result = decode(spec, blocks("", n - 1))
+            result.diagnostics.items.len() == if kind == "tuple" { 1u64 } else { 0 }
+        },
+        "partial" => {
+            let result = spec.decode_partial<hcl.Body>(blocks("c = 1\n", n), hcl.EvalContext.new())
+            result.diagnostics.items.len() == 0 && result.value.value.is_known() && result.value.rest.blocks().len() == 0
+        },
+        _ => read_spec(spec, blocks("c = one\n", n), 1),
+    }
+}
+
+priv fn check_nodes(kind: str, what: str, n: u64) -> bool {
+    let spec = nested_spec(kind, n)
+    match what {
+        "decode" => {
+            let result = decode(spec, blocks("c = one\n", 0))
+            result.diagnostics.items.len() == 0 && result.value.is_wholly_known()
+        },
+        "error" => ends_with_error(decode(spec, blocks("c = [one]\n", 0)), 1),
+        _ => {
+            // The primary specification gives the source of a default.
+            if kind == "defaults" { return spec.implied_type() == cty.Type.Number && spec.variables<hcl.Body>(blocks("c = one\n", 0)).len() == 1 && (try spec.check()) is .Ok(_) }
+            read_spec(spec, blocks("c = one\n", 0), 0)
+        },
+    }
+}
+
+/// A body whose innermost body is unknown.
+priv struct PartBody { inner: hcl.Body }
+
+priv fn part_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<PartBody> from {} {
+    let hcl.Content { attributes, blocks } = move c
+    let out: Vec<hcl.Block<PartBody>> = Vec.with_capacity(blocks.len())
+    for b in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
+        out.push(hcl.Block { type_name, labels, body: PartBody { inner: move body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+impl hcl.AnyBody for PartBody {
+    fn content(move b: PartBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<PartBody>> {
+        let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: part_content(move value), diagnostics }
+    }
+    fn partial_content(move b: PartBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<PartBody>> {
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: hcl.Partial { content: part_content(move content), rest: PartBody { inner: move rest } }, diagnostics }
+    }
+    fn just_attributes(move b: PartBody) -> hcl.Outcome<Vec<hcl.Attribute>> { hcl.AnyBody.just_attributes<hcl.Body>(move b.inner) }
+    fn missing_item_range(b: PartBody) -> Option<hcl.Range> { b.inner.missing_item_range() }
+    fn is_unknown(b: PartBody) -> bool { b.inner.blocks().len() == 0 }
+    fn value_marks(_b: PartBody) -> cty.Marks { cty.Marks.of(["part"]) }
+}
+
+/// A list of lists around a value.
+priv fn deep_text(n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    src.push_str("c = ")
+    for _ in 0..n { src.push_str("[") }
+    for _ in 0..n { src.push_str("]") }
+    src.push_str("\n")
+    src
+}
+
+priv fn check_deep(name: str, n: u64) -> bool {
+    let none = hcl.EvalContext.new()
+    if name == "unknown_bodies" {
+        let result = nested_spec("list", n).decode<PartBody>(PartBody { inner: blocks("c = 1\n", n) }, none)
+        return result.diagnostics.items.len() == 0 && result.value.is_known() && !result.value.is_wholly_known()
+    }
+    if name == "merged" {
+        let result = nested_spec("list", n).decode<hcl.Merged<hcl.Body>>(hcl.Merged.new([blocks("c = 1\n", n)]), none)
+        return result.diagnostics.items.len() == 0 && result.value.is_wholly_known()
+    }
+    if name == "failed_types" {
+        // Each level has an error, and an unknown value of a nested type.
+        let spec = hcl.Spec.attribute("c", .Number)
+        for _ in 0..n { spec = hcl.Spec.block("b", hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec]).refine([.NotNull])) }
+        return ends_with_error(spec.decode<hcl.Body>(blocks("c = []\n", n), none), 1)
+    }
+    if name == "read_twice" {
+        let two = hcl.Spec.tuple([nested_spec("list", n), nested_spec("list", n)])
+        return two.decode<hcl.Body>(blocks("c = 1\n", n), none).diagnostics.items.len() == 0
+    }
+    let value = hcl.Spec.attribute("c", .Dynamic).decode<hcl.Body>(body_of(deep_text(n)), none).value
+    if !value.is_wholly_known() { return false }
+    let deep = value.type_of().to_owned()
+    if name == "constant" {
+        let spec = hcl.Spec.constant(move value)
+        let copy = spec.clone()
+        let result = copy.decode<hcl.Body>(blocks("", 0), none).value
+        return spec.implied_type() == deep && result.type_of() == deep && spec.source_range<hcl.Body>(blocks("", 0)).is_none()
+    }
+    if name == "expression" {
+        let src = deep_text(n)
+        let hcl.Outcome { value: e, .. } = hcl.parse_expression(src[4..src.len() - 1], "f", .initial())
+        let spec = hcl.Spec.expression(move e)
+        return spec.decode<hcl.Body>(blocks("", 0), none).value.type_of() == deep && spec.source_range<hcl.Body>(blocks("", 0)).is_some() && spec.variables<hcl.Body>(blocks("", 0)).len() == 0
+    }
+    if name == "nested_attribute" {
+        let body = body_of(deep_text(n))
+        let spec = hcl.Spec.required_attribute("c", deep.clone())
+        if spec.decode<hcl.Body>(move body, none).value.type_of() != deep || spec.implied_type() != deep { return false }
+        // One has a wrong value, and one has no value.
+        return ends_with_error(spec.decode<hcl.Body>(blocks("c = 1\n", 0), none), 1) && ends_with_error(spec.decode<hcl.Body>(blocks("", 0), none), 1)
+    }
+    let src: Vec<u8> = []
+    src.push_str("b {\n")
+    src.append_copy(deep_text(n))
+    src.push_str("}\n")
+    let spec = hcl.Spec.required_block_attributes("b", deep.clone())
+    if spec.decode<hcl.Body>(body_of(src), none).diagnostics.items.len() != 0 { return false }
+    // The map of blocks makes sure that the type has no dynamic part.
+    let map = hcl.Spec.block_map("m", ["k"], hcl.Spec.block_attributes("b", deep.clone()))
+    if !((try map.check()) is .Ok(_)) { return false }
+    ends_with_error(spec.decode<hcl.Body>(body_of(b"b {\nc = 1\n}\n"), none), 1) && ends_with_error(spec.decode<hcl.Body>(blocks("", 0), none), 1)
+}
+
+priv fn check_wide(name: str, n: u64) -> bool {
+    let none = hcl.EvalContext.new()
+    let src: Vec<u8> = []
+    if name == "wide_object" || name == "wide_errors" {
+        let parts: Vec<(str, hcl.Spec)> = Vec.with_capacity(n)
+        let is_wrong = name == "wide_errors"
+        for i in 0..n {
+            src.push_str(if is_wrong { "a$i = []\n" } else { "a$i = 1\n" })
+            parts.push(("a$i", hcl.Spec.required_attribute("a$i", .Number)))
+        }
+        let result = hcl.Spec.object(move parts).decode<hcl.Body>(body_of(src), none)
+        return result.diagnostics.items.len() == if is_wrong { n } else { 0 }
+    }
+    if name is "wide_blocks" | "wide_map" | "different_types" {
+        for i in 0..n { src.push_str(if name == "different_types" && i % 2 == 0 { "b \"k$i\" {\na = true\n}\n" } else { "b \"k$i\" {\na = \"x\"\n}\n" }) }
+        let body = body_of(src)
+        if name == "different_types" { return hcl.Spec.block_list("b", hcl.BlockCount {}, hcl.Spec.tuple([hcl.Spec.label(0, "k"), hcl.Spec.attribute("a", .Dynamic)])).decode<hcl.Body>(move body, none).diagnostics.items.len() == 0 }
+        let content = hcl.Spec.attribute("a", .String)
+        let spec = if name == "wide_map" { hcl.Spec.block_map("b", ["k"], move content) } else { hcl.Spec.block_list("b", hcl.BlockCount { least: n, most: .Some(n) }, hcl.Spec.object([("k", hcl.Spec.label(0, "k")), ("a", move content)])) }
+        let result = spec.decode<hcl.Body>(move body, none)
+        return result.diagnostics.items.len() == 0 && result.value.is_wholly_known()
+    }
+    if name == "many_defaults" {
+        // The first one of these has the source of the value.
+        let spec = hcl.Spec.attribute("c", .Number)
+        for i in 0..n { spec = (move spec).or_default(hcl.Spec.constant(if i + 1 == n { number(i) } else { cty.Value.null(.Number) })) }
+        if spec.source_range<hcl.Body>(blocks("", 0)).is_none() || spec.implied_type() != cty.Type.Number { return false }
+        return spec.decode<hcl.Body>(blocks("", 0), none).value == number(n - 1)
+    }
+    // Labels need a map or an object for each one.
+    let names: Vec<str> = Vec.with_capacity(n)
+    src.push_str("b")
+    for i in 0..n {
+        names.push("k$i")
+        src.push_str(" x")
+    }
+    src.push_str(" {\n}\n")
+    let body = body_of(src)
+    if name == "many_label_names" {
+        let labels: Vec<hcl.Spec> = Vec.with_capacity(n)
+        for i in 0..n { labels.push(hcl.Spec.label(i, "k")) }
+        let spec = hcl.Spec.block("b", hcl.Spec.tuple(move labels))
+        return spec.decode<hcl.Body>(move body, none).diagnostics.items.len() == 0
+    }
+    let map = hcl.Spec.block_map("b", names, hcl.Spec.object([]))
+    let object = hcl.Spec.block_object("b", names, hcl.Spec.object([]))
+    let ty = map.implied_type()
+    if map.decode<hcl.Body>(body.clone(), none).value.into_type() != ty { return false }
+    if map.decode<hcl.Body>(blocks("", 0), none).value.into_type() != ty { return false }
+    object.decode<hcl.Body>(move body, none).value.is_wholly_known()
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    let parts = name.split("_")
+    for kind in BLOCK_KINDS { if parts.len() == 2 && parts[0] == kind { return check_blocks(kind, parts[1], n) } }
+    for kind in NODE_KINDS { if parts.len() == 2 && parts[0] == kind { return check_nodes(kind, parts[1], n) } }
+    if name.starts_with("wide") || name.starts_with("many") || name == "different_types" { return check_wide(name, n) }
+    check_deep(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(all_checks(), check) } }

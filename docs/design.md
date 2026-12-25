@@ -37,11 +37,19 @@ Blood cannot store a function in a value. The caller implements a `Functions` tr
 
 A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
 
+A value is a type together with contents. The contents of an element hold no type, because the type of the collection gives it, as in Go. If each element held its type, a value with many levels would need space for the square of the number of levels. A borrowed element is a small pair of views: one of its type and one of its contents.
+
+`==` on two values is the raw equality of Go. `Value.equals` is the equality of the HCL language, and it can give an unknown bool.
+
+Types and contents are enums that hold nested types and contents directly or in a `Vec`. The attributes of an object are a sorted `Vec` of names and a `Vec` of types or contents with the same indexes. A `Map` or a separate struct for an attribute is not safe: the derived `==` then uses the stack for each level.
+
 ### Numbers
 
 A number is a binary float with 512 bits of precision, or an infinity. The float uses `std.bigint`. The `rational` package is exact, so it gives different results from Go. For example, a simulation of the Go rounding gives false for `1.1 * 1.1 == 1.21`, and `rational` gives true. The `rational` package also has no infinity.
 
 Blood stops the program if a shift of a `BigInt` is too large, so no operation shifts by an amount that comes from the exponent of a number. For example, `1e600000000 + 1` only uses the small number to choose the rounding.
+
+`==` on two numbers follows `go-cty`. Two numbers that are not whole are equal if they have the same shortest decimal text. The order of two numbers uses their exact values, also as in `go-cty`.
 
 ### Capsules and marks
 
@@ -71,7 +79,7 @@ Each stage adds a test that runs its operations on input with 1,000,000 levels a
 
 ### Text
 
-`cty` contains generated tables for NFC (the standard composed form of Unicode text). `hcl` uses the identifier tables of Go HCL. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+`cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `hcl` uses the identifier tables of Go HCL. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
 
 ### Editing
 

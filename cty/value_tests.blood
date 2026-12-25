@@ -1,0 +1,78 @@
+namespace cty
+
+priv fn type_named(name: str) -> Type {
+    if name == "string" { return .String }
+    if name == "number" { return .Number }
+    if name == "bool" { return .Bool }
+    .Dynamic
+}
+
+/// Builds the value that `name` describes in primitives.tsv.
+priv fn value_named(name: str) -> Value fails { std.Malformed, std.Overflow, NotANumber, Undefined } {
+    if name == "sum" { return Value.number((Number.from_f64(0.1) ?? Number.zero()).add(Number.from_f64(0.2) ?? Number.zero())?) }
+    let i = name.find(":") ?? 0
+    let kind = name[..i].clone()
+    let rest = name[i + 1..].clone()
+    if kind == "string" { return Value.string_from_bytes(std.text.from_hex(rest)?) }
+    if kind == "number" { return Value.number(Number.parse(rest)?) }
+    if kind == "float" { return Value.number(Number.from_f64(std.f64.from_bits(std.num.parse_u64(rest)?)) ?? Number.zero()) }
+    if kind == "bool" { return Value.bool(rest == "true") }
+    if kind == "null" { return Value.null(type_named(rest)) }
+    if kind == "unknown" { return Value.unknown(type_named(rest)) }
+    // The only way to get an unknown value that is not null, for now.
+    if kind == "notnull" { return Value.unknown(.String).equals(Value.string("")) }
+    fail std.Malformed { at: 0 }
+}
+
+/// The same description as `describe` in tools/fixtures.
+priv fn describe(v: Value) -> str {
+    let name = v.type_of().name()
+    if v.is_null() { return "null:$name" }
+    if !v.is_known() { return if v.is_definitely_not_null() { "notnull:$name" } else { "unknown:$name" } }
+    "${v.as_bool() ?? false}"
+}
+
+/// Compares every row of one kind with the result from go-cty.
+priv fn compare_values(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Undefined } {
+    let text = std.sys.Fs.read_text("cty/testdata/primitives.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let got = if kind == "type" {
+            let t = type_named(f[1])
+            "${t.name()}\t${t.constraint_name()}"
+        } else if kind == "state" {
+            let v = value_named(f[1])?
+            "${f[1]}\t${v.type_of().name()}\t${v.is_known()}\t${v.is_null()}"
+        } else {
+            let a = value_named(f[1])?
+            let b = value_named(f[2])?
+            "${f[1]}\t${f[2]}\t${describe(a.equals(b))}\t${a == b}"
+        }
+        if got != line[kind.len() + 1..] {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "types have the names that go-cty shows" { provide { std.sys.Host } { compare_values("type", 4)? } }
+test "values match go-cty: type, known and null" { provide { std.sys.Host } { compare_values("state", 45)? } }
+test "values match go-cty: equality" { provide { std.sys.Host } { compare_values("equal", 2000)? } }
+
+test "a value gives its contents, or says why it cannot" {
+    assert Value.string("e\u{301}").as_str()? == "\u{E9}"
+    assert Value.string_from_bytes([97, 255, 98]).as_str()? == "a\u{FFFD}b"
+    assert Value.number(Number.from_i64(3)).as_number()?.to_i64() == .Some(3)
+    assert Value.bool(true).as_bool()?
+    assert (try Value.bool(true).as_str()) == .Err(Error.WrongType)
+    assert (try Value.null(.Bool).as_bool()) == .Err(Error.Null)
+    assert (try Value.unknown(.Number).as_bool()) == .Err(Error.WrongType)
+    assert (try Value.unknown(.Bool).as_bool()) == .Err(Error.Unknown)
+    assert (try Value.unknown(.Dynamic).as_bool()) == .Err(Error.Unknown)
+}

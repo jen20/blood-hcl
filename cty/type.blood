@@ -1,0 +1,36 @@
+/// The types of cty.
+namespace cty
+
+/// The type of a value.
+///
+/// A type owns the types in it. A variant for a compound type must hold them
+/// directly or in a `Vec<Type>`, because only then does the derived `==` need
+/// no stack for nested types.
+@derive(Eq)
+pub enum Type {
+    String,
+    Number,
+    Bool,
+    /// The type of a value whose type is not known yet.
+    Dynamic,
+}
+
+/// The name of the type in messages, such as `string`.
+pub fn Type.name(t: Type) -> str { type_name(t, "dynamic") }
+
+/// The name of the type in a message about the type that a value must have.
+/// It differs from [[Type.name]] for the dynamic type, which is `any type`.
+pub fn Type.constraint_name(t: Type) -> str { type_name(t, "any type") }
+
+priv fn type_name(t: Type, dynamic: str) -> str {
+    match t {
+        .String => "string",
+        .Number => "number",
+        .Bool => "bool",
+        .Dynamic => dynamic.clone(),
+    }
+}
+
+impl std.Show for Type {
+    fn show(t: Type, mut out: str) { out.push(t.name()) }
+}

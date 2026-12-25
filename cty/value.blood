@@ -1,0 +1,108 @@
+/// The values of cty.
+namespace cty
+
+/// A value: a type, and contents that can be null or unknown.
+///
+/// `==` compares two values exactly, with their types and what is known about
+/// them. [[Value.equals]] is the comparison of the HCL language.
+@derive(Eq)
+pub struct Value { priv ty: Type, priv data: Data }
+
+/// The contents of a value. The type is not here: as in Go, a compound type
+/// gives the types of the elements, so an element holds no copy of its type.
+///
+/// A variant for nested contents must hold them directly or in a `Vec<Data>`,
+/// because only then does the derived `==` need no stack for nested values.
+@derive(Eq)
+priv enum Data {
+    Null,
+    Unknown(Refinement),
+    Str(str),
+    Num(Number),
+    Boolean(bool),
+}
+
+/// What is known about an unknown value.
+@derive(Copy, Eq)
+priv struct Refinement { not_null: bool }
+
+/// The reason why a value does not give its contents.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The value has a different type.
+    WrongType,
+    /// The value is null.
+    Null,
+    /// The value is unknown.
+    Unknown,
+}
+
+/// A string. The value holds the text in NFC, as [[normalize]] gives it.
+pub fn Value.string(s: str) -> Value { Value { ty: .String, data: .Str(normalize(s)) } }
+
+/// A string from bytes, as [[normalize_bytes]] gives it.
+pub fn Value.string_from_bytes(bytes: [u8]) -> Value { Value { ty: .String, data: .Str(normalize_bytes(bytes)) } }
+
+pub fn Value.number(move n: Number) -> Value { Value { ty: .Number, data: .Num(move n) } }
+
+pub fn Value.bool(b: bool) -> Value { Value { ty: .Bool, data: .Boolean(b) } }
+
+/// The null value of a type.
+pub fn Value.null(move ty: Type) -> Value { Value { ty: move ty, data: .Null } }
+
+/// A value of a known type that is not known yet. With [[Type.Dynamic]], the
+/// type is not known either.
+pub fn Value.unknown(move ty: Type) -> Value { Value { ty: move ty, data: .Unknown(Refinement { not_null: false }) } }
+
+pub fn Value.type_of(v: Value) -> view Type from { v } { v.ty }
+
+pub fn Value.is_known(v: Value) -> bool { !(v.data is .Unknown(_)) }
+
+/// Whether the value is null. An unknown value is not, but it can become null.
+pub fn Value.is_null(v: Value) -> bool { v.data is .Null }
+
+/// Whether the value can never be null, even if it is unknown.
+pub fn Value.is_definitely_not_null(v: Value) -> bool {
+    match v.data {
+        .Null => false,
+        .Unknown(r) => r.not_null,
+        _ => true,
+    }
+}
+
+/// Why a value has no contents of type `want`.
+priv fn no_contents(v: Value, want: Type) -> Error {
+    if v.ty != want && v.ty != Type.Dynamic { return .WrongType }
+    match v.data {
+        .Null => .Null,
+        .Unknown(_) => .Unknown,
+        _ => .WrongType,
+    }
+}
+
+/// Lends the text of a string.
+pub fn Value.as_str(v: Value) -> view str from { v } fails { Error } {
+    match v.data { .Str(s) => s, _ => fail no_contents(v, .String) }
+}
+
+/// Lends a number.
+pub fn Value.as_number(v: Value) -> view Number from { v } fails { Error } {
+    match v.data { .Num(n) => n, _ => fail no_contents(v, .Number) }
+}
+
+pub fn Value.as_bool(v: Value) -> bool fails { Error } {
+    match v.data { .Boolean(b) => b, _ => fail no_contents(v, .Bool) }
+}
+
+/// Whether two values are equal in the HCL language: true, false, or an
+/// unknown bool if that depends on what is not known yet. Null values are
+/// equal, also if their types differ.
+pub fn Value.equals(a: Value, b: Value) -> Value {
+    let unknown = Value { ty: .Bool, data: .Unknown(Refinement { not_null: true }) }
+    if a.is_null() && b.is_definitely_not_null() || b.is_null() && a.is_definitely_not_null() { return Value.bool(false) }
+    if a.is_known() && b.is_known() { return Value.bool(a.is_null() && b.is_null() || a == b) }
+    // An unknown value can still become null, and equal a null of any type.
+    if a.is_null() || b.is_null() { return unknown }
+    if a.is_known() != b.is_known() && a.ty != b.ty && a.ty != Type.Dynamic && b.ty != Type.Dynamic { return Value.bool(false) }
+    unknown
+}

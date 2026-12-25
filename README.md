@@ -118,7 +118,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - `setproduct` gives an error for a result that needs more than about 1 GiB, or whose size is too large for an integer. Go tries to make the result, or panics.
 - Each element of a tuple and each attribute of an object holds its own type. In Go, they can share one. So `flatten`, `concat` and `merge` give an error if they make a tuple or an object from the elements of a list or map, and the types need more than about 4,000,000 parts in addition to the values. An example is 3,000 null values whose type has 3,000 attributes.
 - `range` gives an error for each step of zero, except if the start is equal to the end. Then the list is empty. Go does the same for a zero from a configuration, but its own `Zero` object always gives an error.
-- `setunion` and the other functions for sets give an error if the element types unify to a type with a dynamic part and the sets then have different types. Go panics.
+- `setunion` and the other functions for sets give an error if the element types unify to a type with a dynamic part and the sets then have different types. Go panics. As in Go, the sets after the first one with an unknown element make no difference for `setintersection` and `setsymmetricdifference`, so the result is then unknown and there is no error.
 
 ### JSON
 

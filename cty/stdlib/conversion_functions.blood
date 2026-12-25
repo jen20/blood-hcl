@@ -1,0 +1,87 @@
+/// Functions that convert a value to a type.
+namespace cty.stdlib
+
+/// The conversions that Terraform has, and [[AssertNotNull]].
+@derive(Copy)
+pub struct ConversionFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for ConversionFunctions {
+    fn list(_s: ConversionFunctions, mut l: cty.Lookup) {
+        l.add("assertnotnull", AssertNotNull {})
+        l.add("tobool", ConvertTo { ty: .Bool })
+        l.add("tolist", ConvertTo { ty: .List(.Dynamic) })
+        l.add("tomap", ConvertTo { ty: .Map(.Dynamic) })
+        l.add("tonumber", ConvertTo { ty: .Number })
+        l.add("toset", ConvertTo { ty: .Set(.Dynamic) })
+        l.add("tostring", ConvertTo { ty: .String })
+    }
+}
+
+/// Converts its argument to a type.
+///
+/// The type can have the dynamic type in it. For example, `.List(.Dynamic)` means a
+/// list with elements of any single type.
+pub struct ConvertTo { pub ty: cty.Type }
+
+impl cty.Function for ConvertTo {
+    fn signature(f: ConvertTo) -> cty.Signature {
+        // The parameter has the dynamic type, so that the errors are about a
+        // conversion that the caller asks for.
+        cty.Signature {
+            description: "Converts the given value to ${f.ty.name()}, or raises an error if that conversion is impossible.",
+            parameters: [cty.Parameter { name: "v", ty: .Dynamic, allow_null: true, allow_dynamic: true }],
+        }
+    }
+    fn return_type(f: ConvertTo, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let given = args[0].type_of()
+        if given != f.ty && cty.Conversion.find(given, f.ty, .Unsafe).is_none() { fail cty.CallError.argument(0, no_conversion(given, f.ty)) }
+        f.ty.clone()
+    }
+    fn run(f: ConvertTo, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        // Some conversions depend on the value, such as the one from "a" to a bool.
+        let problem = conversion_problem(args[0], f.ty)
+        let v = args.pop() ?? { fail cty.Error.NoSuchElement }
+        v.convert(f.ty) ?? { fail cty.CallError.argument(0, move problem) }
+    }
+}
+
+/// The error for two types without a conversion.
+priv fn no_conversion(from: cty.Type, to: cty.Type) -> str {
+    if from is .Tuple(_) && to is .Tuple(_) { return "incompatible tuple type for conversion: ${from.mismatch(to)}" }
+    if from.is_object() && to.is_object() { return "incompatible object type for conversion: ${from.mismatch(to)}" }
+    "cannot convert ${from.name()} to ${to.constraint_name()}"
+}
+
+/// The error if the conversion of this value fails.
+priv fn conversion_problem(v: cty.Value, to: cty.Type) -> str {
+    if to is .Bool && (try v.as_str()) is .Ok(text) { return "cannot convert ${cty.quoted(text)} to bool; only the strings \"true\" or \"false\" are allowed" }
+    if to is .Number && (try v.as_str()) is .Ok(text) { return "cannot convert ${cty.quoted(text)} to number; given string must be a decimal representation of a number" }
+    "cannot convert ${v.type_of().name()} to ${to.constraint_name()}"
+}
+
+/// Converts a value to a type, as [[ConvertTo]] does.
+pub fn convert_to(move v: cty.Value, ty: cty.Type) -> cty.Value fails { cty.CallError } { cty.call(ConvertTo { ty: ty.clone() }, [move v])? }
+
+/// Gives its argument back, and an error for null.
+///
+/// The result is not null, so a comparison with null has a known result even if
+/// the value is unknown.
+@derive(Copy)
+pub struct AssertNotNull { unused: u8 = 0 }
+
+impl cty.Function for AssertNotNull {
+    fn signature(_f: AssertNotNull) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the given value verbatim if it is non-null, or raises an error if it's null.",
+            parameters: [cty.Parameter { name: "v", ty: .Dynamic }],
+        }
+    }
+    fn return_type(_f: AssertNotNull, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].type_of().to_owned() }
+    fn run(_f: AssertNotNull, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args.pop() ?? { fail cty.Error.NoSuchElement }
+    }
+    fn refine(_f: AssertNotNull, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[AssertNotNull]].
+pub fn assert_not_null(move v: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(AssertNotNull {}, [move v])? }

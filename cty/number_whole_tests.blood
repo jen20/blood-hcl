@@ -1,0 +1,41 @@
+namespace cty
+
+priv fn whole(op: str, text: str, base: str) -> str fails { std.Malformed, std.Overflow } {
+    if op == "digits" { return match try Number.parse_integer(text, std.num.parse_u64(base)?) { .Ok(x) => exact(x), .Err(_) => "error" } }
+    let x = operand(text)
+    exact(if op == "trunc" { x.trunc() } else if op == "floor" { x.floor() } else { x.ceil() })
+}
+
+test "whole numbers match go-cty" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("cty/testdata/integers.tsv")?
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            rows = rows + 1
+            let got = whole(f[0], f[1], f[2])?
+            if got != f[3] {
+                wrong = wrong + 1
+                if wrong <= 10 { dbg("got $got, want $line") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 2200
+    }
+}
+
+test "numbers with an extreme exponent stay the same quickly" {
+    let huge = Number.parse("-1e600000000")?
+    assert huge.trunc() == huge && huge.floor() == huge && huge.ceil() == huge
+    let tiny = Number.parse("-1e-600000000")?
+    assert tiny.trunc().is_zero() && tiny.ceil().is_zero() && tiny.floor() == Number.from_i64(-1)
+}
+
+test "a whole number has at most ten million digits" {
+    let digits = std.text.repeat("7", 10000001)
+    assert (try Number.parse_integer(digits, 8)) is .Err(_)
+    assert Number.parse_integer("${std.text.repeat("0", 10000001)}7", 62)? == Number.from_i64(7)
+    let n = Number.parse_integer(digits[..300000], 10)?
+    assert n.to_text()? == digits[..300000]
+}

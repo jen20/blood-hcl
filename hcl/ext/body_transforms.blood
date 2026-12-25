@@ -1,0 +1,164 @@
+/// Changes to a body before a caller reads it.
+///
+/// [[transform_bodies]] applies a [[BodyTransformer]] to a body and to the bodies
+/// of all blocks in it. A transformer cannot fail, but it can work on bodies of
+/// the type [[Reported]], and add diagnostics to them.
+namespace hcl.ext
+
+/// A change to a body. The result is a body of the same type, so a change that
+/// needs another type works on an enum or on a wrapper, such as [[Reported]].
+///
+/// It must be small, because each body has a copy.
+pub trait BodyTransformer<B> {
+    fn transform(t: Self, move body: B) -> B from { body }
+}
+
+/// Applies a transformer, and then another one to its result.
+pub struct TransformerPair<T, U> { pub first: T, pub second: U }
+
+impl<B: hcl.AnyBody, T: BodyTransformer<B>, U: BodyTransformer<B>> BodyTransformer<B> for TransformerPair<T, U> {
+    fn transform(t: TransformerPair<T, U>, move body: B) -> B { BodyTransformer.transform<U>(t.second, BodyTransformer.transform<T>(t.first, move body)) }
+}
+
+/// A body whose blocks a transformer changes when a caller reads them.
+pub struct Transformed<B, T> {
+    priv body: B,
+    /// None if the blocks stay as they are.
+    priv transformer: Option<T>,
+}
+
+/// Applies the transformer to the body, and to the body of each block in it at
+/// any depth.
+///
+/// As in Go, a body with the rest of a partial read does not change its blocks.
+pub fn transform_bodies<B: hcl.AnyBody, T: BodyTransformer<B>>(move body: B, move transformer: T) -> Transformed<B, T> {
+    let changed = BodyTransformer.transform<T>(transformer, move body)
+    Transformed { body: changed, transformer: .Some(move transformer) }
+}
+
+impl<B: hcl.AnyBody, T: BodyTransformer<B> + std.Clone> hcl.AnyBody for Transformed<B, T> {
+    fn content(move b: Transformed<B, T>, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<Transformed<B, T>>> {
+        let Transformed { body, transformer } = move b
+        let hcl.Outcome { value: content, diagnostics } = B.content(move body, schema)
+        hcl.Outcome { value: transformed_content(move content, transformer), diagnostics }
+    }
+
+    fn partial_content(move b: Transformed<B, T>, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<Transformed<B, T>>> {
+        let Transformed { body, transformer } = move b
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = B.partial_content(move body, schema)
+        hcl.Outcome { value: hcl.Partial { content: transformed_content(move content, transformer), rest: Transformed { body: rest, transformer: .None } }, diagnostics }
+    }
+
+    fn just_attributes(move b: Transformed<B, T>) -> hcl.Outcome<Vec<hcl.Attribute>> {
+        let Transformed { body, .. } = move b
+        B.just_attributes(move body)
+    }
+
+    fn missing_item_range(b: Transformed<B, T>) -> Option<hcl.Range> { b.body.missing_item_range() }
+    fn is_unknown(b: Transformed<B, T>) -> bool { b.body.is_unknown() }
+    fn value_marks(b: Transformed<B, T>) -> cty.Marks { b.body.value_marks() }
+    fn hides_labels(b: Transformed<B, T>) -> bool { b.body.hides_labels() }
+    fn prepare(mut b: Transformed<B, T>, schema: hcl.BodySchema, partial: bool, move answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> { B.prepare(mut b.body, schema, partial, move answers, mut iterators) }
+}
+
+priv fn transformed_content<B: hcl.AnyBody, T: BodyTransformer<B> + std.Clone>(move content: hcl.Content<B>, transformer: Option<T>) -> hcl.Content<Transformed<B, T>> {
+    let hcl.Content { attributes, blocks } = move content
+    let out: Vec<hcl.Block<Transformed<B, T>>> = Vec.with_capacity(blocks.len())
+    for block in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+        let inner: Transformed<B, T> = if transformer is .Some(t) { transform_bodies(move body, t.clone()) } else { Transformed { body, transformer: .None } }
+        out.push(hcl.Block { type_name, labels, body: move inner, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+/// A body that gives diagnostics of its own when a caller reads it.
+pub struct Reported<B> {
+    priv diagnostics: hcl.Diagnostics,
+    /// None if there is only an error.
+    priv body: Option<B>,
+    priv missing_item: Option<hcl.Range>,
+}
+
+/// The body without more diagnostics.
+pub fn Reported.new<B: hcl.AnyBody>(move body: B) -> Reported<B> {
+    let missing_item = body.missing_item_range()
+    Reported { diagnostics: hcl.Diagnostics.new(), body: .Some(move body), missing_item }
+}
+
+/// A body without contents, for a transformer or a caller that has an error in
+/// place of a body. Each read gives the diagnostics. If none of them is an error,
+/// there is one more that says that the body is missing.
+pub fn Reported.invalid<B: hcl.AnyBody>(move diagnostics: hcl.Diagnostics, missing_item: Option<hcl.Range>) -> Reported<B> {
+    if !diagnostics.has_errors() { diagnostics.items.push(problem("Missing body", "The application has no contents for this body, and it gave no reason.", missing_item.clone(), .None)) }
+    Reported { diagnostics, body: .None, missing_item: missing_item.clone() }
+}
+
+/// Adds diagnostics. The next read gives them before all others. If there is an
+/// error, the read gives no contents.
+pub fn Reported.report<B: hcl.AnyBody>(move b: Reported<B>, move more: hcl.Diagnostics) -> Reported<B> {
+    let Reported { diagnostics, body, missing_item } = move b
+    more.items.append_move(move diagnostics.items)
+    Reported { diagnostics: move more, body, missing_item }
+}
+
+/// Puts the diagnostics of a read after those of the body.
+priv fn joined(move first: hcl.Diagnostics, move second: hcl.Diagnostics) -> hcl.Diagnostics {
+    first.items.append_move(move second.items)
+    first
+}
+
+priv fn reported_content<B: hcl.AnyBody>(move content: hcl.Content<B>) -> hcl.Content<Reported<B>> {
+    let hcl.Content { attributes, blocks } = move content
+    let out: Vec<hcl.Block<Reported<B>>> = Vec.with_capacity(blocks.len())
+    for block in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+        out.push(hcl.Block { type_name, labels, body: Reported.new(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+priv fn no_content<B>() -> hcl.Content<B> { hcl.Content { attributes: [], blocks: [] } }
+
+impl<B: hcl.AnyBody> hcl.AnyBody for Reported<B> {
+    fn content(move b: Reported<B>, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<Reported<B>>> {
+        let Reported { diagnostics, body, .. } = move b
+        if diagnostics.has_errors() { return hcl.Outcome { value: no_content(), diagnostics } }
+        let .Some(inner) = body else { return hcl.Outcome { value: no_content(), diagnostics } }
+        let hcl.Outcome { value, diagnostics: found } = B.content(move inner, schema)
+        hcl.Outcome { value: reported_content(move value), diagnostics: joined(move diagnostics, move found) }
+    }
+
+    fn partial_content(move b: Reported<B>, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<Reported<B>>> {
+        let Reported { diagnostics, body, missing_item } = move b
+        let .Some(inner) = body else {
+            let same: Reported<B> = Reported { diagnostics: diagnostics.clone(), body: .None, missing_item }
+            return hcl.Outcome { value: hcl.Partial { content: no_content(), rest: same }, diagnostics }
+        }
+        if diagnostics.has_errors() { return hcl.Outcome { value: hcl.Partial { content: no_content(), rest: Reported.new(move inner) }, diagnostics } }
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics: found } = B.partial_content(move inner, schema)
+        hcl.Outcome { value: hcl.Partial { content: reported_content(move content), rest: Reported.new(move rest) }, diagnostics: joined(move diagnostics, move found) }
+    }
+
+    fn just_attributes(move b: Reported<B>) -> hcl.Outcome<Vec<hcl.Attribute>> {
+        let Reported { diagnostics, body, .. } = move b
+        if diagnostics.has_errors() { return hcl.Outcome { value: [], diagnostics } }
+        let .Some(inner) = body else { return hcl.Outcome { value: [], diagnostics } }
+        let hcl.Outcome { value, diagnostics: found } = B.just_attributes(move inner)
+        hcl.Outcome { value, diagnostics: joined(move diagnostics, move found) }
+    }
+
+    fn missing_item_range(b: Reported<B>) -> Option<hcl.Range> { b.missing_item.clone() }
+    fn is_unknown(b: Reported<B>) -> bool { if b.body is .Some(inner) { inner.is_unknown() } else { false } }
+    fn value_marks(b: Reported<B>) -> cty.Marks { if b.body is .Some(inner) { inner.value_marks() } else { cty.Marks.new() } }
+    fn hides_labels(b: Reported<B>) -> bool { if b.body is .Some(inner) { inner.hides_labels() } else { false } }
+    fn prepare(mut b: Reported<B>, schema: hcl.BodySchema, partial: bool, move answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> {
+        if b.diagnostics.has_errors() { return [] }
+        let body = move b.body
+        b.body = .None
+        let .Some(inner) = body else { return [] }
+        let asked = B.prepare(mut inner, schema, partial, move answers, mut iterators)
+        b.body = .Some(move inner)
+        asked
+    }
+}

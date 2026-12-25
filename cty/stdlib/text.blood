@@ -1,0 +1,191 @@
+/// The operations on text that the string functions need. They work on
+/// characters of Unicode, and not on grapheme clusters.
+namespace cty.stdlib
+
+/// The most bytes that a function adds between the parts of a text. The size of
+/// all other results is in proportion to the arguments.
+priv const MAX_ADDED: u64 = 268435456
+
+/// Characters that a case mapping moves by the same distance: each `step`th one
+/// from `first` to `last`.
+@derive(Copy)
+priv struct CaseRun { first: u32, last: u32, step: u32, distance: i64 }
+
+/// How far the mapping moves a character, if it has the character.
+priv fn case_distance(runs: [CaseRun], c: u32) -> Option<i64> {
+    // The number of runs that start at or before the character.
+    let low: u64 = 0
+    let high = runs.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if runs[middle].first <= c { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return .None }
+    let run = runs[low - 1]
+    if c <= run.last && (c - run.first) % run.step == 0 { .Some(run.distance) } else { .None }
+}
+
+priv fn moved(c: u32, distance: Option<i64>) -> u32 { (c.to_i64() + (distance ?? 0)).to_u32() }
+
+priv fn upper_char(c: u32) -> u32 {
+    if c < 128 { if c >= 'a' && c <= 'z' { c - 32 } else { c } } else { moved(c, case_distance(UPPER_RUNS, c)) }
+}
+
+priv fn lower_char(c: u32) -> u32 {
+    if c < 128 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } } else { moved(c, case_distance(LOWER_RUNS, c)) }
+}
+
+priv fn title_char(c: u32) -> u32 {
+    let distance = case_distance(TITLE_RUNS, c)
+    if distance.is_some() { moved(c, distance) } else { upper_char(c) }
+}
+
+/// The text in upper case. As in Go, each character becomes one character, so
+/// `ß` stays the same.
+priv fn upper_text(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() { out.push_scalar(upper_char(c)) }
+    out
+}
+
+/// The text in lower case. Each character becomes one character.
+priv fn lower_text(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() { out.push_scalar(lower_char(c)) }
+    out
+}
+
+/// The text with the first letter of each word in title case.
+priv fn title_text(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let starts = true
+    for c in text.chars() {
+        out.push_scalar(if starts { title_char(c) } else { c })
+        starts = separates_words(c)
+    }
+    out
+}
+
+/// Whether the next character starts a word, as Go defines it. An ASCII
+/// character does if it is not a letter, a digit or an underscore. Another one
+/// does only if it is a space, so punctuation does not.
+priv fn separates_words(c: u32) -> bool {
+    if c >= 128 { return has_char(SPACES, c) }
+    !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_')
+}
+
+/// The characters with the Unicode property `White_Space`, in order.
+priv const SPACES: [u32; 25] = [
+    0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+    0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+]
+
+priv fn sorted_chars(text: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in text.chars() {
+        let code: u32 = c
+        all.push(code)
+    }
+    all.sort()
+    all
+}
+
+/// Whether a list of characters in order has this one.
+priv fn has_char(sorted: [u32], c: u32) -> bool {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sorted[middle] < c { low = middle + 1 } else { high = middle }
+    }
+    low < sorted.len() && sorted[low] == c
+}
+
+/// The text without the characters of a set at its start and its end. The set is
+/// in order.
+priv fn trim_text(text: str, set: [u32]) -> str {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    while from < text.len() && has_char(set, std.text.scalar_at(text, from)) { from = from + std.text.scalar_len(bytes[from]) }
+    let to = text.len()
+    while to > from {
+        let start = to - 1
+        while bytes[start] & 0xC0 == 0x80 { start = start - 1 }
+        if !has_char(set, std.text.scalar_at(text, start)) { break }
+        to = start
+    }
+    text[from..to].clone()
+}
+
+/// The parts between the separators. An empty separator gives each character.
+priv fn split_text(text: str, separator: str) -> Vec<cty.Value> {
+    let parts: Vec<cty.Value> = []
+    if separator == "" {
+        for c in text.chars() { parts.push(cty.Value.string(std.text.from_scalar(c))) }
+    } else {
+        for part in text.split(separator) { parts.push(cty.Value.string(part)) }
+    }
+    parts
+}
+
+/// The number of grapheme clusters.
+priv fn cluster_count(text: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        at = cty.next_grapheme(text, at)
+        n = n + 1
+    }
+    n
+}
+
+/// The place after the first `n` grapheme clusters from `at`, or the end of the
+/// text if it has fewer.
+priv fn skip_clusters(text: str, at: u64, n: i64) -> u64 {
+    let end = at
+    let left = n
+    while left > 0 && end < text.len() {
+        end = cty.next_grapheme(text, end)
+        left = left - 1
+    }
+    end
+}
+
+/// The text with its grapheme clusters in reverse order.
+priv fn reverse_text(text: str) -> str {
+    let ends: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < text.len() {
+        at = cty.next_grapheme(text, at)
+        ends.push(at)
+    }
+    let out = std.text.with_capacity(text.len())
+    for i in 1..ends.len() { out.push(text[ends[ends.len() - 1 - i]..ends[ends.len() - i]]) }
+    out
+}
+
+/// `length` grapheme clusters from `offset`. A negative offset counts from the
+/// end, and one before the start is the start. A negative length means the rest
+/// of the text.
+///
+/// As in Go, the length zero means the rest too if the offset is negative.
+priv fn substring(text: str, offset: i64, length: i64) -> str {
+    if offset >= 0 && length == 0 { return "" }
+    let from = skip_clusters(text, 0, if offset < 0 { offset + cluster_count(text).to_i64() } else { offset })
+    let to = if length <= 0 { text.len() } else { skip_clusters(text, from, length) }
+    text[from..to].clone()
+}
+
+/// Adds spaces after each newline character. The caller limits the number of
+/// spaces for all lines together.
+priv fn indent_text(text: str, spaces: u64) -> str {
+    let out = ""
+    let from: u64 = 0
+    while (try std.text.find_from(text, "\n", from)) is .Ok(at) {
+        out.push(text[from..at + 1])
+        for _ in 0..spaces { out.push(" ") }
+        from = at + 1
+    }
+    out.push(text[from..])
+    out
+}

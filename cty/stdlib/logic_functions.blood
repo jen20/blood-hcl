@@ -1,0 +1,168 @@
+/// Functions on bools, and functions that compare values of any type.
+namespace cty.stdlib
+
+/// All functions on bools, and [[Equal]], [[NotEqual]] and [[Coalesce]].
+@derive(Copy)
+pub struct LogicFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for LogicFunctions {
+    fn list(_s: LogicFunctions, mut l: cty.Lookup) {
+        l.add("and", And {})
+        l.add("coalesce", Coalesce {})
+        l.add("equal", Equal {})
+        l.add("not", Not {})
+        l.add("notequal", NotEqual {})
+        l.add("or", Or {})
+    }
+}
+
+/// Gives the opposite of a bool.
+@derive(Copy)
+pub struct Not { unused: u8 = 0 }
+
+impl cty.Function for Not {
+    fn signature(_f: Not) -> cty.Signature {
+        cty.Signature {
+            description: "Applies the logical NOT operation to the given boolean value.",
+            parameters: [
+                cty.Parameter { name: "val", ty: .Bool, allow_dynamic: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Not, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: Not, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].not()?
+    }
+    fn refine(_f: Not, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Not]].
+pub fn not(move val: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Not {}, [move val])? }
+
+/// Says whether both bools are true.
+@derive(Copy)
+pub struct And { unused: u8 = 0 }
+
+impl cty.Function for And {
+    fn signature(_f: And) -> cty.Signature {
+        cty.Signature {
+            description: "Applies the logical AND operation to the given boolean values.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Bool, allow_dynamic: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Bool, allow_dynamic: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: And, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: And, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].and(args[1])?
+    }
+    fn refine(_f: And, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[And]].
+pub fn and(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(And {}, [move a, move b])? }
+
+/// Says whether one of the bools is true.
+@derive(Copy)
+pub struct Or { unused: u8 = 0 }
+
+impl cty.Function for Or {
+    fn signature(_f: Or) -> cty.Signature {
+        cty.Signature {
+            description: "Applies the logical OR operation to the given boolean values.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Bool, allow_dynamic: true, allow_marked: true },
+                cty.Parameter { name: "b", ty: .Bool, allow_dynamic: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Or, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: Or, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].or(args[1])?
+    }
+    fn refine(_f: Or, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Or]].
+pub fn or(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Or {}, [move a, move b])? }
+
+/// Says whether two values are equal, as [[cty.Value.equals]] defines it.
+@derive(Copy)
+pub struct Equal { unused: u8 = 0 }
+
+impl cty.Function for Equal {
+    fn signature(_f: Equal) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if the two given values are equal, or false otherwise.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Equal, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: Equal, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].equals(args[1])
+    }
+    fn refine(_f: Equal, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Equal]].
+pub fn equal(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(Equal {}, [move a, move b])? }
+
+/// Says whether two values are different, as [[cty.Value.not_equal]] defines it.
+@derive(Copy)
+pub struct NotEqual { unused: u8 = 0 }
+
+impl cty.Function for NotEqual {
+    fn signature(_f: NotEqual) -> cty.Signature {
+        cty.Signature {
+            description: "Returns false if the two given values are equal, or true otherwise.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: NotEqual, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: NotEqual, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        args[0].not_equal(args[1])
+    }
+    fn refine(_f: NotEqual, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[NotEqual]].
+pub fn not_equal(move a: cty.Value, move b: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(NotEqual {}, [move a, move b])? }
+
+/// Gives the first argument that is not null. The arguments must have types that
+/// convert to one type, and the result has that type. If all are null, the call
+/// is an error.
+@derive(Copy)
+pub struct Coalesce { unused: u8 = 0 }
+
+impl cty.Function for Coalesce {
+    fn signature(_f: Coalesce) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the first of the given arguments that isn't null, or raises an error if there are no non-null arguments.",
+            variadic: .Some(cty.Parameter { name: "vals", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true }),
+        }
+    }
+    fn return_type(_f: Coalesce, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let types: Vec<cty.Type> = Vec.with_capacity(args.len())
+        for v in args { types.push(v.type_of().to_owned()) }
+        let unified = cty.Type.unify(types, .Unsafe) ?? { fail cty.CallError.failed("all arguments must have the same type") }
+        unified.ty.clone()
+    }
+    fn run(_f: Coalesce, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        for v in move args {
+            if !v.is_known() { return cty.Value.unknown(ty.clone()) }
+            if !v.is_null() { return v.convert(ty)? }
+        }
+        fail cty.CallError.failed("no non-null arguments")
+    }
+    fn refine(_f: Coalesce, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Coalesce]].
+pub fn coalesce(move values: Vec<cty.Value>) -> cty.Value fails { cty.CallError } { cty.call(Coalesce {}, move values)? }

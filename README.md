@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools and bytes, the functions for formats, dates, CSV and JSON, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV and JSON, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for` and splats. It cannot read strings and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -123,6 +123,14 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - Two capsule types with the same name are equal. In Go, each call of `cty.Capsule` makes a different type.
 - A capsule type has no operations of its own. Two capsules of one type are equal if their numbers are, and a capsule converts to no other type. The [design](docs/design.md) says what a caller can do instead.
 
+### Collection and set functions
+
+- If a set or list that `setproduct` gets can be empty, the unknown result can be empty too. Go says that the result has at least one element.
+- `setproduct` gives an error for a result that needs more than about 1 GiB, or whose size is too large for an integer. Go tries to make the result, or panics.
+- Each element of a tuple and each attribute of an object holds its own type. In Go, they can share one. So `flatten`, `concat` and `merge` give an error if they make a tuple or an object from the elements of a list or map, and the types need more than about 4,000,000 parts in addition to the values. An example is 3,000 null values whose type has 3,000 attributes.
+- `range` gives an error for each step of zero, except if the start is equal to the end. Then the list is empty. Go does the same for a zero from a configuration, but its own `Zero` object always gives an error.
+- `setunion` and the other functions for sets give an error if the element types unify to a type with a dynamic part and the sets then have different types. Go panics.
+
 ### JSON
 
 - There is no limit on the nesting of JSON. Go accepts 10,000 levels.
@@ -136,6 +144,19 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - The empty tuple type is always `["tuple",[]]`. Go writes `["tuple",null]` if the type was made from a nil slice.
 - A capsule has no JSON, because its data is in a table of the caller. A capsule value gives an error with its path, and so does JSON other than null for a capsule type. Go writes and reads the data itself. Use `Value.transform` to replace the capsules first.
 - For a capsule type in the type of an object or tuple, the error is "type not allowed" and the name of the type. In Go, it also has the names of Go functions in front.
+
+### MessagePack
+
+- A tuple or object with a wrong number of elements, a map with a key that is not a string, and a list, map or set with elements of different types give an error. Go accepts some of this input, and gives a value that does not have its type, or it panics.
+- An array or map that is longer than the rest of the input gives an error with the path of the array or map. In Go, the error has the path of the first missing element, and Go can first use gigabytes of memory for a false length.
+- `implied_type` gives an error if the input ends in the length of an array or map. Go ignores this error, and gives the dynamic type.
+- In one input, the lengths of unknown lists make at most 1024 unknown elements in all. After that, such a list stays unknown, but its length is known.
+- An unknown refinement and its value have no effect. Go does not skip the value, and reads it as the next refinement.
+- Refinements that do not agree with each other or with the type, and a bound that is not a number, give an error. Go panics.
+- An infinite bound that says nothing goes away. Go keeps it.
+- A null, unknown or empty value of an object type with optional attributes has the type without them. In Go, the type of the value still has them.
+- The type of an empty tuple in a dynamic value is always `["tuple",[]]`. Go writes `["tuple",null]` if the Go slice of the types is `nil`. Both forms can be read.
+- In the path of an error of `encode`, the key of a step into a set is an unknown value of the dynamic type. In Go, it is the element.
 
 ### Native syntax
 
@@ -156,7 +177,9 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. If the diagnostics of one evaluation together have more than about 1,000,000 names and steps, the last ones have no variables. Go evaluates all the variables again for each message, which can take time for the square of the source.
 - If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
-- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
+- If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
+- `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
 ## License

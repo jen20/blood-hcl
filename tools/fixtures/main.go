@@ -64,6 +64,7 @@ func main() {
 		"integers.tsv":       integers,
 		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
+		"msgpack.tsv":        messagePack,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,
 		"primitives.tsv":     primitives,
@@ -71,10 +72,11 @@ func main() {
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
 
-		"../stdlib/testdata/dates.tsv":     dates,
-		"../stdlib/testdata/encodings.tsv": encodings,
-		"../stdlib/testdata/format.tsv":    textFormats,
-		"../stdlib/testdata/scalar.tsv":    stdlibScalar,
+		"../stdlib/testdata/collections.tsv": collections,
+		"../stdlib/testdata/dates.tsv":       dates,
+		"../stdlib/testdata/encodings.tsv":   encodings,
+		"../stdlib/testdata/format.tsv":      textFormats,
+		"../stdlib/testdata/scalar.tsv":      stdlibScalar,
 	} {
 		if *only != "" && *only != filepath.Base(name) {
 			continue

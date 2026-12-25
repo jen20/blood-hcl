@@ -6,7 +6,8 @@
 # its checks with a small stack. A new area is a new file: see depth.blood.
 # The variables DEPTH, STACK_KB and SECONDS_MAX change the limits, and JOBS
 # changes how many checks run at the same time. One check can use 12 GB of
-# memory, so the default is low.
+# memory, so the default is low. SECONDS_MAX counts processor time, so a check
+# does not fail because the computer is busy.
 depth=${DEPTH:-1000000} kb=${STACK_KB:-512} limit=${SECONDS_MAX:-180} jobs=${JOBS:-4}
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -eq 0 ]; then
@@ -34,9 +35,12 @@ done
 
 # Runs one check, and writes a line with its result.
 run_check() {
-  (ulimit -s "$kb" && exec timeout "$limit" "$out/$1-$2" "$3" "$depth") >/dev/null 2>&1
+  # The real time has a limit too, for a check that waits without end.
+  # The braces hide what Bash says about a check that a signal ends.
+  { (ulimit -s "$kb" && ulimit -t "$limit" && exec timeout $((limit * 10)) "$out/$1-$2" "$3" "$depth"); } >/dev/null 2>&1
   code=$?
-  # 1 is a wrong result, 124 is too slow, and 139 is a stack overflow.
+  # 1 is a wrong result, 124, 137 or 152 is too slow, and 139 is a stack
+  # overflow.
   if [ $code -eq 0 ]; then echo passed; else echo "FAILED $1 $2 $3: exit $code"; fi
 }
 export -f run_check

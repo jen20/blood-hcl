@@ -1,0 +1,181 @@
+/// Questions about the structure of an expression, without an evaluation.
+///
+/// A caller can use them where a configuration must have a certain form, such
+/// as a list of references. The value of the expression then has no meaning.
+namespace hcl
+
+/// A borrowed part of an [[Expression]], or all of it. It is small, so a list of
+/// parts does not copy the expression, and a caller can go down a deep
+/// expression with a `Vec` of them.
+@derive(Copy)
+pub struct ExpressionView { priv tree: view Expression, priv node: u64 }
+
+/// The expressions of a key and a value in an object.
+@derive(Copy)
+pub struct ExpressionPair { pub key: ExpressionView, pub value: ExpressionView }
+
+/// Lends the whole expression.
+pub fn Expression.as_view(e: Expression) -> ExpressionView from { e } { ExpressionView { tree: e, node: e.root } }
+
+/// A copy of only this part.
+pub fn ExpressionView.to_expression(move v: ExpressionView) -> Expression from {} {
+    let e = v.tree
+    // The nodes of a part are next to each other, and its root is the last one.
+    let from = v.node
+    let work: Vec<u64> = [v.node]
+    let errors: Option<(u64, u64)> = .None
+    while (try work.pop()) is .Ok(i) {
+        from = std.num.min(from, i)
+        if e.nodes[i].kind is .SyntaxError { first, end } {
+            let (low, high) = errors ?? (first, end)
+            errors = .Some((std.num.min(low, first), std.num.max(high, end)))
+        }
+        if e.nodes[i].kind is .ObjectKey { wrapped, .. } { work.push(wrapped) } else { children(e.nodes[i].kind, mut work) }
+    }
+    let (first, end) = errors ?? (0, 0)
+    let own: Vec<Diagnostic> = []
+    for i in first..end { own.push(e.errors[i].clone()) }
+    let nodes = Vec.with_capacity<Node>(v.node - from + 1)
+    for i in from..=v.node { nodes.push(moved_node(e.nodes[i], from, first)) }
+    Expression { filename: e.filename.clone(), nodes: move nodes, root: v.node - from, errors: move own }
+}
+
+/// See [[Expression.value]].
+pub fn ExpressionView.value(move v: ExpressionView, ctx: EvalContext) -> Outcome<cty.Value> from {} { evaluate(v.tree, v.node, ctx) }
+
+/// See [[Expression.range]].
+pub fn ExpressionView.range(move v: ExpressionView) -> Range from {} { node_range(v.tree, v.node) }
+
+/// See [[Expression.start_range]].
+pub fn ExpressionView.start_range(move v: ExpressionView) -> Range from {} { start_range_at(v.tree, v.node) }
+
+/// See [[Expression.variables]].
+pub fn ExpressionView.variables(move v: ExpressionView) -> Vec<Traversal> from {} { variables_at(v.tree, v.node) }
+
+/// The elements of a tuple such as `[a, b]`, in order. It fails for another
+/// expression, and also for a `for` expression.
+pub fn Expression.elements(e: view Expression) -> Vec<ExpressionView> from { e } fails { Diagnostics } { elements_at(e, e.root)? }
+
+/// See [[Expression.elements]].
+pub fn ExpressionView.elements(move v: ExpressionView) -> Vec<ExpressionView> from { v } fails { Diagnostics } { elements_at(v.tree, v.node)? }
+
+priv fn elements_at(e: Expression, at: u64) -> Vec<ExpressionView> from { e } fails { Diagnostics } {
+    let .Tuple { elements } = e.nodes[unwrapped(e, at)].kind else { fail wrong_form(start_range_at(e, at), "A list of expressions in brackets is necessary here.") }
+    let out = Vec.with_capacity<ExpressionView>(elements.len())
+    for node in elements { out.push(ExpressionView { tree: e, node }) }
+    out
+}
+
+/// The keys and values of an object such as `{ a = b }`, in the order of the
+/// source. It fails for another expression, and also for a `for` expression.
+///
+/// The value of a key that is only a name is that name. Use
+/// [[ExpressionView.as_traversal]] to read it as a variable. If a key occurs
+/// twice, both are here.
+pub fn Expression.pairs(e: view Expression) -> Vec<ExpressionPair> from { e } fails { Diagnostics } { pairs_at(e, e.root)? }
+
+/// See [[Expression.pairs]].
+pub fn ExpressionView.pairs(move v: ExpressionView) -> Vec<ExpressionPair> from { v } fails { Diagnostics } { pairs_at(v.tree, v.node)? }
+
+priv fn pairs_at(e: Expression, at: u64) -> Vec<ExpressionPair> from { e } fails { Diagnostics } {
+    let .Object { items } = e.nodes[unwrapped(e, at)].kind else { fail wrong_form(start_range_at(e, at), "Keys and values in braces are necessary here.") }
+    let out = Vec.with_capacity<ExpressionPair>(items.len() / 2)
+    for i in 0..items.len() / 2 { out.push(ExpressionPair { key: ExpressionView { tree: e, node: items[2 * i] }, value: ExpressionView { tree: e, node: items[2 * i + 1] } }) }
+    out
+}
+
+/// The expression as a traversal, without an evaluation. It fails for an
+/// expression that is more than a name and steps with literal keys.
+///
+/// Here `true`, `false` and `null` are names, and not values.
+pub fn Expression.as_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().as_traversal()? }
+
+/// See [[Expression.as_traversal]].
+pub fn ExpressionView.as_traversal(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+    if static_traversal(v.tree.nodes, v.tree.filename, v.node) is .Some(t) { return t }
+    fail wrong_form(v.range(), "A static variable reference is necessary here: a name, and then only attributes and literal keys.")
+}
+
+/// The expression as steps from a value that the caller has. The name at the
+/// start is then the name of an attribute. See [[Expression.as_traversal]].
+pub fn Expression.as_relative_traversal(e: Expression) -> Vec<TraversalStep> from {} fails { Diagnostics } { e.as_view().as_relative_traversal()? }
+
+/// See [[Expression.as_relative_traversal]].
+pub fn ExpressionView.as_relative_traversal(move v: ExpressionView) -> Vec<TraversalStep> from {} fails { Diagnostics } { v.as_traversal()?.into_relative() }
+
+/// The expression as a traversal that can also have [[TraversalStep.Splat]]
+/// steps, such as `list[*].name`. A splat with a dot, such as `list.*.name`,
+/// does not count. See [[Expression.as_traversal]].
+pub fn Expression.as_traversal_pattern(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().as_traversal_pattern()? }
+
+/// See [[Expression.as_traversal_pattern]].
+pub fn ExpressionView.as_traversal_pattern(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+    if static_pattern(v.tree, unwrapped(v.tree, v.node)) is .Some(t) { return t }
+    fail wrong_form(v.range(), "A static variable reference or a pattern is necessary here: a name, and then only attributes, literal keys and [*].")
+}
+
+/// The name, if the expression is only a name. A caller can use this for its
+/// own keywords. `true`, `false` and `null` are also names here.
+pub fn Expression.keyword(e: Expression) -> Option<str> from {} { keyword_of(e.nodes, e.root) }
+
+/// See [[Expression.keyword]].
+pub fn ExpressionView.keyword(move v: ExpressionView) -> Option<str> from {} { keyword_of(v.tree.nodes, v.node) }
+
+priv fn wrong_form(move range: Range, detail: str) -> Diagnostics from {} {
+    Diagnostics { items: [Diagnostic { severity: .Error, summary: "Invalid expression", detail: detail.clone(), subject: .Some(move range), context: .None }] }
+}
+
+/// The node in the key of an object, or the node itself.
+priv fn unwrapped(e: Expression, node: u64) -> u64 { if e.nodes[node].kind is .ObjectKey { wrapped, .. } { wrapped } else { node } }
+
+priv fn keyword_of(nodes: [Node], node: u64) -> Option<str> from {} {
+    if nodes[node].kind is .ObjectKey { name, .. } { return name.clone() }
+    if nodes[node].kind is .Variable { name, steps, .. } { return if steps.len() == 0 { .Some(name.clone()) } else { .None } }
+    literal_name(nodes[node].kind)
+}
+
+/// The name for a literal that has one: `true`, `false` or `null`.
+priv fn literal_name(kind: NodeKind) -> Option<str> from {} {
+    let .Literal(v) = kind else { return .None }
+    if v.as_view().is_marked() { return .None }
+    if v.is_null() { return .Some("null") }
+    let .Ok(b) = (try v.as_bool()) else { return .None }
+    .Some(if b { "true" } else { "false" })
+}
+
+priv fn static_traversal(nodes: [Node], filename: str, node: u64) -> Option<Traversal> from {} {
+    let at = if nodes[node].kind is .ObjectKey { wrapped, .. } { wrapped } else { node }
+    let more: Vec<TraversalStep> = []
+    // The parser puts all literal steps after a term in one node.
+    if nodes[at].kind is .Steps { source, steps } {
+        more = steps.clone()
+        at = source
+    }
+    if nodes[at].kind is .Variable { name, name_span, steps } {
+        let all = steps.clone()
+        for s in move more { all.push(s) }
+        return .Some(Traversal { filename: filename.clone(), root: name.clone(), root_span: name_span, steps: move all })
+    }
+    let .Some(root) = literal_name(nodes[at].kind) else { return .None }
+    .Some(Traversal { filename: filename.clone(), root, root_span: nodes[at].span, steps: move more })
+}
+
+priv fn static_pattern(e: Expression, node: u64) -> Option<Traversal> from {} {
+    let .Splat { source, .. } = e.nodes[node].kind else { return static_traversal(e.nodes, e.filename, node) }
+    let .Some(t) = static_traversal(e.nodes, e.filename, source) else { return .None }
+    // Each `at` is a splat, and `each` in it starts at its element.
+    let at = node
+    while e.nodes[at].kind is .Splat { each, marker, only_attributes, .. } {
+        if only_attributes { return .None }
+        t.steps.push(TraversalStep.Splat { span: marker })
+        // Between two splats there can be steps.
+        let steps_at = if e.nodes[each].kind is .Splat { source, .. } { source } else { each }
+        if e.nodes[steps_at].kind is .Steps { source, steps } {
+            if !(e.nodes[source].kind is .Item) { return .None }
+            for s in steps { t.steps.push(s.clone()) }
+        } else if !(e.nodes[steps_at].kind is .Item) { return .None }
+        if steps_at == each { return .Some(t) }
+        at = each
+    }
+    .None
+}

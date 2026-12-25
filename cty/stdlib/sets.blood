@@ -1,0 +1,238 @@
+/// Functions for sets.
+namespace cty.stdlib
+
+/// Whether a set has an element. A value of another type is in no set.
+@derive(Copy)
+pub struct SetHasElement { unused: u8 = 0 }
+
+impl cty.Function for SetHasElement {
+    fn signature(_f: SetHasElement) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if the given set contains the given element, or false otherwise.",
+            parameters: [
+                cty.Parameter { name: "set", ty: .Set(.Dynamic), allow_dynamic: true },
+                cty.Parameter { name: "elem", ty: .Dynamic, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: SetHasElement, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: SetHasElement, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].has_element(args[1])? }
+    fn refine(_f: SetHasElement, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetHasElement]].
+pub fn set_has_element(move set: cty.Value, move element: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(SetHasElement {}, [move set, move element])? }
+
+/// The elements that are in at least one of the sets. The elements convert to one type
+/// first, which can make some of them equal. This is so for all functions that
+/// combine sets.
+@derive(Copy)
+pub struct SetUnion { unused: u8 = 0 }
+
+impl cty.Function for SetUnion {
+    fn signature(_f: SetUnion) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the union of all given sets.",
+            parameters: [
+                cty.Parameter { name: "first_set", ty: .Set(.Dynamic), allow_dynamic: true },
+            ],
+            variadic: .Some(cty.Parameter { name: "other_sets", ty: .Set(.Dynamic), allow_dynamic: true }),
+        }
+    }
+    fn return_type(_f: SetUnion, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { common_set_type(args)? }
+    fn run(_f: SetUnion, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { combine_arguments(move args, ty, .Union)? }
+    fn refine(_f: SetUnion, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetUnion]].
+pub fn set_union(move sets: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(SetUnion {}, move sets)? }
+
+/// The elements that are in all the sets.
+@derive(Copy)
+pub struct SetIntersection { unused: u8 = 0 }
+
+impl cty.Function for SetIntersection {
+    fn signature(_f: SetIntersection) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the intersection of all given sets.",
+            parameters: [
+                cty.Parameter { name: "first_set", ty: .Set(.Dynamic), allow_dynamic: true },
+            ],
+            variadic: .Some(cty.Parameter { name: "other_sets", ty: .Set(.Dynamic), allow_dynamic: true }),
+        }
+    }
+    fn return_type(_f: SetIntersection, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { common_set_type(args)? }
+    fn run(_f: SetIntersection, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { combine_arguments(move args, ty, .Intersection)? }
+    fn refine(_f: SetIntersection, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetIntersection]].
+pub fn set_intersection(move sets: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(SetIntersection {}, move sets)? }
+
+/// The elements of the first set that are not in the second one.
+@derive(Copy)
+pub struct SetSubtract { unused: u8 = 0 }
+
+impl cty.Function for SetSubtract {
+    fn signature(_f: SetSubtract) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the relative complement of the two given sets.",
+            parameters: [
+                cty.Parameter { name: "a", ty: .Set(.Dynamic), allow_dynamic: true },
+                cty.Parameter { name: "b", ty: .Set(.Dynamic), allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: SetSubtract, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { common_set_type(args)? }
+    fn run(_f: SetSubtract, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { combine_arguments(move args, ty, .Subtraction)? }
+    fn refine(_f: SetSubtract, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetSubtract]].
+pub fn set_subtract(move a: cty.Value, move b: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(SetSubtract {}, [move a, move b])? }
+
+/// The elements that are in only one of two sets. With more sets, the function goes on
+/// with the result and the next set.
+@derive(Copy)
+pub struct SetSymmetricDifference { unused: u8 = 0 }
+
+impl cty.Function for SetSymmetricDifference {
+    fn signature(_f: SetSymmetricDifference) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the symmetric difference of the two given sets.",
+            parameters: [
+                cty.Parameter { name: "first_set", ty: .Set(.Dynamic), allow_dynamic: true },
+            ],
+            variadic: .Some(cty.Parameter { name: "other_sets", ty: .Set(.Dynamic), allow_dynamic: true }),
+        }
+    }
+    fn return_type(_f: SetSymmetricDifference, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { common_set_type(args)? }
+    fn run(_f: SetSymmetricDifference, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { combine_arguments(move args, ty, .SymmetricDifference)? }
+    fn refine(_f: SetSymmetricDifference, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetSymmetricDifference]].
+pub fn set_symmetric_difference(move sets: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(SetSymmetricDifference {}, move sets)? }
+
+/// The type of the sets after their elements convert to one type.
+priv fn common_set_type(args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error } {
+    let types: Vec<cty.Type> = []
+    for v in args {
+        let .Some(element) = v.type_of().element_type() else { fail cty.CallError.failed("given sets must all have compatible element types") }
+        // An empty set without a type converts to each other set.
+        if element is .Dynamic && v.is_known() && v.count()? == 0 { continue }
+        types.push(element.to_owned())
+    }
+    if types.len() == 0 { return .Set(.Dynamic) }
+    match cty.Type.unify(types, .Unsafe) {
+        .Some(u) => .Set(u.ty.clone()),
+        .None => fail cty.CallError.failed("given sets must all have compatible element types"),
+    }
+}
+
+priv fn combine_arguments(move args: Vec<cty.Value>, ty: cty.Type, operation: cty.SetOperation) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError } {
+    // An unknown element can be equal to another one. Only for a union, that does
+    // not matter. As in Go, the arguments up to the first unknown one must convert,
+    // but not the others.
+    if operation != .Union {
+        for i in 0..args.len() {
+            if args[i].is_wholly_known() { continue }
+            args.truncate(i + 1)
+            let at: u64 = 0
+            for v in move args {
+                let _ = v.convert(ty) catch { e => fail cty.CallError.Argument { index: at, error: move e } }
+                at = at + 1
+            }
+            return cty.Value.unknown(ty.clone())
+        }
+    }
+    let sets = same_collections(move args, ty)?
+    sets.combine_sets(operation)?
+}
+
+/// All the tuples that take one element of each of the sets, lists and tuples. The
+/// result is a list if none of them is a set, and otherwise a set.
+///
+/// The product of a few short lists can be very large. A result of more than about
+/// 1 GiB is an error.
+@derive(Copy)
+pub struct SetProduct { unused: u8 = 0 }
+
+impl cty.Function for SetProduct {
+    fn signature(_f: SetProduct) -> cty.Signature {
+        cty.Signature {
+            description: "Calculates the cartesian product of two or more sets.",
+            variadic: .Some(cty.Parameter { name: "sets", description: "The sets to consider. Also accepts lists and tuples, and if all arguments are of list or tuple type then the result will preserve the input ordering", ty: .Dynamic, allow_unknown: true, allow_marked: true }),
+        }
+    }
+    fn return_type(_f: SetProduct, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args.len() < 2 { fail cty.CallError.failed("at least two arguments are required") }
+        let types = Vec.with_capacity<cty.Type>(args.len())
+        let is_set = false
+        for i in 0..args.len() {
+            types.push(match args[i].type_of() {
+                .Set(element) => { is_set = true; element.clone() },
+                .List(element) => element.clone(),
+                .Tuple(own) => if own.len() == 0 { cty.Type.Dynamic } else {
+                    match cty.Type.unify(own, .Unsafe) {
+                        .Some(u) => u.ty.clone(),
+                        .None => fail cty.CallError.argument(i, "all elements must be of the same type"),
+                    }
+                },
+                _ => fail cty.CallError.argument(i, "a set or a list is required"),
+            })
+        }
+        if is_set { .Set(.Tuple(move types)) } else { .List(.Tuple(move types)) }
+    }
+    fn run(_f: SetProduct, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let types = match ty.element_type() { .Some(.Tuple(all)) => all.clone(), _ => fail cty.Error.WrongType }
+        let has_length = true
+        for v in args { has_length = has_known_length(v.as_view().unmark(mut marks))? && has_length }
+        if !has_length { return unknown_product(args, ty)?.with_marks(move marks) }
+        let lists = Vec.with_capacity<cty.Value>(args.len())
+        for v in move args {
+            let (plain, _) = v.unmark()
+            let i = lists.len()
+            lists.push(plain.convert(.List(types[i].clone())) catch { e => fail cty.CallError.Argument { index: i, error: move e } })
+        }
+        let product = cty.Value.product(move lists)? ?? { fail cty.CallError.failed("the product has too many elements") }
+        if ty is .List(_) { return product.with_marks(move marks) }
+        // A set cannot have marks in it, so they go to the set.
+        let (plain, inner) = product.unmark_deep()
+        marks.add(inner)
+        plain.to_value_set()?.into_value().with_marks(move marks)
+    }
+    fn refine(_f: SetProduct, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[SetProduct]].
+pub fn set_product(move sets: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(SetProduct {}, move sets)? }
+
+priv fn has_known_length(v: cty.ValueView) -> bool fails { cty.Error } { v.is_known() && v.length()?.is_known() }
+
+/// The largest lengths of an argument and of the product that are worth a bound.
+priv const MAX_BOUND: u64 = 1024
+priv const MAX_PRODUCT_BOUND: u64 = 2048
+
+/// The product if the length of an argument is not known, with the bounds that are
+/// known.
+priv fn unknown_product(args: [cty.Value], ty: cty.Type) -> cty.Value fails { cty.Error } {
+    let most: u64 = 1
+    let can_be_empty = false
+    for v in args {
+        let marks = cty.Marks.new()
+        let plain = v.as_view().unmark(mut marks)
+        let longest: Option<u64> = if v.type_of() is .Tuple(types) { .Some(types.len()) } else {
+            can_be_empty = can_be_empty || plain.range()?.min_length()? == 0
+            plain.range()?.max_length()?
+        }
+        let .Some(n) = longest else { return cty.Value.unknown(ty.clone()) }
+        if n > MAX_BOUND || most * n > MAX_PRODUCT_BOUND { return cty.Value.unknown(ty.clone()) }
+        most = most * n
+    }
+    // A set can lose elements that are equal, but not all of them.
+    let least: u64 = if can_be_empty || most == 0 { 0 } else { 1 }
+    let result = cty.Value.unknown(ty.clone()).refine().length_range(least, .Some(most)) catch { _ => fail cty.Error.Undefined }
+    result.finish()
+}

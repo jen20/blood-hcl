@@ -107,7 +107,7 @@ impl cty.Function for FormatList {
     fn run(_f: FormatList, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
         let count = repeat_count(args)? ?? { return cty.Value.unknown(ty.clone()) }
         let single_known = true
-        for i in 1..args.len() { if !is_sequence(args[i]) && !args[i].is_wholly_known() { single_known = false } }
+        for i in 1..args.len() { if !has_elements_in_turn(args[i]) && !args[i].is_wholly_known() { single_known = false } }
         let left = MAX_FORMATTED
         let results = Vec.with_capacity<cty.Value>(count)
         for i in 0..count {
@@ -137,7 +137,7 @@ pub fn format_list(move format: cty.Value, move args: Vec<cty.Value>) -> cty.Val
 }
 
 /// Whether [[FormatList]] uses the elements of the value one by one.
-priv fn is_sequence(v: cty.Value) -> bool { v.type_of() is .List(_) | .Set(_) | .Tuple(_) && !v.is_null() }
+priv fn has_elements_in_turn(v: cty.Value) -> bool { v.type_of() is .List(_) | .Set(_) | .Tuple(_) && !v.is_null() }
 
 /// The number of texts, or none if that is not known. The first argument is the
 /// format string.
@@ -147,7 +147,7 @@ priv fn repeat_count(args: [cty.Value]) -> Option<u64> fails { cty.CallError, ct
     let source: u64 = 0
     let known = true
     for i in 1..args.len() {
-        if !is_sequence(args[i]) {
+        if !has_elements_in_turn(args[i]) {
             if args[i].type_of() is .Dynamic && !args[i].is_known() { known = false }
             continue
         }
@@ -170,7 +170,7 @@ priv fn repeat_count(args: [cty.Value]) -> Option<u64> fails { cty.CallError, ct
 
 /// Whether the elements at this place of all sequences are wholly known.
 priv fn elements_known(args: [cty.Value], at: u64) -> bool fails { cty.Error } {
-    for i in 1..args.len() { if is_sequence(args[i]) && !args[i].value_at(at)?.is_wholly_known() { return false } }
+    for i in 1..args.len() { if has_elements_in_turn(args[i]) && !args[i].value_at(at)?.is_wholly_known() { return false } }
     true
 }
 
@@ -178,7 +178,7 @@ priv fn elements_known(args: [cty.Value], at: u64) -> bool fails { cty.Error } {
 /// can ask for a text of any size.
 priv const MAX_FORMATTED: u64 = 1073741824
 
-priv fn spend(mut left: u64, size: u64) fails { cty.CallError } {
+priv fn spend_bytes(mut left: u64, size: u64) fails { cty.CallError } {
     if size > left { fail cty.CallError.failed("the result is too large") }
     left = left - size
 }
@@ -190,7 +190,7 @@ priv struct FormatArguments { values: view Vec<cty.Value>, element: Option<u64> 
 
 /// The argument with this number, where 1 is the first one.
 priv fn argument_at(move a: FormatArguments, n: u64) -> cty.ValueView from { a } fails { cty.Error } {
-    if a.element is .Some(i) { if is_sequence(a.values[n]) { return a.values[n].value_at(i)? } }
+    if a.element is .Some(i) { if has_elements_in_turn(a.values[n]) { return a.values[n].value_at(i)? } }
     a.values[n].as_view()
 }
 
@@ -202,7 +202,7 @@ priv fn formatted(format: str, move args: FormatArguments, mut left: u64) -> str
     let scanner = FormatScanner { at: 0, argument: 1 }
     while next_part(mut scanner, format)? is .Some(part) {
         match part {
-            .Literal { from, to } => { spend(mut left, to - from)?; out.push(format[from..to]) },
+            .Literal { from, to } => { spend_bytes(mut left, to - from)?; out.push(format[from..to]) },
             .Verb(verb) => {
                 let raw = cty.quoted(format[verb.from..verb.to])
                 let n = verb.argument
@@ -247,17 +247,17 @@ priv fn push_verb(mut out: str, raw: str, verb: FormatVerb, move v: cty.ValueVie
         push_padded(mut out, verb, json, mut left)?
     } else if letter == 't' {
         let b = converted(raw, verb, v, .Bool)?
-        spend(mut left, 5)?
+        spend_bytes(mut left, 5)?
         out.push(if b.as_bool()? { "true" } else { "false" })
     } else if letter == 's' || letter == 'q' {
         if v.known_type() is .Some(.String) { push_string(mut out, verb, v.as_str()?, mut left)?; return }
         let text = converted(raw, verb, v, .String)?
         // A text of any length can come from a short number.
-        spend(mut left, text.as_str()?.len())?
+        spend_bytes(mut left, text.as_str()?.len())?
         push_string(mut out, verb, text.as_str()?, mut left)?
     } else if letter == 'b' || letter == 'd' || letter == 'o' || letter == 'x' || letter == 'X' || letter == 'e' || letter == 'E' || letter == 'f' || letter == 'g' || letter == 'G' {
         if v.known_type() is .Some(.Number) { push_number(mut out, raw, verb, v.as_number()?, mut left)?; return }
-        if v.known_type() is .Some(.String) { spend(mut left, v.as_str()?.len())? }
+        if v.known_type() is .Some(.String) { spend_bytes(mut left, v.as_str()?.len())? }
         let n = converted(raw, verb, v, .Number)?
         push_number(mut out, raw, verb, n.as_number()?, mut left)?
     } else {
@@ -284,7 +284,7 @@ priv fn push_string(mut out: str, verb: FormatVerb, text: str, mut left: u64) fa
 
 /// Writes text and fills it up to the width, which counts grapheme clusters.
 priv fn push_padded(mut out: str, verb: FormatVerb, text: str, mut left: u64) fails { cty.CallError } {
-    spend(mut left, text.len())?
+    spend_bytes(mut left, text.len())?
     let fill: u64 = 0
     if verb.width is .Some(width) {
         let missing = width
@@ -295,7 +295,7 @@ priv fn push_padded(mut out: str, verb: FormatVerb, text: str, mut left: u64) fa
         }
         if missing > 0 { fill = missing.to_u64() }
     }
-    spend(mut left, fill)?
+    spend_bytes(mut left, fill)?
     if verb.minus { out.push(text) }
     push_fill(mut out, if verb.zero { '0' } else { ' ' }, fill)
     if !verb.minus { out.push(text) }
@@ -323,7 +323,7 @@ priv fn push_number(mut out: str, raw: str, given: FormatVerb, n: cty.Number, mu
         verb.letter = 'd'
         let text = try { if is_float { n.format(.General, .None)? } else { whole_text(verb, n)? } } catch { _ => fail too_many_digits(raw, verb) }
         let kind = if is_float { "Float" } else { "Int" }
-        spend(mut left, text.len() + 40)?
+        spend_bytes(mut left, text.len() + 40)?
         out.push("%!(NOVERB)%!(EXTRA *big.$kind=$text)")
         return
     }
@@ -346,7 +346,7 @@ priv fn push_number(mut out: str, raw: str, given: FormatVerb, n: cty.Number, mu
     let size = sign.len() + zeros + digits.len()
     let width = std.num.max(verb.width ?? 0, 0).to_u64()
     let fill = if width > size { width - size } else { 0 }
-    spend(mut left, size + fill)?
+    spend_bytes(mut left, size + fill)?
     let has_zeros = verb.zero && (if is_float { !n.is_infinite() } else { !verb.minus && verb.precision.is_none() })
     if has_zeros { zeros = zeros + fill; fill = 0 }
     if !verb.minus { push_fill(mut out, ' ', fill) }

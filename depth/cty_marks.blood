@@ -1,0 +1,195 @@
+/// Marks of cty: add, find, read, compare, remove and rewrite.
+namespace depth.cty_marks
+
+priv const CHECKS: [str; 11] = [
+    "mark_build", "mark_copy", "mark_equal", "mark_find", "mark_read", "mark_down", "mark_collection", "mark_remove", "mark_paths",
+    "mark_rewrite", "path_key",
+]
+
+/// The value that [[depth.cty_values.deep_value]] gives, with a mark at each
+/// level. The leaf has none.
+priv fn deep_marked(depth: u64, move leaf: cty.Value) -> Option<cty.Value> {
+    let v = move leaf
+    for i in 0..depth {
+        v = match i % 4 {
+            0 => cty.Value.list([move v]) ?? { return .None },
+            1 => cty.Value.map([("k", move v)]) ?? { return .None },
+            2 => cty.Value.tuple([cty.Value.bool(true), move v]),
+            _ => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+        }
+        v = v.with_mark(if i % 2 == 0 { "even" } else { "odd" })
+    }
+    .Some(move v)
+}
+
+priv fn leaf() -> cty.Value { cty.Value.string("leaf") }
+
+/// The path to the leaf.
+priv fn leaf_path(n: u64) -> cty.Path {
+    let path = cty.Path.new()
+    let i = n
+    while i > 0 {
+        path = if (i - 1) % 4 == 3 { path.attribute("b") } else { path.index(depth.cty_values.last_key(i)) }
+        i = i - 1
+    }
+    path
+}
+
+priv fn all_marks() -> cty.Marks { cty.Marks.of(["even", "odd"]) }
+
+/// Runs a check on a list, a map, a tuple and an object. `v` is the deep value
+/// with marks, and `plain` is the same value without them.
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "path_key" { return compare_paths(levels) }
+    for kind in 0..4 {
+        let n = levels + kind
+        let v = deep_marked(n, leaf()) ?? { return false }
+        if name == "mark_build" { continue }
+        let plain = depth.cty_values.deep_value(n, leaf()) ?? { return false }
+        if !(check_outer(name, move v, move plain, n) ?? false) { return false }
+    }
+    true
+}
+
+priv fn check_outer(name: str, move v: cty.Value, move plain: cty.Value, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
+    if name == "mark_copy" { return v.clone() == v && v.as_view().to_value() == v }
+    if name == "mark_equal" { return compare(v, plain, n)? }
+    if name == "mark_find" { return find(v, plain) }
+    if name == "mark_read" { return read(v, plain, n)? }
+    if name == "mark_down" { return read_down(v, n)? }
+    if name == "mark_collection" { return collect(v)? }
+    if name == "mark_remove" { return remove(move v, plain) }
+    if name == "mark_paths" { return use_paths(plain, n) }
+    if name == "mark_rewrite" { return rewrite(move v, plain, n) }
+    false
+}
+
+priv fn compare(v: cty.Value, plain: cty.Value, n: u64) -> bool fails { cty.Error } {
+    let changed = deep_marked(n, leaf().with_mark("leaf")) ?? { return false }
+    if v == plain || v == changed || changed != changed.clone() { return false }
+    let (same, marks) = v.equals(changed).unmark()
+    if !same.as_bool()? || marks != cty.Marks.of(["even", "leaf", "odd"]) { return false }
+    let (with_null, own) = changed.as_view().equals(cty.Value.null(.Bool).with_mark("null").as_view()).unmark()
+    if with_null.as_bool()? || own.contains("leaf") || !own.contains("null") { return false }
+    let unknown = deep_marked(n, cty.Value.unknown(.Dynamic).with_mark("leaf")) ?? { return false }
+    let result = v.equals(unknown)
+    !result.is_known() && result.has_mark("leaf")
+}
+
+priv fn find(v: cty.Value, plain: cty.Value) -> bool {
+    let w = v.as_view()
+    if !v.is_marked() || !w.is_marked() || plain.is_marked() || plain.as_view().is_marked() { return false }
+    if !v.contains_marks() || !w.contains_marks() || plain.contains_marks() || plain.as_view().contains_marks() { return false }
+    let own = v.marks()
+    if own != w.marks() || own.names().len() != 1 || !plain.marks().is_empty() { return false }
+    if !v.has_mark(own.names()[0]) || !w.has_mark(own.names()[0]) || v.has_mark("none") || w.has_mark("none") { return false }
+    if !v.has_mark_deep("even") || !w.has_mark_deep("odd") || v.has_mark_deep("none") || w.has_mark_deep("none") { return false }
+    v.is_known() && !v.is_null() && v.is_definitely_not_null() && v.type_of() == plain.type_of()
+}
+
+/// Reads the outer value and its last element.
+priv fn read(v: cty.Value, plain: cty.Value, n: u64) -> bool fails { cty.Error } {
+    let key = depth.cty_values.last_key(n).with_mark("key")
+    let own = v.marks()
+    if v.type_of().is_object() {
+        let marks = cty.Marks.new()
+        if v.attribute("b", mut marks)?.marks() == own || marks != own { return false }
+    } else {
+        let marks = cty.Marks.new()
+        let element = v.index(key, mut marks)?
+        if element.marks() == own || !marks.contains("key") || !marks.contains(own.names()[0]) { return false }
+        // The deep value itself can also be the key.
+        if !v.has_index(key)?.has_mark("key") || !v.has_index(v)?.is_marked() { return false }
+        let length = v.length()?
+        if length.marks() != own { return false }
+    }
+    if !((try v.count()) is .Err(.Marked)) || !((try v.key_at(0)) is .Err(.Marked)) || !((try v.value_at(0)) is .Err(.Marked)) { return false }
+    let marks = cty.Marks.new()
+    let bare = v.as_view().unmark(mut marks)
+    let last = bare.count()? - 1
+    marks == own && !bare.is_marked() && bare.contains_marks() && bare.value_at(last)?.is_marked() && plain.count()? == last + 1
+}
+
+/// Reads the last element at each level, down to the leaf.
+priv fn read_down(v: cty.Value, n: u64) -> bool fails { cty.Error } {
+    let marks = cty.Marks.new()
+    let zero = cty.Value.number(cty.Number.from_i64(0))
+    let one = cty.Value.number(cty.Number.from_i64(1))
+    let key = cty.Value.string("k")
+    let at = v.as_view()
+    let i = n
+    while i > 0 {
+        i = i - 1
+        at = match i % 4 {
+            0 => at.index(zero, mut marks)?,
+            1 => at.index(key, mut marks)?,
+            2 => at.index(one, mut marks)?,
+            _ => at.attribute("b", mut marks)?,
+        }
+    }
+    at.as_str()? == "leaf" && marks == all_marks()
+}
+
+/// Makes each collection of marked deep values.
+priv fn collect(v: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let list = cty.Value.list([v.clone(), v.clone()])?
+    let list_of = cty.Value.list_of(v.type_of().to_owned(), [v.clone(), v.clone()])?
+    let map = cty.Value.map([("a", v.clone())])?
+    let map_of = cty.Value.map_of(v.type_of().to_owned(), [("a", v.clone())])?
+    let tuple = cty.Value.tuple([v.clone()])
+    let object = cty.Value.object([("a", v.clone())])
+    if list != list_of || map != map_of || list.is_marked() || map.is_marked() || tuple.is_marked() || object.is_marked() { return false }
+    let marks = cty.Marks.new()
+    let first = list.value_at(0)?.to_value() == v && map.value_at(0)?.to_value() == v && tuple.value_at(0)?.to_value() == v
+    first && object.attribute("a", mut marks)?.to_value() == v && marks.is_empty()
+}
+
+priv fn remove(move v: cty.Value, plain: cty.Value) -> bool {
+    let (outer, own) = v.clone().unmark()
+    if outer.is_marked() || !outer.contains_marks() || outer.with_marks(move own) != v { return false }
+    let (all, marks) = v.unmark_deep()
+    all == plain && marks == all_marks()
+}
+
+/// Marks the value itself and the leaf. A path for each level would need memory
+/// for the square of the number of levels.
+priv fn use_paths(plain: cty.Value, n: u64) -> bool {
+    let path = leaf_path(n)
+    if path.steps().len() != n || path != path.clone() || path == leaf_path(n - 1) { return false }
+    let paths = [
+        cty.PathMarks { path: cty.Path.new(), marks: cty.Marks.of(["top"]) },
+        cty.PathMarks { path: move path, marks: cty.Marks.of(["leaf"]) },
+    ]
+    let marked = plain.clone().with_marks_at(paths)
+    let expected = depth.cty_values.deep_value(n, leaf().with_mark("leaf")) ?? { return false }
+    if marked != expected.with_mark("top") { return false }
+    let (bare, found) = marked.unmark_with_paths()
+    bare == plain && found.len() == 2 && found[0] == paths[0] && found[1] == paths[1]
+}
+
+priv fn rewrite(move v: cty.Value, plain: cty.Value, n: u64) -> bool {
+    let deepest: u64 = 0
+    let renamed = v.rewrite_marks { mark, path =>
+        deepest = std.num.max(deepest, path.steps().len())
+        if mark == "odd" { cty.MarkAction.Expand } else { cty.MarkAction.Replace("odd") }
+    }
+    if deepest != n - 1 { return false }
+    if !renamed.has_mark("odd") || renamed.has_mark_deep("even") { return false }
+    let kept = renamed.clone().rewrite_marks { _, _ => cty.MarkAction.Keep }
+    if kept != renamed { return false }
+    renamed.rewrite_marks { _, _ => cty.MarkAction.Drop } == plain
+}
+
+/// A key in a path can be a deep value.
+priv fn compare_paths(n: u64) -> bool {
+    let v = deep_marked(n, leaf()) ?? { return false }
+    let plain = depth.cty_values.deep_value(n, leaf()) ?? { return false }
+    let path = cty.Path.new().index(v.clone()).attribute("a")
+    if path != path.clone() || path == cty.Path.new().index(plain.clone()).attribute("a") { return false }
+    let at = [cty.PathMarks { path: cty.Path.new().index(move plain), marks: all_marks() }, cty.PathMarks { path: move path, marks: all_marks() }]
+    if at[0] == at[1] { return false }
+    // No value has such a key.
+    v.clone().with_marks_at(at) == v
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

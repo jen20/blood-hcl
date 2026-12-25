@@ -45,9 +45,11 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
         return take_links(mut ev, e, scope, links, keys, move base)
     }
     let .Some(root) = find_variable(scope, name) else {
-        let problems = problem_about(mut ev, e, scope, start, unknown_variable(scope, name, mut ev.suggestions), name_span, .None)
+        let hides = hides_chosen_names(mut ev, e, scope)
+        let problems = problem_about(mut ev, e, scope, start, unknown_variable(scope, name, mut ev.suggestions, hides), name_span, .None)
         return follow_links(mut ev, e, scope, links, keys, cty.Value.unknown(.Dynamic), problems)
     }
+    note_marks_in_body(mut ev, scope, name, root, steps)
     links.push(start)
     follow_links(mut ev, e, scope, links, keys, root, 0)
 }

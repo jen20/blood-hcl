@@ -16,9 +16,8 @@ priv struct AttributeValue {
     /// The diagnostics of the evaluation, as a number from [[Problems]].
     problems: u64,
     failed: bool,
-    /// Whether a diagnostic must not have parts of the value, because a mark can
-    /// mean that it is a secret.
-    is_secret: bool,
+    /// What a diagnostic about the value can say.
+    shows: Reveal,
 }
 
 /// A decode in progress. The functions of [[Decode]] that the derive writes use
@@ -139,7 +138,7 @@ priv fn value_from<T: cty.Convertible>(mut given: AttributeValue, e: Expression,
     let .Some(v) = std.mem.replace(mut given.value, .None) else { return .None }
     let made: T = T.from_value(v.as_view()) catch {
         err => {
-            let reason = if !given.is_secret { "$err" } else if v.contains_marks() { "the value must not have marks" } else { hidden_reason(T.implied_type()) }
+            let reason = if v.contains_marks() { "the value must not have marks" } else { shown_reason(given.shows, err, T.implied_type()) }
             given.problems = add_problem(mut p, given.problems, unsuitable_value(e, move reason))
             given.failed = true
             return .None
@@ -169,7 +168,7 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
         let values: Vec<AttributeValue> = Vec.with_capacity(n)
         for slot in 0..n {
             let place = if any_names { Option.Some(slot) } else { read.found[slot] }
-            let made = AttributeValue { value: .None, problems: 0, failed: false, is_secret: false }
+            let made = AttributeValue { value: .None, problems: 0, failed: false, shows: Reveal { is_secret: false } }
             if place is .Some(i) { if types[if any_names { 0 } else { slot }] is .Some(ty) { made = evaluated_attribute<F>(read.attributes[i].expression, ty, ctx, f, mut marked, mut p) } }
             values.push(move made)
         }
@@ -180,12 +179,14 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
 
 /// Evaluates an expression and converts its value to a type.
 priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, ctx: EvalContext, f: F, mut marked: Map<str, bool>, mut p: Problems) -> AttributeValue from {} {
-    let Outcome { value, diagnostics } = e.value_with<F>(ctx, f)
+    let lost_marks = false
+    let Outcome { value, diagnostics } = evaluate_noting<F>(e.as_view(), ctx, f, mut lost_marks)
+    let shows = Reveal { is_secret: lost_marks || value.contains_marks() || attribute_uses_marks(ctx, e, mut marked) }
     let failed = diagnostics.has_errors()
-    let out = AttributeValue { value: .None, problems: add_problems(mut p, 0, move diagnostics), failed, is_secret: value.contains_marks() || uses_marks(ctx, e, mut marked) }
+    let out = AttributeValue { value: .None, problems: add_problems(mut p, 0, move diagnostics), failed, shows }
     out.value = .Some(value.convert(ty) catch {
         err => {
-            let reason = if out.is_secret { hidden_reason(ty) } else { "$err" }
+            let reason = shown_reason(shows, err, ty)
             out.problems = add_problem(mut p, out.problems, unsuitable_value(e, move reason))
             out.failed = true
             return out
@@ -193,8 +194,6 @@ priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, ctx: Eval
     })
     out
 }
-
-priv fn hidden_reason(ty: cty.Type) -> str { "${ty.constraint_name()} required. The reason is hidden, because a value has marks" }
 
 priv fn unsuitable_value(e: Expression, move reason: str) -> Diagnostic from {} {
     Diagnostic { severity: .Error, summary: "Unsuitable value type", detail: "Unsuitable value: $reason.", subject: .Some(e.start_range()), context: .Some(e.range()) }

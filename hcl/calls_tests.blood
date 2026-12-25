@@ -453,14 +453,18 @@ test "calls in conditions of loops do not take exponential time" {
     assert quick_value(parsed("[for x in [1]: 1 if !can([for x in [1]: 1 if nope])]")?, functions) == one
 }
 
-/// The text of a diagnostic and all its causes, and the summaries of all their
-/// variables.
-priv fn all_text_of(found: Diagnostics) -> str fails { cty.TooManyDigits, cty.Error } {
+/// All that diagnostics and their causes say: the text, the summaries of the
+/// variables, and the errors of functions.
+priv fn all_text_of(found: Diagnostics) -> str {
     let out = DiagnosticWriter.new(.None, false).text(found)
     let open: Vec<Diagnostic> = found.items.clone()
     while open.try_pop() is .Some(d) {
-        if d.evaluated is .Some(e) { for v in e.variables { out.push("${v.traversal.root}=${show_summary(v.value)?};") } }
+        if d.evaluated is .Some(e) { for v in e.variables { out.push("${v.traversal.root}=${show_summary(v.value) ?? "?"};") } }
         if d.causes() is .Some(all) { for c in all { open.push(c.clone()) } }
+        if d.call is .Some(.Failed { error: .Some(.Failed(error) | .Argument { error, .. }), .. }) {
+            out.push("${error.message};")
+            for step in error.path.steps() { match step { .Attribute(name) => out.push(name), .Index(key) => out.push(key.as_str() ?? "") } }
+        }
     }
     out
 }
@@ -485,21 +489,21 @@ test "no diagnostic shows an element of a marked collection" {
     let functions = with_bodies([("next", ["x"], "x + true"), ("each", ["x"], "[for y in x : y + true]"), ("deep", ["x"], "next(x)"), ("in_text", ["x"], "\"%{ for y in x }$${y + true}%{ endfor }\"")])?
     let sources: Vec<str> = []
     for name in ["list", "tuple", "map", "object", "set", "marked_in_set"] {
-        for each in ["x + true", "[x][0] + true", "next(x)", "deep(x)", "with(x, it + true)", "[for y in [x] : y + true]", "[for y in try(x) == x ? [x] : [] : y + true]", "x.no", "empty[x]", "{ (x) = 1 }.no", "add(x, 1)", "nope(x)", "-x", "x ? 1 : 2", "[1][x]", "[1, x]..."] {
+        for each in ["x + true", "[x][0] + true", "next(x)", "deep(x)", "with(x, it + true)", "[for y in [x] : y + true]", "[for y in try(x) == x ? [x] : [] : y + true]", "x.no", "empty[x]", "{ (x) = 1 }.no", "add(x, 1)", "nope(x)", "-x", "x ? 1 : 2", "true ? { (x) = 1 } : { (x) = true, b = 2 }", "true ? { a = { (x) = 1 } } : { a = { (x) = [] } }", "false ? { b = 1 } : { (x) = 1, c = 2 }", "[1][x]", "[1, x]..."] {
             sources.push("[for x in $name : $each]")
             sources.push("\"%{ for x in $name }$${$each}%{ endfor }\"")
         }
         for one in ["[for x in $name : x if x]", "{ for x in $name : x => x + true }", "$name[*].no", "$name[*][1 + true]", "[for x in $name[*] : x + true]", "each($name)", "in_text($name)", "next($name...)", "{ for x in [1, 2] : [for y in $name : y][0] => x }", "$name + true"] { sources.push(one.clone()) }
     }
     for one in ["[for k, v in keys : k + true]", "\"%{ for k, v in keys }$${k + true}%{ endfor }\"", "[for x in people : x.name + true]", "[for x in people : [for y in x.more : y + true]]", "[for x in people : next(x.name)]", "[for x in people : each(x.more)]", "people[*].name + true", "people[*].name.no", "[for x in people[*].name : x + true]",
-        "[for x in lists : [for y in x : y + true]]", "\"%{ for x in lists }%{ for y in x }$${y + true}%{ endfor }%{ endfor }\"", "next(one)", "deep(one)", "each([one])", "empty[one]", "add(one, 1)"] { sources.push(one.clone()) }
+        "[for x in lists : [for y in x : y + true]]", "\"%{ for x in lists }%{ for y in x }$${y + true}%{ endfor }%{ endfor }\"", "next(one)", "deep(one)", "each([one])", "empty[one]", "add(one, 1)", "with(one, it + true)", "with([one], it[0] + true)", "with(one, next(it))", "with(one, with(1, x + it))", "true ? { a = { (one) = 1 } } : { a = { (one) = [] } }", "true ? { (one) = 1 } : 2"] { sources.push(one.clone()) }
     let errors: u64 = 0
     let wrong: u64 = 0
     for text in sources {
         let result = parse_expression(text, "f", .initial())
         let found = result.value.value_with(ctx, functions).diagnostics
         if found.items.len() > 0 { errors = errors + 1 }
-        if all_text_of(found)?.contains("password") { wrong = wrong + 1; let _ = dbg("$text\n${all_text_of(found)?}") }
+        if all_text_of(found).contains("password") { wrong = wrong + 1; let _ = dbg("$text\n${all_text_of(found)}") }
     }
     assert wrong == 0
     let _ = dbg("$errors ${sources.len()}")
@@ -512,9 +516,9 @@ test "no diagnostic shows a marked argument if two parameters have the same name
     let ctx = EvalContext.of(move all)
     let functions = with_bodies([("both", ["a", "a"], "a + true")])?
     for text in ["both(1, secret)", "both(secret, secret)"] {
-        assert !all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics)?.contains("password")
+        assert !all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics).contains("password")
     }
-    assert all_text_of(parsed("both(secret, \"word\")")?.value_with(ctx, functions).diagnostics)?.contains("word")
+    assert all_text_of(parsed("both(secret, \"word\")")?.value_with(ctx, functions).diagnostics).contains("word")
 }
 
 test "a diagnostic shows the variables if nothing is marked" {
@@ -525,6 +529,6 @@ test "a diagnostic shows the variables if nothing is marked" {
     let functions = with_bodies([("next", ["x"], "x + true"), ("second", ["a", "b"], "b + true")])?
     // The marks count only for what is in the loop or the call with them.
     for text in ["[for x in list : x + true]", "\"%{ for x in list }$${x + true}%{ endfor }\"", "[for x in list : next(x)]", "[[for x in other : x], [for x in list : x + true]]", "second(other, \"word\")"] {
-        assert all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics)?.contains("word")
+        assert all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics).contains("word")
     }
 }

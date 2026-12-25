@@ -1,0 +1,34 @@
+namespace cty.stdlib
+
+test "the regular expression functions agree with go-cty" {
+    provide { std.sys.Host } { compare_calls(RegexFunctions {}, "regex.tsv", 7800)? }
+}
+
+priv fn in_groups(open: str, close: str, n: u64) -> cty.Value from {} { cty.Value.string("${std.text.repeat(open, n)}a${std.text.repeat(close, n)}") }
+
+test "a program can call the functions without a set" {
+    let text = cty.Value.string("a-1 b-2")
+    assert regex_match(cty.Value.string("(\\w)-(\\d)"), text.clone())? == cty.Value.tuple([cty.Value.string("a"), cty.Value.string("1")])
+    assert regex_match_all(cty.Value.string("[a-z]"), text.clone())? == cty.Value.list([cty.Value.string("a"), cty.Value.string("b")])?
+    assert regex_replace(text.clone(), cty.Value.string("(?P<n>\\d)"), cty.Value.string("<$${n}>"))? == cty.Value.string("a-<1> b-<2>")
+    assert replace(text.clone(), cty.Value.string("-"), cty.Value.string(""))? == cty.Value.string("a1 b2")
+}
+
+test "groups that change nothing can nest without a limit, and others only 30 deep" {
+    let a = cty.Value.string("a")
+    assert regex_match(in_groups("(?:", ")", 5000), a.clone())? == a
+    assert regex_match(in_groups("(", ")", 30), a.clone())?.as_view().count()? == 30
+    let .Err(e) = try regex_match(in_groups("(", ")", 40), a.clone()) else { assert false; return }
+    assert e is .Argument { index: 0, .. }
+    assert "$e".starts_with("invalid regexp pattern: expression too large or nested too deeply")
+}
+
+test "a pattern is an error if the translation is too large" {
+    let .Err(e) = try regex_match(cty.Value.string(std.text.repeat("\\pL", 5000)), cty.Value.string("a")) else { assert false; return }
+    assert "$e".starts_with("invalid regexp pattern: expression too large in")
+}
+
+test "a backslash at the end of a pattern is an error" {
+    let .Err(e) = try regex_match(cty.Value.string("a\\"), cty.Value.string("a")) else { assert false; return }
+    assert "$e" == "invalid regexp pattern: trailing backslash at end of expression in "
+}

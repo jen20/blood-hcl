@@ -298,7 +298,10 @@ pub fn ValueView.key_at(move v: ValueView, i: u64) -> Value fails { Error } {
     if i >= v.count()? { fail Error.NoSuchElement }
     if v.ty is .Some(.Map(_)) { return normal_string(view_keys(move v)?[i]) }
     if v.ty is .Some(.Set(_)) { return v.value_at(i)?.to_value() }
-    if v.ty is .Some(.Object { names, .. }) { return normal_string(names[i]) }
+    // One pattern for both levels copies all the names.
+    if v.ty is .Some(ty) {
+        if ty is .Object { names, .. } { return normal_string(names[i]) }
+    }
     Value.number(Number.from_u64(i))
 }
 

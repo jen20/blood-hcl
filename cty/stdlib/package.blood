@@ -1,0 +1,2 @@
+/// The functions of the cty standard library.
+Package { name: "cty.stdlib", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }] }

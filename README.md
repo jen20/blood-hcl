@@ -83,7 +83,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Conversions
 
-- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. Go uses a random order, so if two attributes have a problem, the error can be about each of them.
+- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error, or the text of `Type.mismatch`, is always about the first name. Go uses a random order, so its error can be about each of them.
 - If the unification of types makes a list from tuples or a map from objects, the conversion of a tuple or object goes through that list or map. Go calculates the list or map, but then converts the original value again. This can fail or panic if one of the types contains the dynamic type.
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.

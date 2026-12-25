@@ -1,0 +1,13 @@
+/// The functions of the cty standard library, as one set that a caller can wrap
+/// and extend.
+namespace cty.stdlib
+
+/// All the functions of the library, under the names that Terraform uses where
+/// it has the same function. go-cty itself gives no names.
+@derive(Copy)
+pub struct Stdlib { unused: u8 = 0 }
+
+impl cty.FunctionSet for Stdlib {
+    /// Each area of the library lists its functions in its own set.
+    fn list(_s: Stdlib, mut _l: cty.Lookup) {}
+}

@@ -303,13 +303,13 @@ The list has every difference that a program can see, by package. The names of f
 
 #### Sets
 
-- `Value.has_element` accepts a value with marks in it, and the result has these marks. Go panics. In both, the result has the marks of the value itself.
+- `Value.has_element` accepts a value with marks in it, and the result has these marks if the elements decide it. Go panics. In both, the result has the marks of the value itself.
 - A `ValueSet` gives an error for a value of a different type, for a value with marks at any depth, and for an operation on two sets with different types. Go panics.
 - The order of elements that are not strings, numbers or bools depends on which characters are printable. It always uses the rules of Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later. An older compiler has an older version of Unicode, so the order can differ for newer characters.
 
 #### Equality
 
-- Go compares the elements of maps and the attributes of objects in a random order. If one pair is unknown and another pair is different, Go gives sometimes unknown and sometimes false. Here the order is that of the names, and the first pair that is not equal gives the result. Two maps with different keys are never equal, even if an element is unknown.
+- Go compares the elements of maps and the attributes of objects in a random order. If one pair is unknown and another pair is different, Go gives sometimes unknown and sometimes false. Here the order is that of the names, and the first pair that is not equal gives the result. Two maps with different keys are never equal, even if an element is unknown. But if the type of the elements also has a dynamic part, the result is unknown.
 
 #### Reading a value
 
@@ -336,9 +336,9 @@ The list has every difference that a program can see, by package. The names of f
 - `Value.walk` and the transforms lend the path of a value as a `WalkPath`. Use `WalkPath.to_path` to keep it. Such a copy of a path through nested sets holds a copy of the inner sets for each step.
 - `Value.transform` visits the attributes of an object in the order of their names. In Go, the order is random.
 - A transform that gives the elements of a list, map or set different types gives an error with the path of the collection. Go panics.
-- `Transformer.enter` says whether to keep a value or to replace it, so that a kept value needs no copy.
+- `Transformer.enter` says whether to keep a value, to replace it or to stop, so that a kept value needs no copy.
 - `Path.apply` lends the value at the end of the path, and adds the marks on the way to a set that the caller passes. As in Go, the result has no marks if it is not known whether a list or map has the key.
-- A step of a path with a null key gives an error, and an unknown index into a tuple gives an unknown value of the dynamic type. Go panics.
+- A step of a path with a null key gives an error, except into a set, and an unknown index into a tuple gives an unknown value of the dynamic type. Go panics.
 - `Path.apply` accepts a value with marks in it as the key of a step into a set. Go panics.
 
 #### Refinements and ranges
@@ -358,9 +358,9 @@ The list has every difference that a program can see, by package. The names of f
 
 #### Conversions
 
-- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error, or the text of `Type.mismatch`, is always about the first name. Go uses a random order, so its error can be about each of them.
+- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error is always about the same one. The text of `Type.mismatch` names missing attributes first, and then the first attribute with a different type. Go uses a random order, so its error can be about each of them.
 - If the unification of types makes a list from tuples or a map from objects, Go converts a tuple or object twice. The second conversion takes the original value, and it can fail or panic if a part does not convert in one step. Here, such a value goes through the first list or map. All other values give the same result as in Go.
-- A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
+- A conversion gives an error for a value that does not have the type that the conversion is for. But if `Type.unify` finds that no conversion is necessary, or that the result is unknown, it does not look at the value. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
 - In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
 
@@ -413,15 +413,15 @@ These are the differences from the package `gocty`.
 - `log`, and `pow` with a power that is not whole, give the same result on each processor: the one of the algorithm in the Go source, with each step rounded. On some processors, such as arm64, Go uses assembly or joins a multiplication and an addition to one step, and then the last bits differ for some numbers.
 - `upper`, `lower` and `title` always use Unicode 17.0.0, and so do the functions that count characters. Go does the same if the compiler is Go 1.27 or later.
 - `join` and `indent` give an error if the separators or the spaces need more than 256 MiB. Go tries to make the text.
-- `indent` accepts any number of spaces for a text of one line. Go makes the spaces first, and can run out of memory.
+- `indent` accepts any whole number of spaces that fits in 64 bits for a text of one line. Go makes the spaces first, and can run out of memory.
 - `parseint` gives an error for more than 10,000,000 digits. Go tries to parse them, which can take a very long time.
 - The names in `Stdlib` are those of Terraform where it has the same function. go-cty gives no names. `tolist`, `toset`, `tomap`, `tostring`, `tonumber` and `tobool` are uses of `ConvertTo`, which is `MakeToFunc` in Go.
 
 #### Format, date, CSV and byte functions
 
 - The texts that one call of `format` or `formatlist` makes can have at most 1 GiB together. A larger result, such as that of a very large width, gives an error. Go tries to make the text, and can run out of memory.
-- `format` gives an error for a number whose text has too many digits, such as `%d` with `1e600000000`. Go tries to make the text. The limit is the same as for the conversion of a number to text.
-- An argument index in a format string that does not fit in 64 bits gives an error. In Go, some of these indexes cause a panic.
+- `format` gives an error for a number whose text has too many digits, such as `%d` with `1e600000000`. Go tries to make the text. The limit is about 1,300,000 digits before the point and 10,000,000 after it.
+- An argument index in a format string that does not fit in 64 bits wraps around, as in Go. If the result is zero or negative, there is an error. Go panics for some of these.
 - In `formatdate`, a part of the format can have any length. Go stops without an error at a part of more than 64 KiB, and the result has only the text before it.
 - The text of an error about a timestamp or a duration can differ from Go. For example, the error for month 13 says "month must be between 1 and 12 inclusive", and Go says `cannot use "-02T15:04:05Z" as month`.
 - The bytes of a buffer are in a `BufferTable` of the caller, and `byteslen` and `bytesslice` take this table. So they are in `ByteFunctions`, and not in `Stdlib`. In Go, the capsule has a pointer to the bytes.
@@ -431,14 +431,14 @@ These are the differences from the package `gocty`.
 
 - If a set or list that `setproduct` gets can be empty, the unknown result can be empty too. Go says that the result has at least one element.
 - `setproduct` gives an error for a result that needs more than about 1 GiB, or whose size is too large for an integer. Go tries to make the result, or panics.
-- Each element of a tuple and each attribute of an object holds its own type. In Go, they can share one. So `flatten`, `concat` and `merge` give an error if they make a tuple or an object from the elements of a list or map, and the types need more than about 4,000,000 parts in addition to the values. An example is 3,000 null values whose type has 3,000 attributes.
+- Each element of a tuple and each attribute of an object holds its own type. In Go, they can share one. So `flatten`, `concat` and `merge` give an error if they make a tuple or an object from the elements of a list or map, and the types need more than about 4,000,000 parts in addition to the values. Types with at most 16 parts do not count. An example is 3,000 null values whose type has 3,000 attributes.
 - `range` gives an error for each step of zero, except if the start is equal to the end. Then the list is empty. Go does the same for a zero from a configuration, but its own `Zero` object always gives an error.
 - `setunion` and the other functions for sets give an error if the element types unify to a type with a dynamic part and the sets then have different types. Go panics. As in Go, the sets after the first one with an unknown element make no difference for `setintersection` and `setsymmetricdifference`, so the result is then unknown and there is no error.
 
 #### Regular expressions
 
 - The functions `regex`, `regexall` and `regexreplace` of `cty.stdlib` accept the syntax of the Go package `regexp`, and find the same matches. The Blood package `regex` does the search, but it has a different syntax. So `cty.stdlib` first translates each pattern.
-- Groups can nest only about 30 deep, and Go accepts 1000 levels. A deeper pattern gives an error. Only these groups count: a group that captures, a group with a `|` in it, and a group of several items before a repeat. A repeat without an end, such as `*`, can count twice if the item before it can match an empty string.
+- Groups can nest only about 30 deep, and Go accepts 1000 levels. A deeper pattern gives an error. Only these groups count: a group that captures, a group with a `|` in it, and a group before a repeat with several items, a repeat or a test for a place in it. A repeat without an end, such as `*`, can count twice if the item before it can match an empty string.
 - A pattern has limits for its size, and a larger pattern gives an error. The translated pattern can have 1,048,576 bytes, 16,384 groups that capture and 16,384 different sets of characters. It can be longer than the original, because `\d` becomes `[0-9]`, and `\pL` becomes a list of about 700 ranges.
 - Go also refuses some patterns that are very large or deep, although the search itself does not need this limit. An example is `a` with 1,000 repeats of `(?i){1}` after it. Some of these patterns work here.
 - Classes such as `\p{Greek}`, and letters without case, always follow Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later. An older compiler has an older version of Unicode, and does not know names such as `\p{Letter}`.
@@ -446,7 +446,7 @@ These are the differences from the package `gocty`.
 
 ### `cty.msgpack`
 
-- A tuple or object with a wrong number of elements, a map with a key that is not a string, and a list, map or set with elements of different types give an error. Go accepts some of this input, and gives a value that does not have its type, or it panics.
+- A tuple or object with a wrong number of elements, a map with a key that is not a string or nil, and a list, map or set with elements of different types give an error. Go accepts some of this input, and gives a value that does not have its type, or it panics.
 - An array or map that is longer than the rest of the input gives an error with the path of the array or map. In Go, the error has the path of the first missing element, and Go can first use gigabytes of memory for a false length.
 - `implied_type` gives an error if the input ends in the length of an array or map. Go ignores this error, and gives the dynamic type.
 - If two keys of a map are the same text in NFC, the last one in the input counts, also for `implied_type`. Go chooses one of them at random.
@@ -465,7 +465,7 @@ These are the differences from the package `gocty`.
 - The errors and their source ranges match Go, but the text of the messages can differ.
 - An identifier always holds valid UTF-8. Go accepts some invalid bytes in one, and parses the bytes `61 C4 20 3D 20 31` as an attribute with the name `61 C4 20`. Here, the byte `C4` gives the error "Invalid character encoding".
 - Columns always count characters by the rules of Unicode 17.0.0. Go HCL does the same if the compiler is Go 1.27 or later. With an older compiler, it uses Unicode 15.0.0.
-- In a label of a block, each byte that is not part of valid UTF-8 becomes `U+FFFD`. Go keeps the raw bytes.
+- As in Go, a byte that cannot be a part of UTF-8 is a syntax error. Some bytes have the form of UTF-8 but give no character, such as `ED A0 80`. In a label of a block, each of these becomes `U+FFFD`. Go keeps the raw bytes.
 
 #### Bodies and schemas
 
@@ -493,7 +493,7 @@ These are the differences from the package `gocty`.
 - An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. If many chains such as `(a ? b : c)[0]` are in each other, and each one goes into a list or map, the copies of the types need time for the square of the depth. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
 - If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
 - Go evaluates the condition of a `for` expression once without an element and then for each element, and the key in `list[*][key]` for each element. For loops in such parts of other loops, this takes exponential time. Here, the evaluator uses the result of an inner loop again while the variables that it uses come from the same elements. The results are the same. The time can still be exponential if the inner loops use the variables of many outer loops, or if each loop has two or more elements that the inner loops use, or if the loops are in the bodies of different functions that call each other.
-- A diagnostic never shows an element of a marked collection, although the elements have no marks of their own there. This is true for the variables of a `for` expression or a `for` directive, and for the parameters of a function if their arguments have marks. In such a loop or body, no variable that another loop or call adds is in a diagnostic. If a function evaluates an argument with variables, they are hidden if any argument of the call has marks. The reason of a failed conversion and the names of attributes in it can come from a marked key. So they are not in a diagnostic if the expression uses a variable with marks, or an object that a loop or a function call gives. After a function gives a value with marks, they are not in the later diagnostics of that evaluation. If a function with a marked argument fails, the diagnostic does not have the message of the function or the diagnostics that it made itself. One evaluation looks at no more than 20 million values to find marks. After that, everything counts as marked, so variables and reasons without marks are hidden too. Go shows all of these. This is a fix of `swift-hcl`.
+- A diagnostic never shows an element of a marked collection, although the elements have no marks of their own there. This is true for the variables of a `for` expression or a `for` directive, and for the parameters of a function if their arguments have marks. In such a loop or body, no variable that another loop or call adds is in a diagnostic. If a function evaluates an argument with variables, they are hidden if any argument of the call has marks. The reason of a failed conversion and the names of attributes in it can come from a marked key. So they are not in a diagnostic if the expression uses a variable with marks, or an object that a loop or a function call gives. After a function gives a value with marks, they are not in the later diagnostics of that evaluation. If a function with a marked argument fails, the diagnostic does not have the message of the function or the diagnostics that it gives as causes. The diagnostics about the form of an argument, such as a type in `convert`, stay. One evaluation looks at no more than 20 million values to find marks. After that, everything counts as marked, so variables and reasons without marks are hidden too. Go shows all of these. This is a fix of `swift-hcl`.
 - If a loop uses a result again, its diagnostics occur again, as in Go. After about 100,000 such copies, an evaluation gives each diagnostic only once. Go gives all of them, and their number can be exponential.
 - `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
@@ -539,14 +539,14 @@ These are the differences from the package `gohcl`.
 
 - `@derive(hcl.Decode)` takes the place of the `hcl` tags. A field without a kind is an attribute with the name of the field. A field that must not decode has `@hcl.Decode(skip)`. In Go, a field without a tag does not decode.
 - The compiler finds the wrong use of a tag, for example a block that is not a struct, or two fields for the rest of the body. Go panics during the run.
-- A field is optional if it is an `Option` or has a default. There is no tag for it. A `Vec` or `Map` without a default is a required attribute, as in Go.
+- A field is optional if it is an `Option` or has a default. There is no tag for it. As in Go, a `Vec` or `Map` without a default is a required attribute, and an `hcl.Expression` is always optional.
 - A field of the type `hcl.Attribute` is a required attribute. In Go, `*hcl.Attribute` is always optional. `Option<hcl.Attribute>` is the same as in Go.
 - If there is an error, the result has all the diagnostics but no struct. Go gives a struct with the parts that did decode.
-- The diagnostics come in the order of the fields. In Go, the order is random.
+- The diagnostics about the body itself come first, then those of the attributes, and then those of the blocks, each in the order of the fields. In Go, the order is random.
 - A field cannot hold a body, because the body can be of any kind. It holds a `KeptBody`, and `KeptBodies.take` of the same result gives the body.
 - A field with `body` needs a copy of the whole body. If each level of a deep struct has one, the time is quadratic.
 - A range for something that is not there is none, or the place where it is missing if the field is not an `Option`. Go gives a range without a file.
-- A value with marks gives an error, and the reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
+- A value with marks gives an error, except for a field of the type `cty.Value`, which keeps them. The reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
 - A body with marks or an unknown body gives the error "Unsuitable body", because a struct has no marks and cannot be unknown. Only a body from an extension, such as dynamic blocks, can be so. Go ignores both, so the marks are lost. `Merged` is unknown if one of its bodies is, and has the marks of all of them.
 - A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. Do not derive `Eq` or `Show` for such a struct: the derived `==` and the text call themselves for each level, so a deep value can overflow the stack. A copy and the release of the value are safe. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
 - The struct for a `remain` or `body` field cannot have a label, because only a block has labels. In Go, the field for the label stays as it was.
@@ -566,7 +566,7 @@ These are the differences from the package `gohcl`.
 - If the source of a diagnostic is empty, Go gives a color to the next byte, which can be only a part of a character. Here, the whole character has the color.
 - A variable with marks is never in the text. Go says that a null value with marks is null.
 - As in Go, each diagnostic shows the whole lines of its source. If many errors are on one long line, the text repeats that line for each of them, so it grows with the number of errors times the length of the line.
-- After a diagnostic, the text has its causes, each with a level that says how deep it is. Go has only the text of these errors in the detail. The causes of one diagnostic show at most about 64 KiB of source. After that, they have only their line and column.
+- After a diagnostic, the text has its causes, each with a level that says how deep it is. Go has only the text of these errors in the detail. The causes of one diagnostic can show about 64 KiB of source. The causes after the one that reaches this limit have only their line and column in place of the source.
 - A `RangeScanner` can start at any position. In Go, `NewRangeScannerFragment` also skips as many bytes as the byte offset of that position.
 
 ### `hcl.file`
@@ -627,7 +627,7 @@ These differences are between `Tokens.from_value` and `TokensForValue` in Go.
 
 These differences are between `File.from_struct`, `File.set_contents` and `File.append_struct` and the functions of `gohcl` that encode.
 
-- A value that the source cannot express, or a name that is not an identifier, gives an `hcl.EncodeError` with the way to the block and the name of the attribute. Go panics, or writes the bad name. If there is an error, the file does not change.
+- A value that the source cannot express, or a name that is not an identifier, gives an `hcl.EncodeError` with the way to the block and the name of the attribute. Go panics, or writes the bad name. The type of the block that the caller gives to `File.append_struct` gives an `EditError` instead. If there is an error, the file does not change.
 - A field with `remain` that is a struct or a `Map` of values writes its attributes and blocks in its place. Go leaves them out, so they are lost. A name in it that another field has gives an error, because a decode would give the value to that field.
 - A field with `remain` that is a `KeptBody` or that holds attributes or expressions writes nothing. So do a field with `body`, whose contents the other fields write, and an `hcl.Expression`, an `hcl.Attribute`, a range and a field with `skip`.
 - A field that is none writes nothing. But if it has a default, it writes `null`, because the decoder would use the default without it. A block has no such form: if a block field is empty and its default is not, a decode gives the default.
@@ -638,7 +638,7 @@ These differences are between `File.from_struct`, `File.set_contents` and `File.
 
 #### Functions that a configuration declares
 
-- `hcl.ext.declared_functions` is `userfunc.DecodeUserFunctions`. It gives a `DeclaredFunctions`, and `DeclaredFunctions.with` adds these functions to the ones of the caller. A Go function is a value, so Go gives a map, and a caller can call each function without an expression.
+- `hcl.ext.declared_functions` is `userfunc.DecodeUserFunctions`. It gives a `DeclaredFunctions` and the rest of the body, and `DeclaredFunctions.with` adds these functions to the ones of the caller. A Go function is a value, so Go gives a map, and a caller can call each function without an expression.
 - There is no `ContextFunc`. The caller gives the variables for the bodies to `with`, when it evaluates an expression. A body can always call the functions that are declared with it, and those in the set that `with` adds them to. In Go, a body can call only the functions in the context from the `ContextFunc`. For another choice, implement `hcl.Functions` and use the number of the body that has the call.
 - If a body calls a function twice, and the body of that function calls another one twice, and so on, as in `f1() = f0() + f0()`, the time doubles with each function. In Go, it grows by a factor of four, because Go evaluates each body twice.
 
@@ -663,7 +663,7 @@ These differences are between `File.from_struct`, `File.set_contents` and `File.
 - The command always looks for syntax errors, as Go does with `-check`. `--skip-check` turns this off.
 - `--help` prints to standard output and exits with status 0. Go exits with status 2. As in Go, an unknown option gives status 2, and other problems give status 1.
 - `--write` replaces the file with a new one, so the command must be able to make a file in the directory. Another hard link to the old file keeps the old text, and the new file has none of the extended attributes of the old one. Go writes into the old file, and can leave a part of it if it stops in the middle.
-- `--write` refuses a pipe or a device.
+- `--write` refuses to replace a pipe or a device. If its text is in the canonical layout already, there is nothing to replace and no error.
 
 ## License
 

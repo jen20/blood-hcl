@@ -29,6 +29,8 @@ These packages are only for tests: `depth` for deep input, `cycles` for function
 
 Only `hcl.file` and `hclfmt` use the file system. The other packages declare `caps: []` and take bytes. No package uses foreign code. Tests can use `verify`.
 
+All the libraries build for WebAssembly (WASI). `fuzz/wasm.sh` builds a program that uses each of them, and runs it. A program there has no files, so it cannot use the functions of `hcl.file` that open one, or `hclfmt`.
+
 ## Decisions
 
 ### Functions

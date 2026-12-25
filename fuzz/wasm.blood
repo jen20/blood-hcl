@@ -1,0 +1,27 @@
+/// Runs the properties in WebAssembly, where a program has no files and no arguments.
+/// `wasm.sh` builds and runs it.
+namespace fuzz.wasm
+
+/// The number of cases for each target.
+priv const CASES: u64 = 300
+
+/// Gives changed copies of the short texts to all targets. This uses each library, and
+/// the code is 1 if there is a problem.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let failed: u64 = 0
+        for target in fuzz.TARGETS {
+            let corpus = fuzz.short_corpus(target)
+            for number in 0..CASES {
+                let t = std.tape.fresh(number)
+                let source = fuzz.changed(mut t, corpus)
+                if fuzz.check(target, mut t, source) is .Some(problem) {
+                    failed = failed + 1
+                    std.sys.Stdio.write_out("FAILED $target $number: $problem\n") ?? {}
+                }
+            }
+        }
+        std.sys.Stdio.write_out("${fuzz.TARGETS.len()} targets, $CASES cases each, WebAssembly: $failed failed\n") ?? {}
+        if failed == 0 { 0 } else { 1 }
+    }
+}

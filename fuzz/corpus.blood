@@ -174,6 +174,20 @@ pub fn text_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.Io
     Corpus { seeds, rows, words: bytes_of(TEXT_WORDS) }
 }
 
+/// Only the short texts for a target. This needs no files.
+pub fn short_corpus(target: str) -> Corpus {
+    let (seeds, words) = match target {
+        "native" | "format" | "edit" | "specs" | "structs" => (bytes_of(NATIVE), bytes_of(NATIVE_WORDS)),
+        "json" | "json_specs" | "json_structs" => (bytes_of(JSON), bytes_of(JSON_WORDS)),
+        "template" => (bytes_of(TEMPLATES), bytes_of(NATIVE_WORDS)),
+        "cty_json" => (bytes_of(CTY_JSON), bytes_of(JSON_WORDS)),
+        "msgpack" => { return msgpack_corpus() ?? Corpus { seeds: [[192]], words: [] } },
+        "functions" => (bytes_of(TEXTS), bytes_of(TEXT_WORDS)),
+        _ => (bytes_of(EXPRESSIONS), bytes_of(NATIVE_WORDS)),
+    }
+    Corpus { seeds, words }
+}
+
 priv const NATIVE: [str; 16] = [
     "a = 1\nb = \"x\"\nc = [1, 2]\nd = { k = v }\n",
     "block \"label\" {\n  nested {\n    x = s\n  }\n}\n",

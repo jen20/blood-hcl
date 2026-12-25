@@ -39,6 +39,9 @@
 
             # Shell script linter
             pkgs.shellcheck
+
+            # Runs a WebAssembly program, for fuzz/wasm.sh
+            pkgs.wasmtime
           ]
           # Blood links with Clang, which the macOS shell already has.
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.clang ];
@@ -46,6 +49,10 @@
           # Fail if a project pins another Blood version, instead of
           # downloading that version into ~/.blood.
           BLOOD_TOOLCHAIN_AUTO = "0";
+
+          # The linker for WebAssembly. Only this variable names it, because
+          # the other programs in the package are not for this shell.
+          BLOOD_WASM_LD = "${pkgs.lld}/bin/wasm-ld";
 
           shellHook = ''
             # Install the prek Git shim if it is not there yet.

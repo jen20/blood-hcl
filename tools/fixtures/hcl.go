@@ -44,23 +44,28 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                 hclDiagnostics,
 		"tree.tsv":                        hclTree,
 		"../write/testdata/layouts.tsv":   hclLayouts,
+		"../write/testdata/edits.tsv":     hclEdits(25, 1500),
 	} {
-		out, err := os.Create(filepath.Join(dir, path))
-		if err != nil {
-			return err
-		}
-		w := bufio.NewWriter(out)
-		if err := write(w); err != nil {
-			return err
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
-		if err := out.Close(); err != nil {
+		if err := writeFile(filepath.Join(dir, path), write); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func writeFile(path string, write func(w *bufio.Writer) error) error {
+	out, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(out)
+	if err := write(w); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 // textsegData gives the directory of the Unicode files that go-textseg makes

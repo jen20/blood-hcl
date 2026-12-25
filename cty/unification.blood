@@ -8,49 +8,54 @@ priv fn sequence_rank(node: Node) -> i64 { match node { .List(_) => 3, .Tuple(_)
 /// Which of two types is more general. This assumes that a conversion exists,
 /// because [[unify_rule]] checks that.
 priv fn compare_rule(r: Rules, a: u64, b: u64, mut needed: Vec<Ask>) -> Option<Answer> {
-    if a == b { return .Some(.Order(0)) }
+    if quick_order(r, a, b) is .Some(n) { return .Some(.Order(n)) }
     let x = node_of(r, a)
     let y = node_of(r, b)
-    // A dynamic type can become the type of the others.
-    if x is .Dynamic { return .Some(.Order(1)) }
-    if y is .Dynamic { return .Some(.Order(-1)) }
-    if x is .String && y is .Number | .Bool { return .Some(.Order(-1)) }
-    if y is .String && x is .Number | .Bool { return .Some(.Order(1)) }
-    if x is .Map(_) && y is .Object { .. } { return .Some(.Order(-1)) }
-    if y is .Map(_) && x is .Object { .. } { return .Some(.Order(1)) }
-    let pairs: Vec<(u64, u64)> = []
-    if x is .Map(e) { if y is .Map(f) { return ask(r, .Compare { a: e, b: f }, mut needed) } }
-    let rank = sequence_rank(x)
-    let other_rank = sequence_rank(y)
-    if rank > 0 && other_rank > 0 {
-        if rank != other_rank { return .Some(.Order(if rank > other_rank { -1 } else { 1 })) }
-        if element_of(x) is .Some(e) { if element_of(y) is .Some(f) { return ask(r, .Compare { a: e, b: f }, mut needed) } }
-    }
-    if x is .Object { names, .. } {
-        let .Object { names: others, .. } = y else { return .Some(.Order(0)) }
-        if names != others { return .Some(.Order(0)) }
-    } else if !(x is .Tuple(_)) || !(y is .Tuple(_)) { return .Some(.Order(0)) }
+    if element_of(x) is .Some(e) { if element_of(y) is .Some(f) { return part_order(r, e, f, mut needed) } }
     let parts = parts_of(x) ?? { return .Some(.Order(0)) }
     let others = parts_of(y) ?? { return .Some(.Order(0)) }
-    if parts.len() != others.len() { return .Some(.Order(0)) }
-    for i in 0..parts.len() { pairs.push((parts[i], others[i])) }
-    parts_order(r, pairs, mut needed)
-}
-
-/// The order of two types from the pairs of types in them. There is none if each
-/// of the two has a more general part.
-priv fn parts_order(r: Rules, pairs: [(u64, u64)], mut needed: Vec<Ask>) -> Option<Answer> {
+    // Zero if each of the two has a more general part.
     let first = false
     let second = false
     let complete = true
-    for pair in pairs {
-        match ask(r, .Compare { a: pair.0, b: pair.1 }, mut needed) {
+    for i in 0..parts.len() {
+        match part_order(r, parts[i], others[i], mut needed) {
             .Some(.Order(n)) => { if n < 0 { first = true } else if n > 0 { second = true } },
             _ => { complete = false },
         }
     }
     if !complete { return .None }
     .Some(.Order(if first == second { 0 } else if first { -1 } else { 1 }))
+}
+
+/// The order of two types, if it does not depend on the types in them.
+priv fn quick_order(r: Rules, a: u64, b: u64) -> Option<i64> {
+    if a == b { return .Some(0) }
+    let x = node_of(r, a)
+    let y = node_of(r, b)
+    // A dynamic type can become the type of the others.
+    if x is .Dynamic { return .Some(1) }
+    if y is .Dynamic { return .Some(-1) }
+    if x is .String && y is .Number | .Bool { return .Some(-1) }
+    if y is .String && x is .Number | .Bool { return .Some(1) }
+    if x is .Map(_) { return if y is .Map(_) { .None } else { .Some(if y is .Object { .. } { -1 } else { 0 }) } }
+    if x is .Object { names, .. } {
+        if y is .Object { names: others, .. } { return if names == others { .None } else { .Some(0) } }
+        return .Some(if y is .Map(_) { 1 } else { 0 })
+    }
+    let rank = sequence_rank(x)
+    let other_rank = sequence_rank(y)
+    if rank == 0 || other_rank == 0 { return .Some(0) }
+    if rank != other_rank { return .Some(if rank > other_rank { -1 } else { 1 }) }
+    if x is .Tuple(parts) { if y is .Tuple(others) { if parts.len() != others.len() { return .Some(0) } } }
+    .None
+}
+
+/// The order of two types in the types that [[compare_rule]] compares. Only an
+/// order that takes work is kept as an answer, because there can be many pairs.
+priv fn part_order(r: Rules, a: u64, b: u64, mut needed: Vec<Ask>) -> Option<Answer> {
+    if quick_order(r, a, b) is .Some(n) { return .Some(.Order(n)) }
+    ask(r, .Compare { a, b }, mut needed)
 }
 
 /// The places in a list of types that have the same type.
@@ -62,9 +67,9 @@ priv struct TypeGroup {
     above: u64,
 }
 
-/// The types in the order in which they are tried as the result, with the more
-/// general ones first. This is the topological order of Go.
-priv fn sorted_types(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec<u64>> {
+/// The types with the more general ones first, in the topological order of Go.
+/// Types in a cycle, and those below one, are not in the result.
+priv fn general_first(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec<u64>> {
     let numbers = Map.new<u64, u64>()
     let groups: Vec<TypeGroup> = []
     let group_at = Vec.with_capacity<u64>(types.len())
@@ -77,7 +82,9 @@ priv fn sorted_types(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec
     let complete = true
     for i in 0..groups.len() {
         for j in i + 1..groups.len() {
-            let found = ask(r, .Compare { a: types[groups[i].places[0]], b: types[groups[j].places[0]] }, mut needed)
+            // The answers for all pairs would need much memory, so this does not
+            // keep them.
+            let found = compare_rule(r, types[groups[i].places[0]], types[groups[j].places[0]], mut needed)
             let .Some(.Order(n)) = found else { complete = false; continue }
             if n == 0 { continue }
             let (above, below) = if n < 0 { (i, j) } else { (j, i) }
@@ -102,14 +109,170 @@ priv fn sorted_types(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec
         ready.sort()
         for place in ready { order.push(place) }
     }
-    // As in Go, the first type stands for those in a cycle.
-    while order.len() < types.len() { order.push(0) }
-    let sorted = Vec.with_capacity<u64>(types.len())
+    let sorted = Vec.with_capacity<u64>(order.len())
     for i in order { sorted.push(types[i]) }
     .Some(move sorted)
 }
 
-priv fn unify_rule(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+/// Types with different shapes cannot be in one cycle of [[general_first]].
+@derive(Eq, Hash)
+priv enum Shape { Map, List, Set, Tuple(u64), Object(Vec<str>) }
+
+/// The different types in groups with the same shape. A simple type is in no
+/// group.
+priv fn groups_by_shape(r: Rules, types: [u64]) -> Vec<Vec<u64>> {
+    let shapes = Map.new<Shape, bool>()
+    let groups: Vec<Vec<u64>> = []
+    for t in different(types) {
+        let shape: Shape = match node_of(r, t) {
+            .Map(_) => .Map,
+            .List(_) => .List,
+            .Set(_) => .Set,
+            .Tuple(parts) => .Tuple(parts.len()),
+            .Object { names, .. } => .Object(names.clone()),
+            _ => { continue },
+        }
+        let g = shapes.ensure(move shape, true)
+        if g == groups.len() { groups.push([]) }
+        groups[g].push(t)
+    }
+    groups
+}
+
+/// Whether [[general_first]] gives all of the types. This compares only types
+/// that can be in a cycle, so many different types take little time.
+priv fn has_no_cycle(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<bool> {
+    let work: Vec<Vec<u64>> = [types.to_vec()]
+    let complete = true
+    while work.len() > 0 {
+        let next = work.pop() ?? { break }
+        for group in groups_by_shape(r, next) {
+            // Two types cannot be a cycle.
+            if group.len() < 3 { continue }
+            if element_of(node_of(r, group[0])).is_some() {
+                let elements = Vec.with_capacity<u64>(group.len())
+                for t in group { if element_of(node_of(r, t)) is .Some(e) { elements.push(e) } }
+                work.push(move elements)
+                continue
+            }
+            if only_column(r, group) is .Some(column) { work.push(types_at(r, group, column)); continue }
+            match general_first(r, group, mut needed) {
+                .Some(order) => if order.len() < group.len() { return .Some(false) },
+                .None => { complete = false },
+            }
+        }
+    }
+    if complete { .Some(true) } else { .None }
+}
+
+/// The only place where these tuples or objects have different types, if there
+/// is one such place.
+priv fn only_column(r: Rules, types: [u64]) -> Option<u64> {
+    let first = parts_of(node_of(r, types[0])) ?? { return .None }
+    let only: Option<u64> = .None
+    for i in 0..first.len() {
+        let differs = for t in types {
+            if parts_of(node_of(r, t)) is .Some(parts) { if parts[i] != first[i] { break true } }
+        } else { false }
+        if !differs { continue }
+        if only.is_some() { return .None }
+        only = .Some(i)
+    }
+    only
+}
+
+/// The types without repetitions.
+priv fn different(types: [u64]) -> Vec<u64> {
+    let seen: Map<u64, bool> = Map.new()
+    let all: Vec<u64> = []
+    for t in types { if seen.ensure(t, true) == all.len() { all.push(t) } }
+    all
+}
+
+/// The search for the first type, in the order of [[general_first]], that all
+/// types convert to.
+///
+/// That order needs a comparison of all pairs, so this first looks for a result
+/// without it. If a type has no more general one, it comes before all others of
+/// that kind that are after it in the list.
+priv struct Search {
+    /// The types that can be the result, and the place of the one to check.
+    candidates: Vec<u64>,
+    at: u64,
+    /// All different types, and the place of the next one to check with the
+    /// candidate. A type that excludes a candidate goes to the start, because it
+    /// often excludes the next one too. So most candidates need few checks.
+    others: Vec<u64>,
+    next: u64,
+    /// Whether the result can have no more general type.
+    top_only: bool,
+    /// The candidates that have a more general type, and later the ones that all
+    /// types convert to.
+    kept: Vec<u64>,
+}
+
+priv fn new_search(types: [u64]) -> Search {
+    let all = different(types)
+    Search { candidates: all.clone(), at: 0, others: move all, next: 0, top_only: true, kept: [] }
+}
+
+priv fn has_started(s: Search) -> bool { s.others.len() > 0 }
+
+@derive(Copy)
+priv enum Check { Fits, Excluded, NotTop }
+
+/// What the type `other` says about a candidate.
+priv fn check_candidate(r: Rules, other: u64, ty: u64, top_only: bool, loose: bool, mut needed: Vec<Ask>) -> Option<Check> {
+    if other == ty { return .Some(.Fits) }
+    let found = ask(r, .Convert { from: other, to: ty, loose }, mut needed) ?? { return .None }
+    if found is .No { return .Some(.Excluded) }
+    if !top_only { return .Some(.Fits) }
+    let order = compare_rule(r, other, ty, mut needed) ?? { return .None }
+    .Some(if order is .Order(n) { if n < 0 { Check.NotTop } else { Check.Fits } } else { Check.Fits })
+}
+
+/// Checks the candidates that are left. It ends at the first one that fits if
+/// `top_only` is set. The result is false if an answer is missing.
+priv fn check_candidates(r: Rules, mut s: Search, loose: bool, mut needed: Vec<Ask>) -> bool {
+    while s.at < s.candidates.len() {
+        let ty = s.candidates[s.at]
+        let result: Check = .Fits
+        while s.next < s.others.len() {
+            result = check_candidate(r, s.others[s.next], ty, s.top_only, loose, mut needed) ?? { return false }
+            if !(result is .Fits) { s.others.swap(0, s.next); break }
+            s.next = s.next + 1
+        }
+        s.next = 0
+        if s.top_only && result is .Fits { return true }
+        if result is .NotTop || !s.top_only && result is .Fits { s.kept.push(ty) }
+        s.at = s.at + 1
+    }
+    true
+}
+
+/// The first type that all types convert to.
+priv fn search_rule(r: Rules, types: [u64], loose: bool, mut s: Search, mut needed: Vec<Ask>) -> Option<Answer> {
+    if s.top_only {
+        if !check_candidates(r, mut s, loose, mut needed) { return .None }
+        if s.at < s.candidates.len() { return .Some(.Unified { ty: s.candidates[s.at], how: .Direct }) }
+        s.top_only = false
+        s.at = 0
+        s.candidates = std.mem.replace(mut s.kept, [])
+    }
+    if !check_candidates(r, mut s, loose, mut needed) { return .None }
+    if s.kept.len() == 0 { return .Some(.No) }
+    // This is often the dynamic type.
+    if s.kept.len() == 1 {
+        if has_no_cycle(r, types, mut needed) ?? { return .None } { return .Some(.Unified { ty: s.kept[0], how: .Direct }) }
+    }
+    let order = general_first(r, types, mut needed) ?? { return .None }
+    for ty in order { if s.kept.contains(ty) { return .Some(.Unified { ty, how: .Direct }) } }
+    // As in Go, the first type stands for those that are not in the order.
+    .Some(if order.len() < types.len() && s.kept.contains(types[0]) { Answer.Unified { ty: types[0], how: .Direct } } else { Answer.No })
+}
+
+priv fn unify_rule(mut r: Rules, types: [u64], loose: bool, mut search: Search, mut needed: Vec<Ask>) -> Option<Answer> {
+    if has_started(search) { return search_rule(r, types, loose, mut search, mut needed) }
     if types.len() == 0 { return .Some(.No) }
     let maps: u64 = 0
     let lists: u64 = 0
@@ -144,13 +307,8 @@ priv fn unify_rule(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>
     } else if objects > 0 && tuples > 0 {
         return .Some(.No)
     }
-    let tried: Map<u64, bool> = Map.new()
-    for ty in sorted_types(r, types, mut needed) ?? { return .None } {
-        if tried.contains(ty) { continue }
-        tried.insert(ty, true)
-        if all_convert(r, pairs_to(types, ty), loose, mut needed) ?? { return .None } { return .Some(.Unified { ty, how: .Direct }) }
-    }
-    .Some(.No)
+    search = new_search(types)
+    search_rule(r, types, loose, mut search, mut needed)
 }
 
 /// The answer that this is the unified type, if all types convert to it.

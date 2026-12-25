@@ -278,7 +278,7 @@ priv fn settle(move ty: Type, move limits: Limits) -> Value {
             let items = Vec.with_capacity<Data>(min)
             for _ in 0..min { items.push(Data.Unknown(no_refinement())) }
             if ty is .Set(element) {
-                let (members, slots) = make_members(element, move items)
+                let (members, slots) = make_members(.Whole(element), move items)
                 return Value { ty: ty.clone(), data: members_data(move members, move slots) }
             }
             let data: Data = if ty is .Map(_) { .Entries { keys: [], items: [] } } else { .Items(move items) }

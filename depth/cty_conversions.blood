@@ -2,8 +2,8 @@
 /// fit.
 namespace depth.cty_conversions
 
-priv const CHECKS: [str; 12] = [
-    "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_structures", "mismatch", "conformance", "wide",
+priv const CHECKS: [str; 14] = [
+    "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_structures", "mismatch", "conformance", "wide", "wide_types", "wide_sets",
 ]
 
 /// The layers of a deep type or value. A chain has one kind only, and a mix has
@@ -49,6 +49,8 @@ priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Valu
 
 priv fn check(name: str, levels: u64) -> bool {
     if name == "wide" { return wide() ?? false }
+    if name == "wide_types" { return wide_types(levels / 5) }
+    if name == "wide_sets" { return wide_sets(levels / 5) ?? false }
     for layers in ALL {
         // A mix has all levels, and each chain a fifth. That is still far too
         // deep for recursion with a small stack.
@@ -220,6 +222,61 @@ priv fn wide() -> bool fails { cty.ElementsError, cty.PathError } {
     types.push(cty.Type.String)
     let u = cty.Type.unify(types, .Safe) ?? { return false }
     back == object && u.ty == cty.Type.String && object.type_of().conformance_errors(back.type_of()).len() == 0
+}
+
+/// A type that is different for each number.
+priv fn row(i: u64) -> cty.Type { cty.Type.object([("name $i", .Number)]) }
+
+/// Many different types. If each of them is compared with each other one, this
+/// takes longer than the time limit of `run.sh`.
+priv fn wide_types(n: u64) -> bool {
+    let rows: Vec<cty.Type> = []
+    let mix: Vec<cty.Type> = []
+    let nested: Vec<cty.Type> = []
+    let columns: Vec<cty.Type> = []
+    for i in 0..n {
+        rows.push(row(i))
+        mix.push(if i % 2 == 0 { cty.Type.List(row(i)) } else { cty.Type.Set(row(i)) })
+        nested.push(cty.Type.Map(.Tuple([.Bool, row(i)])))
+        columns.push(cty.Type.object([("a", .Bool), ("b", row(i))]))
+    }
+    if cty.Type.unify(mix, .Unsafe).is_some() { return false }
+    let u = cty.Type.unify(rows, .Safe) ?? { return false }
+    if u.ty != cty.Type.Map(.Number) { return false }
+    nested.push(cty.Type.Map(.Tuple([.Bool, .String])))
+    if cty.Type.unify(nested, .Unsafe).is_some() { return false }
+    has_no_common_type(move rows) && has_no_common_type(move columns)
+}
+
+/// Whether these objects and a string have no common type, except with a null
+/// value that has the dynamic type.
+priv fn has_no_common_type(move objects: Vec<cty.Type>) -> bool {
+    let types = move objects
+    types.push(cty.Type.String)
+    if cty.Type.unify(types, .Safe).is_some() || cty.Type.unify(types, .Unsafe).is_some() { return false }
+    if cty.Conversion.find(.Tuple(types.clone()), .List(.Dynamic), .Unsafe).is_some() { return false }
+    types.push(cty.Type.Dynamic)
+    for allow in [cty.Allow.Safe, cty.Allow.Unsafe] {
+        let late = cty.Type.unify(types, allow) ?? { return false }
+        if late.ty != cty.Type.Dynamic { return false }
+    }
+    true
+}
+
+/// Many sets whose elements have the same few types with many attributes.
+priv fn wide_sets(n: u64) -> bool fails { cty.PathError } {
+    let attributes: Vec<(str, cty.Type)> = []
+    for i in 0..n { attributes.push(("name $i", .Number)) }
+    let wide = cty.Type.object(move attributes)
+    let items: Vec<cty.Value> = []
+    let none = cty.Value.null(.Dynamic)
+    for _ in 0..n {
+        let x = cty.Value.tuple([cty.Value.tuple([]), cty.Value.tuple([none.clone()]), none.clone()])
+        items.push(cty.Value.object([("x", move x), ("y", cty.Value.tuple([]))]))
+    }
+    let want = cty.Type.List(cty.Type.object([("x", .Set(.Set(wide.clone()))), ("y", .Set(.List(move wide)))]))
+    let v = cty.Value.tuple(move items).convert(want)?
+    v.type_of() == want
 }
 
 pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

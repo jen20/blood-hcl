@@ -9,7 +9,7 @@ priv enum Ask {
     Convert { from: u64, to: u64, loose: bool },
     /// The type that all of these types convert to.
     Unify { types: Vec<u64>, loose: bool },
-    /// Which of two types [[sorted_types]] prefers.
+    /// Which of two types is more general: see [[compare_rule]].
     Compare { a: u64, b: u64 },
     /// The type `to` with the types of `from` in the place of dynamic types.
     Fill { from: u64, to: u64 },
@@ -49,32 +49,37 @@ priv enum Join {
 /// [[solve]] answers those first, and tries the rule again.
 priv struct Rules { table: TypeTable, answers: Map<Ask, Answer> }
 
+/// A question that waits for other answers. `search` has what [[unify_rule]]
+/// found so far, because to start again after each answer takes too much time.
+priv struct Waiting { ask: Ask, search: Search }
+
 priv fn node_of(r: Rules, id: u64) -> view Node from { r } { node_at(r.table, id) }
 
 priv fn new_rules() -> Rules { Rules { table: new_table(), answers: Map.new() } }
 
 priv fn solve(mut r: Rules, move ask: Ask) -> Answer {
     if r.answers.get_view(ask) is .Some(a) { return a.to_owned() }
-    let waiting: Vec<Ask> = [move ask]
+    let waiting: Vec<Waiting> = [Waiting { ask: move ask, search: new_search([]) }]
     let result: Answer = .No
     while waiting.len() > 0 {
         let next = waiting.pop() ?? { break }
-        if r.answers.get_view(next) is .Some(a) { result = a.to_owned(); continue }
+        if !has_started(next.search) { if r.answers.get_view(next.ask) is .Some(a) { result = a.to_owned(); continue } }
         let needed: Vec<Ask> = []
-        let found: Option<Answer> = match next {
+        let found: Option<Answer> = match next.ask {
             .Convert { from, to, loose } => convert_rule(r, from, to, loose, mut needed),
-            .Unify { types, loose } => unify_rule(mut r, types, loose, mut needed),
+            .Unify { types, loose } => unify_rule(mut r, types, loose, mut next.search, mut needed),
             .Compare { a, b } => compare_rule(r, a, b, mut needed),
             .Fill { from, to } => fill_rule(mut r, from, to, mut needed),
             .Plain { ty } => plain_rule(mut r, ty, mut needed),
         }
         if found is .Some(a) {
             result = a
-            r.answers.insert(move next, a)
+            let Waiting { ask: done, .. } = move next
+            r.answers.insert(move done, a)
             continue
         }
         waiting.push(move next)
-        for q in move needed { waiting.push(move q) }
+        for q in move needed { waiting.push(Waiting { ask: move q, search: new_search([]) }) }
     }
     result
 }

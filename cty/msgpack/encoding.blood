@@ -1,0 +1,166 @@
+/// Values of cty as MessagePack, in the format of go-cty.
+///
+/// If the same type is given to [[encode]] and [[decode]], the value comes back as
+/// it was. An unknown value is a MessagePack extension of type 0, or of type 12 if
+/// something is known about it. Only implementations of cty understand these.
+namespace cty.msgpack
+
+/// A value whose elements the loop writes. `ty` is the type to write it as.
+@derive(Copy)
+priv struct OpenValue { v: cty.ValueView, ty: view cty.Type }
+
+/// Why a value or a part of the input does not work, without its path.
+priv struct Problem { message: str }
+
+priv fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+
+priv fn at_path(move path: cty.Path, move e: Problem) -> cty.PathError {
+    let Problem { message } = move e
+    cty.PathError { path: move path, message: move message }
+}
+
+/// The MessagePack of a value. [[decode]] with the same type gives the value back.
+///
+/// If the value does not have the type, it converts to the type first. Where the
+/// type is dynamic, the bytes also hold the type of the value, as JSON. A value
+/// with marks gives an error with its path.
+pub fn encode(v: cty.Value, ty: cty.Type) -> Vec<u8> fails { cty.PathError } {
+    if v.type_of().conformance_errors(ty).len() == 0 { return encode_view(v.as_view(), ty)? }
+    let converted = v.clone().convert(ty)?
+    encode_view(converted.as_view(), ty)?
+}
+
+/// Writes a value that has the type.
+priv fn encode_view(root: cty.ValueView, ty: cty.Type) -> Vec<u8> fails { cty.PathError } {
+    let w = msgpack.Writer.new()
+    let open: Vec<OpenValue> = []
+    // The place of the next element in each open value.
+    let places: Vec<u64> = []
+    let at = root
+    let want: view cty.Type = ty
+    while true {
+        if want is .Dynamic {
+            if at.known_type() is .Some(own) {
+                write_type(mut w, own) catch { e => fail at_path(path_to(open, places), move e) }
+                want = own
+            }
+        }
+        let opens = write_start(mut w, at, want) catch { e => fail at_path(path_to(open, places), move e) }
+        if opens {
+            open.push(OpenValue { v: at, ty: want })
+            places.push(0)
+        } else if places.len() > 0 {
+            places[places.len() - 1] = places[places.len() - 1] + 1
+        }
+        while places.len() > 0 && places[places.len() - 1] == (open[open.len() - 1].v.count() ?? 0) {
+            let _ = open.try_pop()
+            let _ = places.try_pop()
+            if places.len() > 0 { places[places.len() - 1] = places[places.len() - 1] + 1 }
+        }
+        if open.len() == 0 { break }
+        let around = open[open.len() - 1]
+        let i = places[places.len() - 1]
+        write_key(mut w, around.v, i) catch { e => fail at_path(path_to(open, places), move e) }
+        at = around.v.value_at(i) ?? { break }
+        want = type_of_part(around.ty, i)
+    }
+    w.finish()
+}
+
+/// The type to write an element or attribute as.
+priv fn type_of_part(ty: cty.Type, i: u64) -> view cty.Type from { ty } {
+    if ty.element_type() is .Some(e) { return e }
+    if ty is .Tuple(types) { return types[i] }
+    if ty.attribute_types() is .Some(types) { return types[i] }
+    ty
+}
+
+/// The path to the element that the loop writes.
+priv fn path_to(open: [OpenValue], places: [u64]) -> cty.Path {
+    let path = cty.Path.new()
+    for i in 0..open.len() {
+        let v = open[i].v
+        let ty = open[i].ty
+        // The key of an element of a set is the element. In nested sets, a copy for
+        // each step would need memory for the square of the number of levels.
+        let key = if ty is .Set(_) { cty.Value.unknown(.Dynamic) } else { v.key_at(places[i]) ?? cty.Value.unknown(.Dynamic) }
+        path = match ty.attribute_names() { .Some(names) => path.attribute(names[places[i]]), .None => path.index(move key) }
+    }
+    path
+}
+
+/// The largest number of bytes or elements that the format can describe.
+priv const MAX_WIRE_LENGTH: u64 = 4294967295
+
+priv const TOO_LONG: str = "the value is too long for MessagePack"
+
+priv fn wire_length(n: u64) -> u32 fails { Problem } {
+    if n > MAX_WIRE_LENGTH { fail problem(TOO_LONG) }
+    n.to_u32()
+}
+
+/// Writes the start of a value of the dynamic type: an array with the type and the
+/// value.
+priv fn write_type(mut w: msgpack.Writer, ty: cty.Type) fails { Problem } {
+    let json = ty.to_json()
+    w.write_array_len(2)
+    w.write_bin(json) ?? { fail problem(TOO_LONG) }
+}
+
+priv fn write_text(mut w: msgpack.Writer, s: str) fails { Problem } { w.write_str(s) ?? { fail problem(TOO_LONG) } }
+
+/// Writes the key of an element of a map, or the name of an attribute.
+priv fn write_key(mut w: msgpack.Writer, v: cty.ValueView, i: u64) fails { Problem } {
+    let .Some(ty) = v.known_type() else { return }
+    if ty.attribute_names() is .Some(names) { write_text(mut w, names[i])?; return }
+    if !(ty is .Map(_)) { return }
+    let key = v.key_at(i) ?? { return }
+    write_text(mut w, key.as_str() ?? { return })?
+}
+
+/// Writes a value without the values in it. The result says if there are some.
+priv fn write_start(mut w: msgpack.Writer, v: cty.ValueView, ty: cty.Type) -> bool fails { Problem } {
+    if v.is_marked() { fail problem("value has marks, so it cannot be serialized") }
+    if !v.is_known() {
+        write_unknown(mut w, v)?
+        return false
+    }
+    if v.is_null() {
+        w.write_nil()
+        return false
+    }
+    match ty {
+        .String => write_text(mut w, v.as_str() ?? "")?,
+        .Number => write_number(mut w, v.as_number() ?? { return false })?,
+        .Bool => w.write_bool(v.as_bool() ?? false),
+        _ => {
+            let n = v.count() ?? { fail problem("a value of the type ${ty.name()} has no MessagePack") }
+            if ty is .Map(_) || ty.is_object() { w.write_map_len(wire_length(n)?) } else { w.write_array_len(wire_length(n)?) }
+            return true
+        },
+    }
+    false
+}
+
+/// Writes a number as an integer if it is one of 64 bits, or as a float if that is
+/// exact. All others are text.
+priv fn write_number(mut w: msgpack.Writer, n: cty.Number) fails { Problem } {
+    if n.is_infinite() {
+        w.write_f64(n.to_f64())
+        return
+    }
+    if n.to_i64() is .Some(i) {
+        w.write_int64(i)
+        return
+    }
+    if !n.is_integer() {
+        let f = n.to_f64()
+        let back = cty.Number.from_f64(f) ?? cty.Number.zero()
+        // `==` compares numbers by their decimal text.
+        if !(back < n) && !(n < back) {
+            w.write_f64(f)
+            return
+        }
+    }
+    write_text(mut w, n.to_text() ?? { fail problem("the number has too many digits") })?
+}

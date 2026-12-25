@@ -46,30 +46,35 @@ func main() {
 		if err := printTables(filepath.Join(dir, "..", "print_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
+		if err := regexTables(filepath.Join(dir, "..", "stdlib", "regex_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		if err := caseTables(filepath.Join(dir, "..", "stdlib", "case_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
+	// The areas of the standard library have a directory of their own.
+	library := filepath.Join("..", "stdlib", "testdata")
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
-		"capsules.tsv":       capsules,
-		"containers.tsv":     containers,
-		"conversions.tsv":    conversions,
-		"functions.tsv":      functions,
-		"integers.tsv":       integers,
-		"json.tsv":           jsonTexts,
-		"marks.tsv":          valueMarks,
-		"msgpack.tsv":        messagePack,
-		"numbers.tsv":        numbers,
-		"operations.tsv":     operations,
-		"primitives.tsv":     primitives,
-		"set_operations.tsv": setOperations,
-		"sets.tsv":           sets,
-		"walk.tsv":           walks,
-
-		"../stdlib/testdata/scalar.tsv":      stdlibScalar,
-		"../stdlib/testdata/collections.tsv": collections,
+		"capsules.tsv":                       capsules,
+		"containers.tsv":                     containers,
+		"conversions.tsv":                    conversions,
+		"functions.tsv":                      functions,
+		"integers.tsv":                       integers,
+		"json.tsv":                           jsonTexts,
+		"marks.tsv":                          valueMarks,
+		"msgpack.tsv":                        messagePack,
+		"numbers.tsv":                        numbers,
+		"operations.tsv":                     operations,
+		"primitives.tsv":                     primitives,
+		"set_operations.tsv":                 setOperations,
+		"sets.tsv":                           sets,
+		"walk.tsv":                           walks,
+		filepath.Join(library, "regex.tsv"):  regexes,
+		filepath.Join(library, "scalar.tsv"): stdlibScalar,
+		filepath.Join(library, "collections.tsv"): collections,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

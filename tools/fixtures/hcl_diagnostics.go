@@ -50,7 +50,7 @@ func sameMessages(diags hcl.Diagnostics) hcl.Diagnostics {
 
 func pick[T any](rnd *rand.Rand, list []T) T { return list[rnd.Intn(len(list))] }
 
-func randomText(rnd *rand.Rand, pieces []string, size int) string {
+func randomPieces(rnd *rand.Rand, pieces []string, size int) string {
 	var b strings.Builder
 	for range rnd.Intn(size) {
 		b.WriteString(pick(rnd, pieces))
@@ -75,7 +75,7 @@ func hclDiagnostics(w *bufio.Writer) error {
 
 	pieces := []string{"a", "word", "é", "e\u0301", "😀", "\n", "\n", "\r\n", "\r", "\r\r\n", " ", "\t", ",", "=", "\xff", "\xe2\x82", "{", "}", "b {\n", "}\n", "b \"x\" \"é\\n\\u200b\" {\n"}
 	for range 300 {
-		source := randomText(rnd, pieces, 16)
+		source := randomPieces(rnd, pieces, 16)
 		scan(line, "lines", source, bufio.ScanLines)
 		scan(line, "fields", source, scanFields)
 	}
@@ -109,7 +109,7 @@ func hclTexts(line func(fields ...string), rnd *rand.Rand, pieces []string) {
 	}
 	severities := map[hcl.DiagnosticSeverity]string{hcl.DiagError: "error", hcl.DiagWarning: "warning"}
 	for i := range 1400 {
-		source := randomText(rnd, pieces, 30)
+		source := randomPieces(rnd, pieces, 30)
 		if i == 50 || i == 100 {
 			// The number of a line can need more than four digits.
 			source = strings.Repeat("\n", 100*i-5) + source
@@ -134,12 +134,12 @@ func hclTexts(line func(fields ...string), rnd *rand.Rand, pieces []string) {
 			}
 			return &r
 		}
-		d := &hcl.Diagnostic{Severity: hcl.DiagError, Summary: randomText(rnd, words, 6)}
+		d := &hcl.Diagnostic{Severity: hcl.DiagError, Summary: randomPieces(rnd, words, 6)}
 		if i%3 == 0 {
 			d.Severity = hcl.DiagWarning
 		}
 		if i%4 > 0 {
-			d.Detail = randomText(rnd, words, 40)
+			d.Detail = randomPieces(rnd, words, 40)
 		}
 		subject, context := "none", "none"
 		if i%6 > 0 {

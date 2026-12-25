@@ -1,0 +1,55 @@
+/// The replacement of a part of a string.
+namespace cty.stdlib
+
+/// Replaces each copy of a part of a string. If the part is empty, the replacement
+/// goes before each character and at the end.
+@derive(Copy)
+pub struct Replace { unused: u8 = 0 }
+
+/// Calls [[Replace]].
+pub fn replace(move text: cty.Value, move part: cty.Value, move with: cty.Value) -> cty.Value from {} fails { cty.CallError } {
+    cty.call(Replace {}, [move text, move part, move with])?
+}
+
+impl cty.Function for Replace {
+    fn signature(_f: Replace) -> cty.Signature {
+        cty.Signature {
+            description: "Replaces each copy of a part of a string.",
+            parameters: [
+                cty.Parameter { name: "str", description: "The string to change.", ty: .String },
+                cty.Parameter { name: "substr", description: "The part to replace.", ty: .String },
+                cty.Parameter { name: "replace", description: "The text to put in its place.", ty: .String },
+            ],
+        }
+    }
+    fn return_type(_f: Replace, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Replace, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let text = args[0].as_str()?
+        let part = args[1].as_str()?
+        let with = args[2].as_str()?
+        cty.Value.string(replace_all(text, part, with))
+    }
+    fn refine(_f: Replace, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Puts `with` in the place of each `part`, or, if `part` is empty, before each
+/// character and at the end.
+priv fn replace_all(text: str, part: str, with: str) -> str from {} {
+    let out = ""
+    if part.len() == 0 {
+        for c in text.chars() {
+            out.push(with)
+            std.text.push_scalar(mut out, c)
+        }
+        out.push(with)
+        return out
+    }
+    let end: u64 = 0
+    while (try text.find_from(part, end)) is .Ok(at) {
+        out.push(text[end..at])
+        out.push(with)
+        end = at + part.len()
+    }
+    out.push(text[end..])
+    out
+}

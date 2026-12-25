@@ -26,22 +26,12 @@ priv fn type_of_call(name: str, args: Vec<cty.Value>) -> Result<cty.Type, cty.Ca
     match try cty.call_type_named(Stdlib {}, name, args.clone()) { .Ok(.Some(t)) => .Ok(move t), .Ok(.None) => .Err(cty.CallError.failed("no function $name")), .Err(e) => .Err(move e) }
 }
 
-/// Whether a number is the next float before or after the one of a word such as
-/// `f:4607182418800017408`.
-priv fn is_neighbor(word: str, v: cty.Value) -> bool fails { std.Malformed, std.Overflow, cty.Error } {
-    if !word.starts_with("f:") { return false }
-    let x = std.num.parse_u64(word[2..])?
-    let y = v.as_number()?.to_f64().to_bits()
-    std.num.max(x, y) - std.num.min(x, y) == 1
-}
-
 /// Compares all rows for these functions. "to" means all conversions.
 priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
     let text = std.sys.Fs.read_text("cty/stdlib/testdata/scalar.tsv")?
     let wanted = names.split(" ")
     let rows: u64 = 0
     let wrong: u64 = 0
-    let neighbors: u64 = 0
     for line in text.lines() {
         let f = line.split("\t")
         if !(wanted.contains(f[1]) || wanted.contains("to") && f[1].starts_with("to ")) { continue }
@@ -55,12 +45,7 @@ priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } f
             .Err(e) => is_same_error(e, f[3], skip),
         }
         let result_agrees = match call_function(f[1], args)? {
-            .Ok(v) => !is_error(f[4]) && {
-                let want = value_of_program(f[4])?
-                let near = want != v && is_neighbor(f[4], v)?
-                if near { neighbors = neighbors + 1 }
-                near || want == v
-            },
+            .Ok(v) => !is_error(f[4]) && value_of_program(f[4])? == v,
             .Err(e) => is_same_error(e, f[4], skip),
         }
         if !type_agrees || !result_agrees {
@@ -69,8 +54,6 @@ priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } f
         }
     }
     assert wrong == 0
-    // Go gives other last bits on some processors. See float.blood.
-    assert neighbors <= rows / 1000
     assert rows >= least
 }
 

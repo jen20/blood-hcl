@@ -1,0 +1,159 @@
+namespace cty
+
+/// What a rule in walk.tsv does with one value, or none if it keeps the value.
+/// tools/fixtures/walk.go describes the rules.
+priv fn change_value(rule: str, path: WalkPath, v: Value) -> Option<Value> fails { TooManyDigits, Error, ElementsError } {
+    let depth = path.len()
+    let plain = v.is_known() && !v.is_null() && !v.is_marked()
+    let is_string = v.type_of() is .String
+    let is_bool = v.type_of() is .Bool
+    let is_primitive = is_string || is_bool || v.type_of() is .Number
+    if rule == "not" && is_bool && !v.is_null() { return .Some(v.not()?) }
+    if rule == "path" && is_primitive { return .Some(Value.string(path_text(path.to_path())?)) }
+    if rule == "one" && is_string { return .Some(Value.string("one")) }
+    if rule == "null" && is_string { return .Some(Value.null(.String)) }
+    if rule == "unknown" && is_bool { return .Some(Value.unknown(.Bool)) }
+    if rule == "dynamic" && is_bool { return .Some(Value.unknown(.Dynamic)) }
+    if rule == "mark" { return .Some(v.clone().with_mark("m${depth % 3}")) }
+    if rule == "unmark" {
+        let (bare, _) = v.clone().unmark()
+        return .Some(move bare)
+    }
+    if rule == "number" && is_bool && plain && v.as_bool()? { return .Some(Value.number(Number.from_i64(1))) }
+    if rule == "tuple" && depth < 3 && is_primitive { return .Some(Value.tuple([v.clone(), Value.bool(true)])) }
+    if rule == "set" && depth < 4 && is_string { return .Some(Value.set([v.clone(), Value.string("new")])?) }
+    if rule == "close" && depth > 0 && plain && (v.type_of() is .List(_) || v.type_of().is_object()) { return .Some(Value.string("closed")) }
+    .None
+}
+
+/// Changes values as two rules say, and records its calls.
+priv struct Recorder { enter: str, exit: str, calls: Vec<str>, failed: bool }
+
+priv fn Recorder.record(mut r: Recorder, name: str, path: WalkPath, v: ValueView) {
+    let text = visit_text(path, v) ?? { r.failed = true; return }
+    r.calls.push("$name $text")
+}
+
+impl Transformer for Recorder {
+    fn enter(mut t: Recorder, path: WalkPath, v: ValueView) -> Entered {
+        t.record("enter", path, v)
+        let change = change_value(t.enter, path, v.to_value()) ?? { t.failed = true; .None }
+        match move change { .Some(x) => .Replace(move x), .None => .Keep }
+    }
+
+    fn exit(mut t: Recorder, path: WalkPath, move v: Value) -> Option<Value> {
+        t.record("exit", path, v.as_view())
+        let change = change_value(t.exit, path, v) ?? { t.failed = true; .None }
+        match move change { .Some(x) => .Some(move x), .None => .Some(move v) }
+    }
+}
+
+priv fn exit_text(v: Value, rule: str) -> str fails { TooManyDigits, Error, ElementsError } {
+    try {
+        let got = v.transform { path, move x =>
+            match change_value(rule, path, x)? { .Some(y) => move y, .None => move x }
+        }?
+        program_for(got.as_view())?
+    } catch { TransformError { .. } => "error", _ => ? }
+}
+
+priv fn both_text(v: Value, enter: str, exit: str) -> str fails { TooManyDigits, Error } {
+    let r = Recorder { enter: enter.clone(), exit: exit.clone(), calls: [], failed: false }
+    let got = v.transform_with(mut r) ?? { return "error\tnone" }
+    let .Some(result) = got else { return "stopped" }
+    if r.failed { return "failed" }
+    r.calls.sort()
+    "${program_for(result.as_view())?}\t${std.text.join(r.calls, "|")}"
+}
+
+/// Compares every row of one kind in walk.tsv with the result from go-cty.
+priv fn compare_transforms(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/walk.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let v = value_of_program(f[1])?
+        let got = if kind == "exit" { "$kind\t${f[1]}\t${f[2]}\t${exit_text(v, f[2])?}" } else { "$kind\t${f[1]}\t${f[2]}\t${f[3]}\t${both_text(v, f[2], f[3])?}" }
+        if got != line {
+            wrong = wrong + 1
+            if wrong <= 5 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "transforms match go-cty: after the values in a value" { provide { std.sys.Host } { compare_transforms("exit", 2000)? } }
+test "transforms match go-cty: before and after the values in a value" { provide { std.sys.Host } { compare_transforms("both", 700)? } }
+
+// These cases come from the tests of swift-hcl.
+test "a transform that gives a list different types fails at the path of the list" {
+    let v = Value.object([("list", Value.list([Value.bool(true), Value.bool(false)])?)])
+    let first = Path.new().attribute("list").index(Value.number(Number.from_i64(0)))
+    let found = try {
+        let _ = v.transform { path, move x => if path.is_at(first) { Value.number(Number.from_i64(1)) } else { move x } }?
+        false
+    } catch { TransformError { path, error } => path == Path.new().attribute("list") && error == ElementsError.Mixed { first: .Number, second: .Bool } }
+    assert found
+}
+
+@derive(Eq)
+priv struct Refused { path: Path }
+
+test "a failure of the function ends the transform" {
+    let v = Value.tuple([Value.bool(true), Value.string("a"), Value.bool(false)])
+    let calls: u64 = 0
+    let found = try {
+        let _ = v.transform { path, move x =>
+            calls = calls + 1
+            if x.type_of() is .String { fail Refused { path: path.to_path() } }
+            move x
+        }?
+        false
+    } catch { Refused { path } => path == Path.new().index(Value.number(Number.from_i64(1))), TransformError { .. } => false }
+    assert found && calls == 2
+}
+
+/// Stops at a string, before or after the values in it.
+@derive(Copy)
+priv struct Stopper { early: bool, calls: u64 }
+
+impl Transformer for Stopper {
+    fn enter(mut t: Stopper, _path: WalkPath, v: ValueView) -> Entered {
+        t.calls = t.calls + 1
+        if t.early && v.known_type() is .Some(.String) { .Stop } else { .Keep }
+    }
+
+    fn exit(mut t: Stopper, _path: WalkPath, move v: Value) -> Option<Value> {
+        t.calls = t.calls + 1
+        if v.type_of() is .String { .None } else { .Some(move v) }
+    }
+}
+
+test "a transformer can stop" {
+    let v = Value.list([Value.string("a"), Value.string("b")])?
+    let early = Stopper { early: true, calls: 0 }
+    assert v.transform_with(mut early)?.is_none() && early.calls == 2
+    let late = Stopper { early: false, calls: 0 }
+    assert v.transform_with(mut late)?.is_none() && late.calls == 3
+}
+
+/// Has only the function that it needs.
+@derive(Copy)
+priv struct Counter { exits: u64 }
+
+impl Transformer for Counter {
+    fn exit(mut t: Counter, _path: WalkPath, move v: Value) -> Option<Value> {
+        t.exits = t.exits + 1
+        .Some(move v)
+    }
+}
+
+test "a transformer without enter keeps all values" {
+    let v = Value.set([Value.string("a"), Value.string("b")])?.with_mark("a")
+    let c = Counter { exits: 0 }
+    assert v.transform_with(mut c)? == .Some(v.clone()) && c.exits == 3
+}

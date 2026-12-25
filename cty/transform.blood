@@ -1,0 +1,190 @@
+/// Changes a value and the values in it.
+namespace cty
+
+/// The results of a transform cannot be the elements of one collection.
+@derive(Eq)
+pub struct TransformError {
+    /// The path of the collection.
+    path: Path,
+    error: ElementsError,
+}
+
+/// What a [[Transformer]] does with a value before the values in it.
+pub enum Entered {
+    /// Go into the value.
+    Keep,
+    /// Go into this value, which takes the place of the other one.
+    Replace(Value),
+    /// End the transform.
+    Stop,
+}
+
+/// The two functions of [[Value.transform_with]]. They can share what they change
+/// in `t`.
+pub trait Transformer {
+    /// Called with each value before the values in it. The path has the key of the
+    /// value in the value around it, which is the value that this function gave
+    /// for that one.
+    fn enter(mut t: Self, _path: WalkPath, _v: ValueView) -> Entered from {} { .Keep }
+
+    /// Called with each value after the values in it, which are the results of this
+    /// function. It gives the result for the value, or none to end the transform.
+    fn exit(mut t: Self, path: WalkPath, move v: Value) -> Option<Value> from {}
+}
+
+/// Makes a value again from the results for the values in it. A value without
+/// values in it stays as it is.
+priv fn rebuild(move v: ValueView, move parts: Vec<Value>) -> Value fails { ElementsError } {
+    if parts.len() == 0 { return v.to_value() }
+    let .Some(ty) = v.ty else { return v.to_value() }
+    let made = match ty {
+        .List(_) => Value.list(move parts)?,
+        .Set(_) => Value.set(move parts)?,
+        .Map(_) => {
+            let keys = copy_keys(without_marks(v))
+            let (element, items) = same_type_contents(move parts, .None)?
+            Value { ty: .Map(move element), data: .Entries { keys: move keys, items: move items } }
+        },
+        .Object { names, .. } => {
+            let (types, items) = split_values(move parts)
+            Value { ty: .Object { names: names.clone(), types: move types, optional: [] }, data: .Items(move items) }
+        },
+        _ => Value.tuple(move parts),
+    }
+    made.with_marks(v.marks())
+}
+
+priv fn copy_keys(move v: ValueView) -> Vec<str> {
+    let keys = view_keys(v) ?? { return [] }
+    keys.to_vec()
+}
+
+/// The value where `change` gives the result for each value in it, at any depth,
+/// and then for the value itself. So for a list of strings, `change` gets each
+/// string, and then the list of the results.
+///
+/// A value that has other values in it gets its own marks again before `change`
+/// gets it. A set takes the marks of its new elements. A collection
+/// needs results of one type, as for [[Value.list]], and there is an error if they
+/// differ. A failure of `change` ends the transform. The values in a value come in
+/// the order of [[ValueView.value_at]].
+pub fn Value.transform(v: Value, change: |WalkPath, move Value| -> Value fails E) -> Value fails { TransformError, E } {
+    let root = v.as_view()
+    let steps: Vec<TrailStep> = []
+    let open: Vec<OpenView> = [OpenView { value: root }]
+    // The results for the values in each open value, up to the one that is open.
+    let results: Vec<Vec<Value>> = [[]]
+    while true {
+        let last = open.len() - 1
+        let at = open[last]
+        let i = results[last].len()
+        if i < child_count(at.value) {
+            steps.push(trail_step(at.value, i))
+            open.push(OpenView { value: child_at(at.value, i) })
+            results.push([])
+            continue
+        }
+        let path = WalkPath { root, steps, replaced: [] }
+        let parts = results.pop() ?? []
+        let made = rebuild(at.value, move parts) catch { e => fail TransformError { path: path.to_path(), error: move e } }
+        let result = change(path, move made)?
+        if last == 0 { return result }
+        let _ = open.try_pop()
+        let _ = steps.try_pop()
+        results[last - 1].push(move result)
+    }
+    v.clone()
+}
+
+/// How [[go_through]] ends.
+priv enum Passage {
+    /// The result for the value where it started.
+    Done(Value),
+    /// The transform has to go into this value next.
+    Into(Value),
+    Stopped,
+}
+
+/// The value where `t` changes each value before and after the values in it, or
+/// none if `t` ends the transform. A value comes before the values in it for
+/// [[Transformer.enter]], and after them for [[Transformer.exit]]. The rest is as
+/// for [[Value.transform]].
+///
+/// A replacement that has values in it costs time for each level between it and
+/// the replacement around it, or the root. All else costs the same at any depth.
+pub fn Value.transform_with<T: Transformer>(v: Value, mut t: T) -> Option<Value> fails { TransformError } {
+    let steps: Vec<TrailStep> = []
+    // The results for the values in each open value, as in [[Value.transform]].
+    let results: Vec<Vec<Value>> = []
+    // The compiler does not accept views of values that the loop itself owns. So
+    // [[go_through]] ends at each replacement that has values in it, and later goes
+    // on in the value around it.
+    let replaced: Vec<Replacement> = []
+    match t.enter(WalkPath { root: v.as_view(), steps, replaced }, v.as_view()) {
+        .Keep => (),
+        .Replace(x) => replaced.push(Replacement { steps: 0, value: move x }),
+        .Stop => { return .None },
+    }
+    results.push([])
+    while true {
+        match go_through(v, replaced, mut steps, mut results, mut t)? {
+            .Into(x) => {
+                replaced.push(Replacement { steps: steps.len(), value: move x })
+                results.push([])
+            },
+            .Done(x) => {
+                if results.len() == 0 { return .Some(move x) }
+                let _ = replaced.try_pop()
+                let _ = steps.try_pop()
+                results[results.len() - 1].push(move x)
+            },
+            .Stopped => { return .None },
+        }
+    }
+    .None
+}
+
+/// Goes on with a transform in the last replacement, or in the whole value `v` if
+/// there is none.
+priv fn go_through<T: Transformer>(v: Value, replaced: [Replacement], mut steps: Vec<TrailStep>, mut results: Vec<Vec<Value>>, mut t: T) -> Passage from {} fails { TransformError } {
+    let root = v.as_view()
+    let from: u64 = if replaced.len() == 0 { 0 } else { replaced[replaced.len() - 1].steps }
+    let start = if replaced.len() == 0 { root } else { replaced[replaced.len() - 1].value.as_view() }
+    let open: Vec<OpenView> = [OpenView { value: start }]
+    for n in from..results.len() - 1 {
+        let around = open[open.len() - 1]
+        open.push(OpenView { value: child_at(around.value, steps[n].place) })
+    }
+    while true {
+        let last = results.len() - 1
+        let at = open[open.len() - 1]
+        let i = results[last].len()
+        if i < child_count(at.value) {
+            steps.push(trail_step(at.value, i))
+            let child = child_at(at.value, i)
+            match t.enter(WalkPath { root, steps, replaced }, child) {
+                .Keep => {
+                    open.push(OpenView { value: child })
+                    results.push([])
+                },
+                .Replace(x) => {
+                    if child_count(x.as_view()) > 0 { return .Into(move x) }
+                    let result = t.exit(WalkPath { root, steps, replaced }, move x) ?? { return .Stopped }
+                    let _ = steps.try_pop()
+                    results[last].push(move result)
+                },
+                .Stop => { return .Stopped },
+            }
+            continue
+        }
+        let path = WalkPath { root, steps, replaced }
+        let parts = results.pop() ?? []
+        let made = rebuild(at.value, move parts) catch { e => fail TransformError { path: path.to_path(), error: move e } }
+        let result = t.exit(path, move made) ?? { return .Stopped }
+        if open.len() == 1 { return .Done(move result) }
+        let _ = open.try_pop()
+        let _ = steps.try_pop()
+        results[last - 1].push(move result)
+    }
+    .Stopped
+}

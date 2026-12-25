@@ -330,10 +330,30 @@ impl std.Eq for Number {
         // The value and the precision decide the text.
         if a.is_integer() || b.is_integer() || a.prec == b.prec && same { return same }
         if a.kind != b.kind || a.kind == .Infinite || a.neg != b.neg { return same }
+        if far_apart(a, b) { return false }
         let x = decimal_shortest(a)
         let y = decimal_shortest(b)
         x.exp == y.exp && x.digits == y.digits
     }
+}
+
+/// Whether the first bits of two finite numbers show that no decimal text gives
+/// both of them. It is false if that is not clear. The search for the shortest
+/// text takes much longer.
+priv fn far_apart(a: Number, b: Number) -> bool {
+    // With at least 53 bits, each number is much nearer to its text than the
+    // value of the last of the 40 bits.
+    if a.prec < 53 || b.prec < 53 { return false }
+    if a.exp != b.exp { return a.exp > b.exp + 1 || b.exp > a.exp + 1 }
+    let x = first_bits(a.mant)
+    let y = first_bits(b.mant)
+    std.num.max(x, y) - std.num.min(x, y) > 1
+}
+
+/// The first 40 bits of a mantissa.
+priv fn first_bits(mant: std.bigint.BigInt) -> u64 {
+    let n = mant.bit_len()
+    if n > 40 { mant.shr(n - 40).to_u64_wrapping() } else { mant.to_u64_wrapping() << (40 - n) }
 }
 
 priv fn number_sign(x: Number) -> i64 { if x.kind == .Zero { 0 } else if x.neg { -1 } else { 1 } }

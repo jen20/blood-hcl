@@ -39,6 +39,7 @@ The trait `hcl.Functions` has four methods: the signature of a function, the nam
 - The number of a body. The evaluator checks the arguments with the rules of the signature, gives the parameters to the body as variables, and runs it.
 - The number of an argument to evaluate, perhaps with more variables. The evaluator then calls the function again with the result. The answer hands the state of the call back, so nothing needs a second evaluation. `try` and `can` use this.
 - A failure, with other diagnostics as its causes.
+- The diagnostics of an argument that is not evaluated and has the wrong form, such as a type expression. They have the source of the problem, so nothing goes around them.
 
 A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
 
@@ -79,6 +80,12 @@ A number is a binary float with 512 bits of precision, or an infinity. The float
 Blood stops the program if a shift of a `BigInt` is too large, so no operation shifts by an amount that comes from the exponent of a number. For example, `1e600000000 + 1` only uses the small number to choose the rounding.
 
 `==` on two numbers follows `go-cty`. Two numbers that are not whole are equal if they have the same shortest decimal text. The order of two numbers uses their exact values, also as in `go-cty`.
+
+### Default values in types
+
+`hcl.ext` reads a type expression, but the default values of its optional attributes are in `cty`, as `cty.Defaults`. Each level of defaults needs the type of its default values, and a type with many levels must not be copied for each level. Only `cty` can see the table that gives each type a number, so only `cty` can share the types.
+
+`cty.TypeBuilder` makes a type and its defaults from the inside to the outside, as a machine with a stack. The reader of type expressions keeps its pending work in a list and calls the builder at the end of each part. The builder also converts the default values, with the rules that it keeps for all levels.
 
 ### Syntax tree
 

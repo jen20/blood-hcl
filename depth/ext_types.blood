@@ -1,0 +1,297 @@
+/// Type expressions, default values, and the functions that take expressions.
+namespace depth.ext_types
+
+priv const CHECKS: [str; 34] = [
+    "list", "map", "set", "tuple", "object", "optional",
+    "defaults_list", "defaults_map", "defaults_set", "defaults_tuple", "defaults_object", "defaults_each_level", "deep_default", "mixed_lists", "mixed_maps",
+    "bad_types", "bad_defaults", "wide_object", "wide_tuple", "wide_list", "wide_mixed", "wide_errors", "wide_values",
+    "try", "try_errors", "can", "convert", "convert_errors", "values_list", "values_map", "values_set", "values_tuple", "values_object", "names",
+]
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+/// `open` and `close` `n` times around `middle`.
+priv fn nested(open: str, middle: str, close: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..n { out.push_str(close) }
+    out
+}
+
+/// `item` `n` times, with the number of each one in the place of `#`.
+priv fn repeated(open: str, item: str, close: str, n: u64) -> Vec<u8> {
+    let parts = item.split("#")
+    let out: Vec<u8> = []
+    out.push_str(open)
+    for i in 0..n {
+        if i > 0 { out.push_str(", ") }
+        for k in 0..parts.len() {
+            if k > 0 { out.push_str("$i") }
+            out.push_str(parts[k])
+        }
+    }
+    out.push_str(close)
+    out
+}
+
+priv fn parse(src: [u8]) -> hcl.Expression from {} {
+    let hcl.Outcome { value, .. } = hcl.parse_expression(src, "f", .initial())
+    value
+}
+
+priv fn read(src: [u8]) -> Option<cty.BuiltType> from {} {
+    let e = parse(src)
+    let hcl.Outcome { value, diagnostics } = hcl.ext.type_constraint_with_defaults(e.as_view())
+    if diagnostics.has_errors() { return .None }
+    .Some(move value)
+}
+
+/// Reads a type with all of the functions, and writes it again.
+priv fn reads(open: str, close: str, written_open: str, written_close: str, n: u64, is_exact: bool) -> bool {
+    let e = parse(nested(open, "string", close, n))
+    let hcl.Outcome { value: ty, diagnostics } = hcl.ext.type_constraint(e.as_view())
+    if diagnostics.has_errors() { return false }
+    let exact = hcl.ext.exact_type(e.as_view())
+    if exact.diagnostics.has_errors() == is_exact || is_exact && exact.value != ty { return false }
+    let built = hcl.ext.type_constraint_with_defaults(e.as_view()).value
+    if built.ty != ty || built.defaults.is_some() || built != built.clone() { return false }
+    let all = hcl.ext.TypeValues.new()
+    let v = all.value(ty)
+    if all.value(built.ty) != v || all.value(.String) == v || all.type_of(v) != .Some(ty) { return false }
+    let text = hcl.ext.type_text(ty)
+    let want = nested(written_open, "string", written_close, n)
+    text == (want.to_str() ?? "")
+}
+
+/// One more level around a value and around the source of its type.
+priv fn wrap(kind: str, move v: cty.Value) -> cty.Value {
+    let none = cty.Value.null(.Dynamic)
+    if kind.ends_with("list") { return cty.Value.list([move v]) ?? none }
+    if kind.ends_with("map") { return cty.Value.map([("a", move v)]) ?? none }
+    if kind.ends_with("set") { return cty.Value.set([move v]) ?? none }
+    if kind.ends_with("tuple") { return cty.Value.tuple([move v]) }
+    cty.Value.object([("a", move v)])
+}
+
+priv fn type_source(kind: str, middle: str, n: u64) -> Vec<u8> {
+    if kind.ends_with("tuple") { return nested("tuple([", middle, "])", n) }
+    if kind.ends_with("object") { return nested("object({a=", middle, "})", n) }
+    let open = if kind.ends_with("list") { "list(" } else if kind.ends_with("map") { "map(" } else { "set(" }
+    nested(open, middle, ")", n)
+}
+
+/// Goes down to the innermost defaults.
+priv fn has_innermost(d: cty.Defaults, n: u64) -> bool {
+    let at = d.as_view()
+    for _ in 0..n {
+        let next = if at.element() is .Some(x) { x } else if at.at(0) is .Some(x) { x } else if at.attribute("a") is .Some(x) { x } else { return false }
+        if at.names().len() != 0 || at.nested_names().len() + at.nested_places().len() > 1 { return false }
+        at = next
+    }
+    at.value("x") == .Some(number(5))
+}
+
+/// Puts a default value into the innermost object.
+priv fn applies(kind: str, n: u64) -> bool {
+    let .Some(cty.BuiltType { ty, defaults }) = read(type_source(kind, "object({x=optional(number, 5)})", n)) else { return false }
+    let .Some(d) = defaults else { return false }
+    if !has_innermost(d, n) || d != d.clone() || d.for_type() != ty { return false }
+    let v = cty.Value.object([]).with_mark("m")
+    let want = cty.Value.object([("x", number(5))]).with_mark("m")
+    for _ in 0..n { v = wrap(kind, move v); want = wrap(kind, move want) }
+    let got = d.apply(v)
+    if got != want { return false }
+    let converted = got.convert(ty) ?? { return false }
+    converted == want
+}
+
+/// Each level is missing, and has an empty object as its default value.
+priv fn each_level(n: u64) -> bool {
+    let .Some(cty.BuiltType { ty, defaults }) = read(nested("object({a=optional(", "string", ", {})})", 1)) else { return each_level_deep(n) }
+    ty.is_object() && defaults.is_none()
+}
+
+priv fn each_level_deep(n: u64) -> bool {
+    let .Some(cty.BuiltType { ty, defaults }) = read(nested("object({a=optional(", "object({x=optional(number, 5)})", ", {})})", n)) else { return false }
+    let .Some(d) = defaults else { return false }
+    let want = cty.Value.object([("x", number(5))])
+    for _ in 0..n { want = cty.Value.object([("a", move want)]) }
+    let at = d.as_view()
+    for _ in 0..n {
+        if at.names().len() != 1 { return false }
+        at = at.attribute("a") ?? { return false }
+    }
+    if d != d.clone() || d.as_view().value("a").is_none() { return false }
+    let got = d.apply(cty.Value.object([]))
+    got == want && (got.convert(ty) ?? { return false }) == want
+}
+
+/// Elements of two types at each level, so that the defaults give each level a
+/// type that all its elements convert to.
+priv fn mixes(open: str, close: str, is_map: bool, n: u64) -> bool {
+    let .Some(cty.BuiltType { defaults, .. }) = read(nested(open, "object({x=optional(number, 5)})", close, n)) else { return false }
+    let .Some(d) = defaults else { return false }
+    // An object without attributes and one with `x` convert to a map.
+    let v = with_nulls(cty.Value.object([]), nested(open, "object({})", close, n), is_map, n) ?? { return false }
+    let want = with_nulls(cty.Value.object([("x", number(5))]), nested(open, "map(number)", close, n), is_map, n) ?? { return false }
+    d.apply(v) == want
+}
+
+/// Puts the value into `n` levels, each with a null value too. The conversion makes
+/// the lists or maps, because each constructor would compare whole types.
+priv fn with_nulls(move v: cty.Value, src: [u8], is_map: bool, n: u64) -> Option<cty.Value> from {} {
+    for _ in 0..n {
+        let none = cty.Value.null(.Dynamic)
+        v = if is_map { cty.Value.object([("a", move v), ("b", none)]) } else { cty.Value.tuple([none, move v]) }
+    }
+    let .Some(cty.BuiltType { ty, .. }) = read(src) else { return .None }
+    let converted: Option<cty.Value> = try v.convert(ty)
+    converted
+}
+
+priv fn errors_of(src: [u8]) -> u64 {
+    let e = parse(src)
+    let all = hcl.ext.type_constraint_with_defaults(e.as_view())
+    let text = "${all.diagnostics}"
+    if text.len() == 0 || hcl.ext.type_text(all.value.ty).len() == 0 { return 0 }
+    all.diagnostics.items.len()
+}
+
+priv fn functions() -> hcl.ext.WithFunctions<hcl.NoFunctions> { hcl.ext.WithFunctions { functions: [("try", .Try), ("can", .Can), ("convert", .Convert)], inner: hcl.NoFunctions {} } }
+
+priv fn evaluate(src: [u8], v: cty.Value) -> hcl.Outcome<cty.Value> from {} {
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("one", number(1))
+    variables.insert("v", v.clone())
+    parse(src).value_with(hcl.EvalContext.of(move variables), functions())
+}
+
+priv fn gives(src: [u8], v: cty.Value, want: cty.Value) -> bool {
+    let found = evaluate(src, v)
+    !found.diagnostics.has_errors() && found.value == want
+}
+
+/// Gives a deep value to the functions, and converts it.
+priv fn takes_values(kind: str, n: u64) -> bool {
+    let v = number(1)
+    let unknown = cty.Value.unknown(.Number)
+    let want = cty.Value.string("1")
+    for _ in 0..n {
+        v = wrap(kind, move v)
+        want = wrap(kind, move want)
+        unknown = wrap(kind, move unknown)
+    }
+    if !gives(b"try(v)", v, v) || !gives(b"can(v)", v, cty.Value.bool(true)) || !gives(b"try(v)", unknown, cty.Value.unknown(.Dynamic)) || !gives(b"can(v)", unknown, cty.Value.unknown(.Bool)) { return false }
+    let src: Vec<u8> = []
+    src.push_str("[can(convert(v, bool)), convert(v, ")
+    src.append_copy(type_source(kind, "string", n))
+    src.push_str(")][1]")
+    // As for each function, a mark in an argument goes to the whole result.
+    gives(src, with_innermost_mark(kind, n), want.with_mark("m"))
+}
+
+priv fn with_innermost_mark(kind: str, n: u64) -> cty.Value {
+    let v = number(1).with_mark("m")
+    for _ in 0..n { v = wrap(kind, move v) }
+    v
+}
+
+priv fn wide(name: str, n: u64) -> bool {
+    if name == "wide_object" {
+        let .Some(cty.BuiltType { ty, defaults }) = read(repeated("object({", "a#=optional(string, #)", "})", n)) else { return false }
+        let .Some(d) = defaults else { return false }
+        let got = d.apply(cty.Value.object([("a1", cty.Value.null(.String)), ("a0", cty.Value.string("own"))]))
+        if d.as_view().names().len() != n || d != d.clone() { return false }
+        let converted = got.convert(ty) ?? { return false }
+        return (try converted.as_view().count()) == .Ok(n)
+    }
+    if name == "wide_tuple" {
+        let .Some(cty.BuiltType { ty, defaults }) = read(repeated("tuple([", "object({a#=optional(string, #)})", "])", n / 10)) else { return false }
+        let .Some(d) = defaults else { return false }
+        let all: Vec<cty.Value> = []
+        for _ in 0..n / 10 { all.push(cty.Value.object([])) }
+        let got = d.apply(cty.Value.tuple(move all))
+        return got.type_of() == ty.without_optional_attributes() && d.as_view().nested_places().len() == n / 10 && hcl.ext.type_text(ty).len() > n
+    }
+    let .Some(cty.BuiltType { ty, defaults }) = read(b"list(object({x=optional(number, 5), y=optional(any)}))") else { return false }
+    let .Some(d) = defaults else { return false }
+    let all: Vec<cty.Value> = []
+    for i in 0..n / 4 {
+        // Without `y`, all elements get one type. With it, they have several.
+        let y = if name == "wide_mixed" && i % 3 == 0 { cty.Value.string("y") } else { number(1) }
+        all.push(if i % 2 == 0 && name == "wide_mixed" { cty.Value.object([("y", move y)]) } else { cty.Value.object([("x", number(5)), ("y", move y)]) })
+    }
+    let got = d.apply(cty.Value.tuple(move all))
+    let converted = got.convert(ty) ?? { return false }
+    (try converted.as_view().count()) == .Ok(n / 4)
+}
+
+/// Names that differ in one byte, and values for many types.
+priv fn wide_values(n: u64) -> bool {
+    let all = hcl.ext.TypeValues.new()
+    for i in 0..n / 10 + 8 {
+        let v = all.value(cty.Type.object([("a$i", .String)]))
+        if (try v.as_capsule("type constraint")) != .Ok(i) { return false }
+    }
+    let again = all.value(cty.Type.object([("a7", .String)]))
+    (try again.as_capsule("type constraint")) == .Ok(7) && all.type_of(again).is_some()
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    let none = number(0)
+    if name == "list" { return reads("list(", ")", "list(", ")", n, true) }
+    if name == "map" { return reads("map(", ")", "map(", ")", n, true) }
+    if name == "set" { return reads("set(", ")", "set(", ")", n, true) }
+    if name == "tuple" { return reads("tuple([", "])", "tuple([", "])", n, true) }
+    if name == "object" { return reads("object({ a = ", " })", "object({a=", "})", n, true) }
+    if name == "optional" { return reads("object({ a = optional(", ") })", "object({a=", "})", n, false) }
+    if name == "defaults_each_level" { return each_level(n) }
+    if name == "deep_default" {
+        let src: Vec<u8> = []
+        src.push_str("object({ a = optional(any, ")
+        src.append_copy(nested("[", "1", "]", n))
+        src.push_str("), b = optional(")
+        src.append_copy(nested("list(", "string", ")", n))
+        src.push_str(", ")
+        src.append_copy(nested("[", "1", "]", n))
+        src.push_str(") })")
+        let .Some(cty.BuiltType { defaults, .. }) = read(src) else { return false }
+        let .Some(d) = defaults else { return false }
+        let a = number(1)
+        let b = cty.Value.string("1")
+        for _ in 0..n { a = cty.Value.tuple([move a]); b = cty.Value.list([move b]) ?? { return false } }
+        if d.as_view().value("a") != .Some(a.clone()) { return false }
+        return d.apply(cty.Value.object([])) == cty.Value.object([("a", move a), ("b", move b)])
+    }
+    if name == "mixed_lists" { return mixes("list(", ")", false, n) }
+    if name == "mixed_maps" { return mixes("map(", ")", true, n) }
+    if name.starts_with("defaults_") { return applies(name, n) }
+    if name == "bad_types" {
+        return errors_of(nested("list(", "nope", ")", n)) == 1 && errors_of(nested("nope(", "nope", ")", n)) == 1 && errors_of(nested("tuple([1, ", "[", "])", n)) > 0 && errors_of(nested("list(", "", "", n)) > 0 &&
+            errors_of(nested("object({a=string, a=", "nope", "})", 1)) == 1 && errors_of(nested("object({1=string, a=", "nope", "})", n)) == n + 1
+    }
+    if name == "bad_defaults" { return errors_of(nested("object({ a = optional(", "nope", ", nope) })", n)) == n + 1 && errors_of(nested("object({ a = optional(", "string", ", 1) })", n)) == n - 1 }
+    if name == "wide_errors" { return errors_of(repeated("object({", "a = nope", "})", n)) == n && errors_of(repeated("tuple([", "nope", "])", n)) == n && errors_of(repeated("list(", "nope", ")", n)) == 1 }
+    if name == "wide_values" { return wide_values(n) }
+    if name.starts_with("wide_") { return wide(name, n) }
+    if name == "try" { return gives(nested("try(nope, ", "one", ")", n), none, number(1)) && gives(repeated("try(", "nope", ", one)", n), none, number(1)) }
+    if name == "try_errors" {
+        let found = evaluate(nested("try(nope, ", "nope", ")", n), none).diagnostics
+        return found == found.clone() && found.items.len() == 1 && "$found".len() > 0
+    }
+    if name == "can" { return gives(nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
+    if name == "convert" { return gives(nested("convert(", "one", ", string)", n), none, cty.Value.string("1")) && gives(nested("convert(try(", "one", ", nope), any)", n), none, number(1)) }
+    if name == "convert_errors" {
+        let deep = evaluate(nested("convert(", "one", ", nope)", n), none).diagnostics
+        return deep.items.len() == 1 && evaluate(nested("[convert(1, nope), ", "one", "]", n), none).diagnostics.items.len() == n
+    }
+    if name.starts_with("values_") { return takes_values(name, n) }
+    // `names`: an attribute with a long name, and a capsule with one.
+    let long = nested("a", "b", "c", n)
+    let text = long.to_str() ?? ""
+    let ty: cty.Type = cty.Type.object([(text.clone(), .Capsule(text.clone()))])
+    hcl.ext.type_text(ty).len() == 2 * text.len() + "object({=})".len()
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

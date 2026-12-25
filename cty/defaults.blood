@@ -1,0 +1,371 @@
+/// Default values for the optional attributes of a type.
+namespace cty
+
+/// The default values for the optional attributes in a type, at any depth.
+/// [[TypeBuilder]] makes them. [[Defaults.apply]] puts them into a value, before
+/// the conversion of the value to the type.
+///
+/// They hold no copy of a type for each level, because a type with many levels
+/// would then need space for the square of the number of levels.
+pub struct Defaults {
+    /// The types of the default values, and the type that the defaults are for.
+    priv table: TypeTable,
+    priv ty: u64,
+    /// The defaults for the types in a type come before its own.
+    priv nodes: Vec<DefaultsNode>,
+    priv root: u64,
+}
+
+/// Which parts of a type the children of a [[DefaultsNode]] are for.
+@derive(Copy, Eq)
+priv enum PartKind { Elements, Places, Attributes }
+
+/// The defaults for one type in a type.
+priv struct DefaultsNode {
+    kind: PartKind,
+    /// The attributes with a default value, in the order of their names.
+    names: Vec<str>,
+    types: Vec<u64>,
+    values: Vec<Data>,
+    /// The parts that have defaults of their own: the attributes, or the places in
+    /// a tuple. For a list, map or set, there is one item in `children` only.
+    child_names: Vec<str>,
+    child_places: Vec<u64>,
+    children: Vec<u64>,
+}
+
+/// A borrowed part of [[Defaults]]: those for one type in the type.
+@derive(Copy)
+pub struct DefaultsView { priv of: view Defaults, priv node: u64 }
+
+/// Lends the defaults for the whole type.
+pub fn Defaults.as_view(d: Defaults) -> DefaultsView from { d } { DefaultsView { of: d, node: d.root } }
+
+/// The type that the defaults are for.
+pub fn Defaults.for_type(d: Defaults) -> Type { type_with_id(d.table, d.ty) }
+
+/// Lends the names of the attributes with a default value, in the order of their
+/// bytes.
+pub fn DefaultsView.names(move v: DefaultsView) -> [str] from { v } { v.of.nodes[v.node].names }
+
+/// The default value of an attribute. It has the type of the attribute.
+pub fn DefaultsView.value(move v: DefaultsView, name: str) -> Option<Value> {
+    let node = v.of.nodes[v.node]
+    let .Some(i) = find_name(node.names, name) else { return .None }
+    .Some(Value { ty: type_with_id(v.of.table, node.types[i]), data: node.values[i].clone() })
+}
+
+/// Lends the names of the attributes that have defaults in them.
+pub fn DefaultsView.nested_names(move v: DefaultsView) -> [str] from { v } { v.of.nodes[v.node].child_names }
+
+/// Lends the places of the elements of a tuple that have defaults in them.
+pub fn DefaultsView.nested_places(move v: DefaultsView) -> [u64] from { v } { v.of.nodes[v.node].child_places }
+
+/// Lends the defaults in an attribute.
+pub fn DefaultsView.attribute(move v: DefaultsView, name: str) -> Option<DefaultsView> from { v } {
+    let node = v.of.nodes[v.node]
+    let .Some(i) = find_name(node.child_names, name) else { return .None }
+    .Some(DefaultsView { of: v.of, node: node.children[i] })
+}
+
+/// Lends the defaults in the element of a tuple at a place.
+pub fn DefaultsView.at(move v: DefaultsView, place: u64) -> Option<DefaultsView> from { v } {
+    let node = v.of.nodes[v.node]
+    if node.kind != .Places { return .None }
+    let .Some(child) = child_at_place(node, place) else { return .None }
+    .Some(DefaultsView { of: v.of, node: child })
+}
+
+/// Lends the defaults in the elements of a list, map or set.
+pub fn DefaultsView.element(move v: DefaultsView) -> Option<DefaultsView> from { v } {
+    let node = v.of.nodes[v.node]
+    if node.kind != .Elements { return .None }
+    .Some(DefaultsView { of: v.of, node: node.children[0] })
+}
+
+/// The defaults for an element without a name. As in Go, a value that does not
+/// fit the type gets no defaults there, and its conversion gives the error.
+priv fn child_at_place(node: DefaultsNode, place: u64) -> Option<u64> {
+    match node.kind {
+        .Elements => .Some(node.children[0]),
+        .Attributes => .None,
+        .Places => {
+            let from: u64 = 0
+            let to = node.child_places.len()
+            while from < to {
+                let at = from + (to - from) / 2
+                if node.child_places[at] < place { from = at + 1 } else { to = at }
+            }
+            if from < node.child_places.len() && node.child_places[from] == place { .Some(node.children[from]) } else { .None }
+        },
+    }
+}
+
+/// The defaults for an element of a map or an attribute.
+priv fn child_with_name(node: DefaultsNode, name: str) -> Option<u64> {
+    match node.kind {
+        .Elements => .Some(node.children[0]),
+        .Places => .None,
+        .Attributes => match find_normal_name(node.child_names, name) { .Some(i) => .Some(node.children[i]), .None => .None },
+    }
+}
+
+impl std.Eq for Defaults {
+    fn eq(a: Defaults, b: Defaults) -> bool {
+        // The numbers in `a` of the types in `b`. The parts of a type come before it.
+        let table = a.table.clone()
+        let ids = Vec.with_capacity<u64>(b.table.nodes.len())
+        for node in b.table.nodes.keys_view() { ids.push(type_id(mut table, renumbered(node, ids))) }
+        if a.ty != ids[b.ty] { return false }
+        let work: Vec<(u64, u64)> = [(a.root, b.root)]
+        while (try work.pop()) is .Ok(pair) {
+            let x = a.nodes[pair.0]
+            let y = b.nodes[pair.1]
+            if x.kind != y.kind || x.names != y.names || x.values != y.values || x.child_names != y.child_names || x.child_places != y.child_places { return false }
+            for i in 0..x.types.len() { if x.types[i] != ids[y.types[i]] { return false } }
+            for i in 0..x.children.len() { work.push((x.children[i], y.children[i])) }
+        }
+        true
+    }
+}
+
+/// The node with other numbers for the types in it.
+priv fn renumbered(node: Node, ids: [u64]) -> Node from {} {
+    match node {
+        .List(e) => .List(ids[e]),
+        .Map(e) => .Map(ids[e]),
+        .Set(e) => .Set(ids[e]),
+        .Tuple(types) => .Tuple([ids[t] for t in types]),
+        .Object { names, types, optional } => .Object { names: names.clone(), types: [ids[t] for t in types], optional: optional.clone() },
+        .Capsule(name) => .Capsule(name.clone()),
+        .String => .String,
+        .Number => .Number,
+        .Bool => .Bool,
+        .Dynamic => .Dynamic,
+    }
+}
+
+/// A value whose parts get their defaults.
+priv struct OpenPlain {
+    /// The place in `Defaults.nodes`.
+    node: u64,
+    ty: u64,
+    marks: Marks,
+    /// The keys of a map or the names of an object.
+    names: Vec<str>,
+    types: Vec<u64>,
+    items: Vec<Data>,
+    /// The number of the parts that the value had.
+    given: u64,
+    /// The part that the loop works on.
+    at: u64,
+    /// The next part, and the next default value after all parts are done.
+    next: u64,
+    next_default: u64,
+}
+
+/// The value with the default value in the place of each optional attribute that
+/// is missing or null, at any depth. This includes the attributes in default
+/// values.
+///
+/// The result can have a different type from the value, and can still need a
+/// conversion to the type. This gives no errors: a part that does not fit the type
+/// gets no defaults, and then the conversion gives the error. A value that is null
+/// or unknown stays as it is, but a null attribute gets its default value.
+///
+/// The elements of a list, map or set can get different types. If these have no
+/// common type, a list or set becomes a tuple, and a map becomes an object.
+pub fn Defaults.apply(d: Defaults, move v: Value) -> Value {
+    let r = Rules { table: d.table.clone(), answers: Map.new() }
+    let Value { ty, data } = move v
+    let id = add_type(mut r.table, ty)
+    let open: Vec<OpenPlain> = []
+    let done = open_plain(r, d.root, id, move data, mut open)
+    while true {
+        if move done is .Some(result) {
+            if open.len() == 0 {
+                let (result_type, contents) = move result
+                return Value { ty: type_with_id(r.table, result_type), data: move contents }
+            }
+            let (part_ty, contents) = move result
+            let last = open.len() - 1
+            let i = open[last].at
+            open[last].types[i] = part_ty
+            open[last].items[i] = move contents
+        }
+        let last = open.len() - 1
+        if open[last].next < open[last].given {
+            let i = open[last].next
+            open[last].at = i
+            open[last].next = i + 1
+            let node = d.nodes[open[last].node]
+            let child = if open[last].names.len() > 0 { child_with_name(node, open[last].names[i]) } else { child_at_place(node, i) }
+            let .Some(c) = child else { done = .None; continue }
+            let part = std.mem.replace(mut open[last].items[i], Data.Null)
+            let part_type_id = open[last].types[i]
+            done = open_plain(r, c, part_type_id, move part, mut open)
+            continue
+        }
+        if next_default(d, mut r, mut open[last]) is .Some(c) {
+            let i = open[last].at
+            let part = std.mem.replace(mut open[last].items[i], Data.Null)
+            let part_type_id = open[last].types[i]
+            done = open_plain(r, c, part_type_id, move part, mut open)
+            continue
+        }
+        let whole = open.pop() ?? { break }
+        done = .Some(close_plain(mut r, move whole))
+    }
+    Value.null(.Dynamic)
+}
+
+/// Starts to add defaults. A value with parts goes to `open`, and all others give
+/// the result.
+priv fn open_plain(r: Rules, node: u64, ty: u64, move data: Data, mut open: Vec<OpenPlain>) -> Option<(u64, Data)> from {} {
+    let (marks, inner) = split_marks(move data)
+    if !(inner is .Items(_) | .Entries { .. } | .Members { .. }) { return .Some((ty, join_marks(move marks, move inner))) }
+    let names: Vec<str> = []
+    let items: Vec<Data> = []
+    match move inner {
+        .Items(all) => { items = move all },
+        .Members { items: all, .. } => { items = move all },
+        .Entries { keys, items: all } => { names = move keys; items = move all },
+        _ => (),
+    }
+    let types = match node_of(r, ty) {
+        .Object { names: own, types, .. } => { names = own.clone(); types.clone() },
+        .Tuple(types) => types.clone(),
+        other => Vec.filled<u64>(items.len(), element_of(other) ?? ty),
+    }
+    let given = items.len()
+    open.push(OpenPlain { node, ty, marks: move marks, names: move names, types: move types, items: move items, given, at: 0, next: 0, next_default: 0 })
+    .None
+}
+
+/// Adds default values to an object or map. If one of them has defaults in it, this
+/// gives their place, and the value is the part at `v.at`.
+priv fn next_default(d: Defaults, mut r: Rules, mut v: OpenPlain) -> Option<u64> {
+    let node = d.nodes[v.node]
+    if !(node_of(r, v.ty) is .Object { .. } | .Map(_)) { return .None }
+    while v.next_default < node.names.len() {
+        let i = v.next_default
+        v.next_default = i + 1
+        let not_null = match bare(node.values[i]) { .Null => false, .Unknown(known) => known.not_null, _ => true }
+        // The parts after the given ones are not in the order of their names.
+        let place = find_normal_name(v.names[..v.given], node.names[i])
+        if place is .Some(at) {
+            if !(bare(v.items[at]) is .Null) {
+                if not_null { refine_part(r, mut v, at) }
+                continue
+            }
+            v.types[at] = node.types[i]
+            v.items[at] = node.values[i].clone()
+        } else {
+            v.names.push(node.names[i].clone())
+            v.types.push(node.types[i])
+            v.items.push(node.values[i].clone())
+        }
+        let at = place ?? (v.items.len() - 1)
+        if child_with_name(node, node.names[i]) is .Some(child) {
+            v.at = at
+            return .Some(child)
+        }
+        if not_null { refine_part(r, mut v, at) }
+    }
+    .None
+}
+
+/// An unknown attribute cannot be null if its default value cannot be.
+priv fn refine_part(r: Rules, mut v: OpenPlain, at: u64) {
+    if !(bare(v.items[at]) is .Unknown(_)) || node_of(r, v.types[at]) is .Dynamic { return }
+    // Only the kind of the type matters for what is known about a value.
+    let kind: Type = match node_of(r, v.types[at]) {
+        .String => .String,
+        .Number => .Number,
+        .List(_) => .List(Type.Dynamic),
+        .Map(_) => .Map(Type.Dynamic),
+        .Set(_) => .Set(Type.Dynamic),
+        _ => .Bool,
+    }
+    let part = Value { ty: move kind, data: v.items[at].clone() }
+    if (try part.refine_not_null()) is .Ok(refined) {
+        let Value { data, .. } = move refined
+        v.items[at] = move data
+    }
+}
+
+/// Makes the value from its parts.
+priv fn close_plain(mut r: Rules, move v: OpenPlain) -> (u64, Data) {
+    let OpenPlain { ty, marks, names, types, items, given, .. } = move v
+    if items.len() > given {
+        let pairs = Vec.with_capacity<(str, (u64, Data))>(items.len())
+        for item in move items { let i = pairs.len(); pairs.push((std.mem.take(mut names[i]), (types[i], move item))) }
+        pairs.sort_by { a, b => a.0.cmp(b.0) }
+        names = []
+        types = []
+        items = []
+        for pair in move pairs {
+            let (name, (own, item)) = move pair
+            names.push(move name)
+            types.push(own)
+            items.push(move item)
+        }
+    }
+    if node_of(r, ty) is .List(_) | .Set(_) | .Map(_) {
+        let unified: Option<(u64, Vec<Data>)> = if items.len() == 0 { .Some((element_of(node_of(r, ty)) ?? ty, [])) } else { unify_contents(mut r, types, mut items) }
+        if move unified is .Some(result) {
+            let (element, all) = move result
+            let whole = with_element(mut r, ty, element)
+            let contents: Data = if node_of(r, whole) is .Map(_) {
+                .Entries { keys: move names, items: move all }
+            } else if node_of(r, whole) is .Set(_) { make_set_data(r, element, move all, mut marks) } else { .Items(move all) }
+            return (whole, join_marks(move marks, move contents))
+        }
+    }
+    let node: Node = if node_of(r, ty) is .Object { .. } | .Map(_) { .Object { names: move names, types: move types, optional: [] } } else { .Tuple(move types) }
+    (type_id(mut r.table, move node), join_marks(move marks, .Items(move items)))
+}
+
+/// Converts contents of these types to one type, and gives the type too. If that
+/// is not possible, the result is none, and `items` stays as it was.
+priv fn unify_contents(mut r: Rules, types: [u64], mut items: Vec<Data>) -> Option<(u64, Vec<Data>)> from {} {
+    let .Unified { ty, how } = solve(mut r, .Unify { types: types.to_vec(), loose: true }) else { return .None }
+    let same = !(how is .Unknown)
+    for t in types { if t != ty { same = false } }
+    if same { return .Some((ty, std.mem.take(mut items))) }
+    if how is .Unknown { return .Some((type_id(mut r.table, .Dynamic), [Data.Unknown(no_refinement()) for _ in items])) }
+    let common: Option<u64> = .None
+    let all = Vec.with_capacity<Data>(items.len())
+    let fits = for i in 0..items.len() {
+        // A conversion can fail, so it needs a copy. An item that already has the
+        // type needs none, or each level would copy all levels in it.
+        let item = if types[i] == ty { std.mem.replace(mut items[i], Data.Null) } else { items[i].clone() }
+        let result: Option<(u64, Data)> = try convert_unified(mut r, types[i], ty, how, move item)
+        let .Some(converted) = move result else { break false }
+        let (own, contents) = move converted
+        all.push(move contents)
+        // As for a new list, an element of the dynamic type fits each type.
+        if node_of(r, own) is .Dynamic { continue }
+        if (common ?? own) != own { break false }
+        common = .Some(own)
+    } else { true }
+    if fits { return .Some((common ?? type_id(mut r.table, .Dynamic), move all)) }
+    for i in 0..all.len() { if types[i] == ty { std.mem.swap(mut items[i], mut all[i]) } }
+    .None
+}
+
+/// The same as [[Unified.convert]] for contents.
+priv fn convert_unified(mut r: Rules, from: u64, to: u64, how: Join, move data: Data) -> (u64, Data) fails { PathError } {
+    if from == to { return (from, move data) }
+    let .Through(first) = how else { return convert_data(mut r, from, to, true, move data)? }
+    if first == to || parts_of(node_of(r, from)).is_none() { return convert_data(mut r, from, to, true, move data)? }
+    if bare(data) is .Null | .Unknown(_) {
+        let (marks, inner) = split_marks(move data)
+        let (ty, contents) = convert_unknown(mut r, from, to, move inner)
+        return (ty, join_marks(move marks, move contents))
+    }
+    if parts_convert(mut r, from, to, true) { return convert_parts(mut r, from, to, true, move data)? }
+    let (between, contents) = convert_data(mut r, from, first, true, move data)?
+    if between == to { return (between, move contents) }
+    convert_data(mut r, between, to, true, move contents)?
+}

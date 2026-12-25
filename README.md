@@ -248,6 +248,21 @@ The file owns all its parts, and the functions give an ID of each part. After yo
 - There is no `ContextFunc`. The caller gives the variables for the bodies to `with`, when it evaluates an expression. A body can always call the functions that are declared with it, and those in the set that `with` adds them to. In Go, a body can call only the functions in the context from the `ContextFunc`. For another choice, implement `hcl.Functions` and use the number of the body that has the call.
 - If a body calls a function twice, and the body of that function calls another one twice, and so on, as in `f1() = f0() + f0()`, the time doubles with each function. In Go, it grows by a factor of four, because Go evaluates each body twice.
 
+### Type expressions
+
+- The names of attributes are in NFC, also in the default values. In Go, the defaults keep the name from the source. If that name is not in NFC and the value has the attribute, Go chooses the value or the default at random.
+- `cty.Defaults` and `cty.TypeBuilder` are in `cty`. A program that makes defaults itself uses the builder, which converts each default value to its type. In Go, a program fills the struct `Defaults` with any values.
+- A default value can have marks if a program gives it. Go panics when such defaults apply.
+- `hcl.ext.type_text` gives the name of a capsule type. `TypeString` panics in Go. In both, the text does not say which attributes are optional.
+- If default values contain elements with defaults of their own at many levels, such as `[{}, {}]`, the result can double with each level. This is the same in Go.
+- A value that stands for a type is a capsule with a number, from the table `hcl.ext.TypeValues` of the caller. Two such values are equal if their types are, with their optional attributes.
+
+### `try`, `can` and `convert`
+
+- `hcl.ext.WithFunctions` adds the functions to those of a caller, which chooses their names. In Go, they are values of the type `function.Function`.
+- If the type in a call of `convert` has an error, only the errors of the type are in the result. If the value has errors too, only those of the value are. Go gives both.
+- `try` and `can` look at each part of a result to find something unknown. If each of many nested calls adds a level to the value, the time grows with the square of the number of calls, as for all functions.
+
 ### Templates
 
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.

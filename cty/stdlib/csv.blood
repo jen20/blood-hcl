@@ -1,0 +1,120 @@
+/// Tables from text with values between commas, as RFC 4180 defines it.
+namespace cty.stdlib
+
+/// A line of the text, without the characters that end it.
+@derive(Copy)
+priv struct CsvLine {
+    from: u64,
+    to: u64,
+    /// Whether a newline character ends the line. The last line can have none.
+    ended: bool,
+}
+
+/// A reader of the records in a text. It follows the package `encoding/csv` of Go
+/// with its default options.
+@derive(Copy)
+priv struct CsvReader {
+    /// The start of the next line.
+    at: u64,
+    /// The number of the last line. The first one is 1.
+    line: u64,
+}
+
+/// Reads the next line, or gives none at the end of the text. This counts a line
+/// also at the end.
+priv fn CsvReader.next_line(mut r: CsvReader, text: str) -> Option<CsvLine> {
+    r.line = r.line + 1
+    if r.at >= text.len() { return .None }
+    let from = r.at
+    let found = std.text.find_byte_from(text, from) { c => c == '\n' }
+    let end = found ?? text.len()
+    r.at = if found.is_some() { end + 1 } else { end }
+    let to = if end > from && text.byte(end - 1) == '\r' { end - 1 } else { end }
+    .Some(CsvLine { from, to, ended: found.is_some() })
+}
+
+priv fn csv_error(line: u64, reason: str) -> cty.CallError { cty.CallError.failed("CSV parse error on line $line: $reason") }
+
+priv const BAD_QUOTE: str = "extraneous or missing \" in quoted-field"
+
+/// Reads the next record, or gives none at the end of the text. A record must have
+/// `count` fields, or any number of them if `count` is zero.
+priv fn CsvReader.next_record(mut r: CsvReader, text: str, count: u64) -> Option<Vec<str>> fails { cty.CallError } {
+    let line = r.next_line(text) ?? { return .None }
+    // Empty lines are not records.
+    while line.from == line.to { line = r.next_line(text) ?? { return .None } }
+    let first = r.line
+    let fields: Vec<str> = []
+    while true {
+        let (field, more) = r.next_field(text, mut line)?
+        fields.push(move field)
+        if !more { break }
+    }
+    if count > 0 && fields.len() != count { fail csv_error(first, "wrong number of fields") }
+    .Some(move fields)
+}
+
+/// Reads the field at the start of the line, and moves the line after it. The bool
+/// says if the record has another field.
+priv fn CsvReader.next_field(mut r: CsvReader, text: str, mut line: CsvLine) -> (str, bool) fails { cty.CallError } {
+    if line.from == line.to || text.byte(line.from) != '"' {
+        let from = line.from
+        let at = from
+        while at < line.to && text.byte(at) != ',' {
+            if text.byte(at) == '"' { fail csv_error(r.line, "bare \" in non-quoted-field") }
+            at = at + 1
+        }
+        let more = at < line.to
+        line.from = if more { at + 1 } else { at }
+        return (text[from..at].clone(), more)
+    }
+    line.from = line.from + 1
+    let out = ""
+    // Go counts the lines of a field in this way for a missing quote.
+    let last_line = r.line
+    while true {
+        let at = line.from
+        while at < line.to && text.byte(at) != '"' { at = at + 1 }
+        out.push(text[line.from..at])
+        line.from = at
+        if at == line.to {
+            // The field goes on in the next line.
+            if line.ended { out.push("\n") }
+            line = r.next_line(text) ?? { fail csv_error(last_line, BAD_QUOTE) }
+            if line.ended || line.from < line.to { last_line = last_line + 1 }
+            continue
+        }
+        line.from = at + 1
+        if line.from == line.to { return (move out, false) }
+        let c = text.byte(line.from)
+        line.from = line.from + 1
+        if c == ',' { return (move out, true) }
+        if c != '"' { fail csv_error(r.line, BAD_QUOTE) }
+        out.push("\"")
+    }
+    (move out, false)
+}
+
+/// The names in the first record, in NFC. They must be different.
+priv fn csv_names(text: str) -> Vec<str> fails { cty.CallError, cty.Error } {
+    let r = CsvReader { at: 0, line: 0 }
+    let given = r.next_record(text, 0)? ?? { fail cty.CallError.failed("missing header line") }
+    let names = Vec.with_capacity<str>(given.len())
+    let seen: Map<str, bool> = Map.new()
+    for name in given {
+        let normal = cty.Value.string(name).as_str()?.to_owned()
+        if seen.contains(normal) { fail cty.CallError.failed("duplicate column name ${cty.quoted(normal)}") }
+        seen.insert(normal.clone(), true)
+        names.push(move normal)
+    }
+    names
+}
+
+/// The records after the first one. Each has as many fields as there are names.
+priv fn csv_rows(text: str, count: u64) -> Vec<Vec<str>> fails { cty.CallError } {
+    let r = CsvReader { at: 0, line: 0 }
+    let _ = r.next_record(text, 0)?
+    let rows: Vec<Vec<str>> = []
+    while r.next_record(text, count)? is .Some(row) { rows.push(move row) }
+    rows
+}

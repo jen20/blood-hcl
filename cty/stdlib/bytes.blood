@@ -1,0 +1,157 @@
+/// Values that hold bytes, and functions on them.
+///
+/// Such a value is a capsule, and its bytes are in a [[BufferTable]] of the caller:
+///
+/// ```blood
+/// let table = cty.stdlib.BufferTable.new()
+/// let data = table.add([1, 2, 3])?
+/// let end = cty.call_named(cty.stdlib.ByteFunctions { table }, "bytesslice", [data, offset, length])?
+/// ```
+namespace cty.stdlib
+
+/// The name of the capsule type for bytes.
+pub const BYTES: str = "bytes"
+
+/// The capsule type for bytes.
+pub fn bytes_type() -> cty.Type { .Capsule(BYTES.clone()) }
+
+/// The bytes of all capsules with the type [[bytes_type]].
+///
+/// A function only borrows the table, so it cannot add the bytes of its result.
+/// Therefore each part of a buffer has its own number from the start. A buffer of
+/// `n` bytes takes `(n + 1) * (n + 1)` numbers: one for each offset and length. A
+/// part thus needs no memory, and two capsules are equal if they are the same part
+/// of the same buffer.
+pub struct BufferTable {
+    priv buffers: Vec<Vec<u8>>,
+    /// The first number of each buffer.
+    priv starts: Vec<u64>,
+    /// The first number that no buffer has.
+    priv next: u64,
+}
+
+/// The table has no numbers left for the buffer. The numbers are sufficient for one
+/// buffer of almost 4 GiB, or for a million buffers of 4 MiB.
+@derive(Copy, Eq, Show)
+pub struct TableFull {}
+
+pub fn BufferTable.new() -> BufferTable { BufferTable { buffers: [], starts: [], next: 0 } }
+
+/// Adds a buffer, and gives the value for all of its bytes. Each call makes a
+/// different value, also for the same bytes.
+pub fn BufferTable.add(mut t: BufferTable, move data: Vec<u8>) -> cty.Value from {} fails { TableFull } {
+    let sizes = data.len() + 1
+    if sizes > std.u32.MAX.to_u64() || sizes * sizes > std.u64.MAX - t.next { fail TableFull {} }
+    let start = t.next
+    t.next = start + sizes * sizes
+    let length = data.len()
+    t.buffers.push(move data)
+    t.starts.push(start)
+    cty.Value.capsule(BYTES.clone(), start + length)
+}
+
+/// A part of a buffer in the table.
+@derive(Copy)
+priv struct BufferPart { buffer: u64, offset: u64, length: u64 }
+
+/// The part with this number, if there is one.
+priv fn BufferTable.part(t: BufferTable, id: u64) -> Option<BufferPart> {
+    if id >= t.next { return .None }
+    // The last buffer whose first number is not larger.
+    let low: u64 = 0
+    let high = t.starts.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if t.starts[middle] <= id { low = middle } else { high = middle }
+    }
+    let sizes = t.buffers[low].len() + 1
+    let part = BufferPart { buffer: low, offset: (id - t.starts[low]) / sizes, length: (id - t.starts[low]) % sizes }
+    if part.offset + part.length < sizes { .Some(part) } else { .None }
+}
+
+/// Lends the bytes of a value. A capsule that is not from this table can give the
+/// error `NoSuchElement`, or other bytes of the table.
+pub fn BufferTable.bytes_of(t: BufferTable, v: cty.Value) -> [u8] from { t } fails { cty.Error } {
+    let p = t.part(v.as_capsule(BYTES)?) ?? { fail cty.Error.NoSuchElement }
+    t.buffers[p.buffer][p.offset..p.offset + p.length]
+}
+
+/// The functions [[BytesLen]] and [[BytesSlice]] for the bytes in a table. They are
+/// not in [[Stdlib]], because they need the table.
+@derive(Copy)
+pub struct ByteFunctions { table: view BufferTable }
+
+impl cty.FunctionSet for ByteFunctions {
+    fn list(s: ByteFunctions, mut l: cty.Lookup) {
+        l.add("byteslen", BytesLen { table: s.table })
+        l.add("bytesslice", BytesSlice { table: s.table })
+    }
+}
+
+/// Gives the number of bytes in a value of [[bytes_type]].
+@derive(Copy)
+pub struct BytesLen { table: view BufferTable }
+
+impl cty.Function for BytesLen {
+    fn signature(_f: BytesLen) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the total number of bytes in the given buffer.",
+            parameters: [cty.Parameter { name: "buf", ty: bytes_type(), allow_dynamic: true }],
+        }
+    }
+    fn return_type(_f: BytesLen, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Number }
+    fn run(f: BytesLen, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.number(cty.Number.from_u64(part_of(f.table, args[0])?.length))
+    }
+    fn refine(_f: BytesLen, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[BytesLen]].
+pub fn bytes_len(table: BufferTable, move buf: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(BytesLen { table }, [move buf])? }
+
+/// Gives a part of the bytes, from an offset and with a length. The result uses the
+/// same buffer.
+@derive(Copy)
+pub struct BytesSlice { table: view BufferTable }
+
+impl cty.Function for BytesSlice {
+    fn signature(_f: BytesSlice) -> cty.Signature {
+        cty.Signature {
+            description: "Extracts a subslice from the given buffer.",
+            parameters: [
+                cty.Parameter { name: "buf", ty: bytes_type(), allow_dynamic: true },
+                cty.Parameter { name: "offset", ty: .Number, allow_dynamic: true },
+                cty.Parameter { name: "length", ty: .Number, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: BytesSlice, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { bytes_type() }
+    fn run(f: BytesSlice, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let part = part_of(f.table, args[0])?
+        let offset = byte_count(args[1])?
+        let length = byte_count(args[2])?
+        if offset < 0 || length < 0 { fail cty.CallError.failed("offset and length must be non-negative") }
+        let from = offset.to_u64()
+        let count = length.to_u64()
+        if from > part.length { fail cty.CallError.failed("offset $offset is greater than total buffer length ${part.length}") }
+        if count > part.length - from { fail cty.CallError.failed("offset $offset + length $length is greater than total buffer length ${part.length}") }
+        let sizes = f.table.buffers[part.buffer].len() + 1
+        cty.Value.capsule(BYTES.clone(), f.table.starts[part.buffer] + (part.offset + from) * sizes + count)
+    }
+    fn refine(_f: BytesSlice, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[BytesSlice]].
+pub fn bytes_slice(table: BufferTable, move buf: cty.Value, move offset: cty.Value, move length: cty.Value) -> cty.Value from {} fails { cty.CallError } {
+    cty.call(BytesSlice { table }, [move buf, move offset, move length])?
+}
+
+/// The part for an argument, which is known.
+priv fn part_of(table: BufferTable, v: cty.Value) -> BufferPart fails { cty.CallError, cty.Error } {
+    table.part(v.as_capsule(BYTES)?) ?? { fail cty.CallError.argument(0, "the buffer is not in the table") }
+}
+
+/// A number that fits in 64 bits.
+priv fn byte_count(v: cty.Value) -> i64 fails { cty.CallError, cty.Error } {
+    v.as_number()?.to_i64() ?? { fail cty.CallError.failed("value must be a whole number, between -9223372036854775808 and 9223372036854775807") }
+}

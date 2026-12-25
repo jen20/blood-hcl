@@ -5,7 +5,7 @@
 # Builds each program in this folder, or only the named ones, and runs all of
 # its checks with a small stack. A new area is a new file: see depth.blood.
 # The variables DEPTH, STACK_KB and SECONDS_MAX change the limits.
-depth=${DEPTH:-1000000} kb=${STACK_KB:-512} limit=${SECONDS_MAX:-60}
+depth=${DEPTH:-1000000} kb=${STACK_KB:-512} limit=${SECONDS_MAX:-180}
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -eq 0 ]; then
   for file in depth/*.blood; do

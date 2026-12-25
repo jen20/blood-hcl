@@ -36,43 +36,78 @@ priv fn show_summary(v: ValueSummary) -> str fails { cty.TooManyDigits, cty.Erro
     }
 }
 
+/// Diagnostics, and the number of the first one that is not in the text yet.
+priv struct Shown { items: Vec<Diagnostic>, next: u64 }
+
 /// The diagnostics with their expressions, as the function
-/// evaluationDiagnostics in Go writes them.
+/// evaluationDiagnostics in Go writes them. The details about function calls are
+/// those of callDetails.
 priv fn show_evaluation(d: Diagnostics) -> str fails { cty.TooManyDigits, cty.Error } {
-    let all: Vec<str> = []
-    for x in d.items {
-        let text = show_diagnostics(Diagnostics { items: [x.clone()] })
-        if x.evaluated is .Some(e) {
-            text.push("@${show_range(e.range)}")
-            for v in e.variables { text.push("@${show_traversal(v.traversal)?}=${show_summary(v.value)?}") }
+    if d.items.len() == 0 { return "none" }
+    let out = ""
+    let open: Vec<Shown> = [Shown { items: d.items.clone(), next: 0 }]
+    while (try open.pop()) is .Ok(level) {
+        if level.next == level.items.len() {
+            if open.len() > 0 { out.push("}") }
+            continue
         }
-        all.push(move text)
+        let i = level.next
+        if i > 0 { out.push(";") }
+        let x = level.items[i].clone()
+        open.push(Shown { items: level.items.clone(), next: i + 1 })
+        out.push(show_alone_with_values(x)?)
+        // In Go, the error of `try` has only the text of its causes.
+        if x.call is .Some(.Failed { name, error, causes }) {
+            out.push("@call $name")
+            if error.is_some() || causes.len() > 0 { out.push("!") }
+            if causes.len() > 0 && name != "try" {
+                out.push("{")
+                open.push(Shown { items: causes.clone(), next: 0 })
+            }
+        }
     }
-    if all.len() == 0 { "none" } else { std.text.join(all, ";") }
+    out
+}
+
+priv fn show_alone_with_values(x: Diagnostic) -> str fails { cty.TooManyDigits, cty.Error } {
+    let text = show_diagnostics(Diagnostics { items: [x.clone()] })
+    if x.evaluated is .Some(e) {
+        text.push("@${show_range(e.range)}")
+        for v in e.variables { text.push("@${show_traversal(v.traversal)?}=${show_summary(v.value)?}") }
+    }
+    if x.call is .Some(.Unknown { prefix, name }) { text.push("@unknown $prefix|$name") }
+    text
 }
 
 priv fn show_outcome(o: Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${program_for(o.value.as_view())?}\t${show_evaluation(o.diagnostics)?}" }
 
 /// The fields of a row about an expression, from the ranges to the keyword.
-priv fn show_expression(e: Expression, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } {
+priv fn show_expression(e: Expression, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } { show_expression_with<NoFunctions>(e, ctx, NoFunctions {})? }
+
+priv fn show_expression_with<F: Functions>(e: Expression, ctx: EvalContext, functions: F) -> str fails { cty.TooManyDigits, cty.Error } {
     let uses: Vec<str> = []
     for t in e.variables() { uses.push(show_traversal(t)?) }
     let variables = if uses.len() == 0 { "none" } else { std.text.join(uses, ";") }
     let traversal = if (try e.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
-    "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value(ctx))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
+    "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value_with<F>(ctx, functions))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
 }
 
 priv fn show_optional_traversal(t: Option<Traversal>) -> str fails { cty.TooManyDigits, cty.Error } { if t is .Some(x) { show_traversal(x)? } else { "none" } }
+
+/// The variables that the function evaluationContext in Go adds.
+priv fn inner_variables() -> Map<str, cty.Value> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    let own: Map<str, cty.Value> = Map.new()
+    let _ = own.insert("half", value_of_program("n:0.5")?)
+    let _ = own.insert("inner", cty.Value.string("in"))
+    own
+}
 
 test "expressions, traversals and paths agree with Go" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("hcl/testdata/expressions.tsv")?
         let root = EvalContext.of(fixture_variables(text)?)
         let middle = EvalContext.child(root, Map.new())
-        let own: Map<str, cty.Value> = Map.new()
-        let _ = own.insert("half", value_of_program("n:0.5")?)
-        let _ = own.insert("inner", cty.Value.string("in"))
-        let ctx = middle.child(move own)
+        let ctx = middle.child(inner_variables()?)
         let empty = EvalContext.new()
         let rows: u64 = 0
         let wrong: u64 = 0

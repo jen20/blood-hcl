@@ -34,7 +34,7 @@ test "attributes, ranges, values and diagnostics agree with Go" {
             let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
             assert "${f[2]} $all" == "${f[2]} ${f[5]}"
         }
-        assert rows == 4718
+        assert rows == 4961
     }
 }
 

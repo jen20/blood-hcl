@@ -15,38 +15,108 @@ priv enum EvalStep {
     Prepare(u64),
     /// Takes the results of those nodes from the list, and adds its own.
     Apply(u64),
+    /// Takes the result of the argument before `...` of a call.
+    Expand(u64),
+    /// Takes the results of the arguments of a call, and calls the function.
+    Call(u64),
+    /// Takes the result of an argument that the function asked for, and calls the
+    /// function again.
+    Resume(u64),
+    /// Takes the result of the body of the function that a call uses.
+    Leave(u64),
 }
 
 /// What the evaluation of the nodes shares.
 priv struct Evaluator {
     results: Vec<Found>,
     problems: Problems,
+    /// The calls that wait for something, from the outer ones to the inner ones.
+    calls: Vec<WaitingCall>,
     /// How much work the descriptions of expressions in diagnostics can still
     /// do. Without a limit, many diagnostics about nested expressions need time
     /// that grows with the square of the source.
     budget: u64,
+    /// See [[SUGGESTION_BUDGET]].
+    suggestions: u64,
 }
 
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
 
-/// Evaluates the expression with the variables of a context.
+/// The largest number of bodies of functions that can wait for each other. A
+/// function that calls itself without end must have an error at some point. Until
+/// then, each call can hold a copy of a large value, so the number is small.
+pub const MAX_ACTIVE_CALLS: u64 = 1000
+
+/// Evaluates the expression with the variables of a context, and without
+/// functions.
 ///
 /// After an error, the parts that depend on it are unknown. A diagnostic also
 /// has the variables of the expression that it is about.
-pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET() }
-    let steps: Vec<EvalStep> = [EvalStep.Prepare(e.root)]
+pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} { evaluate<NoFunctions>(e.as_view(), ctx, NoFunctions {}) }
+
+/// Evaluates the expression with variables and functions. See
+/// [[Expression.value]].
+///
+/// If more than [[MAX_ACTIVE_CALLS]] bodies of functions wait for each other,
+/// the evaluation ends with one error, also in an argument of a function such as
+/// `try` that accepts errors. Otherwise, a function that calls itself twice would
+/// go on for almost ever.
+pub fn Expression.value_with<F: Functions>(e: Expression, ctx: EvalContext, functions: F) -> Outcome<cty.Value> from {} { evaluate<F>(e.as_view(), ctx, functions) }
+
+/// See [[Expression.value]].
+pub fn ExpressionView.value(move v: ExpressionView, ctx: EvalContext) -> Outcome<cty.Value> from {} { evaluate<NoFunctions>(v, ctx, NoFunctions {}) }
+
+/// See [[Expression.value_with]].
+pub fn ExpressionView.value_with<F: Functions>(move v: ExpressionView, ctx: EvalContext, functions: F) -> Outcome<cty.Value> from {} { evaluate<F>(v, ctx, functions) }
+
+/// The code that the evaluator goes back to after the body of a function.
+/// `call` is the call of that function.
+@derive(Copy)
+priv struct Caller { e: view Expression, context: view EvalContext, first: u64, within: Option<u64>, call: u64 }
+
+priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> Outcome<cty.Value> from {} {
+    let ev = Evaluator { results: [], problems: Problems { items: [] }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET }
+    let no_variables = EvalContext.new()
+    let scope = new_scope(ctx)
+    let callers: Vec<Caller> = []
+    let e: view Expression = root.of
+    let within: Option<u64> = .None
+    let steps: Vec<EvalStep> = [EvalStep.Prepare(root.node)]
     while (try steps.pop()) is .Ok(step) {
+        let body: Option<u64> = .None
+        let call: u64 = 0
         match step {
-            .Prepare(node) => {
+            .Prepare(node) => if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, e, scope, mut steps, f, node, within) } else {
                 steps.push(EvalStep.Apply(node))
                 prepare(e, node, mut steps)
             },
             .Apply(node) => {
-                let found = apply(mut ev, e, ctx, node)
+                let found = apply(mut ev, e, scope, node)
                 ev.results.push(move found)
             },
+            .Expand(node) => apply_expansion<F>(mut ev, e, scope, mut steps, f, node, within),
+            .Call(node) => { call = node; body = apply_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
+            .Resume(node) => { call = node; body = resume_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
+            .Leave(node) => {
+                let Caller { e: e2, context, first, within: within2, .. } = callers.pop() ?? { break }
+                e = e2
+                within = within2
+                scope.context = context
+                scope.first = first
+                leave_body(mut ev, e, mut scope, node)
+            },
         }
+        let .Some(id) = body else { continue }
+        // The caller made sure that the function has this body.
+        let .Some(entered) = F.body(f, id) else { continue }
+        callers.push(Caller { e, context: scope.context, first: scope.first, within, call })
+        if callers.len() > MAX_ACTIVE_CALLS { return too_many_calls(callers[0].e, callers[0].call, e, call) }
+        steps.push(EvalStep.Leave(call))
+        steps.push(EvalStep.Prepare(entered.expression.node))
+        e = entered.expression.of
+        within = .Some(id)
+        scope.context = if entered.variables is .Some(c) { c } else { no_variables }
+        scope.first = scope.added.len() - 1
     }
     let Found { value, problems } = pop_result(mut ev)
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
@@ -60,11 +130,13 @@ priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
         .Unary { operand, .. } => steps.push(EvalStep.Prepare(operand)),
         .Binary { left, right, .. } => { steps.push(EvalStep.Prepare(right)); steps.push(EvalStep.Prepare(left)) },
         .Conditional { condition, yes, no } => { steps.push(EvalStep.Prepare(no)); steps.push(EvalStep.Prepare(yes)); steps.push(EvalStep.Prepare(condition)) },
+        // prepare_call does this.
+        .Call(_) => (),
     }
 }
 
 /// Makes the result of a node from the results of the nodes that it needs.
-priv fn apply(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> Found from {} {
+priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Found from {} {
     match e.nodes[node].kind {
         .Literal(v) => Found { value: v.clone(), problems: 0 },
         .SyntaxError { first, end } => {
@@ -72,10 +144,12 @@ priv fn apply(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> 
             for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
             Found { value: cty.Value.unknown(.Dynamic), problems }
         },
-        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, ctx, node),
-        .Unary { op, operand, .. } => apply_unary_node(mut ev, e, ctx, node, op, operand),
-        .Binary { op, left, right } => apply_binary_node(mut ev, e, ctx, node, op, left, right),
-        .Conditional { condition, yes, no } => apply_conditional(mut ev, e, ctx, node, condition, yes, no),
+        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, scope, node),
+        .Unary { op, operand, .. } => apply_unary_node(mut ev, e, scope, node, op, operand),
+        .Binary { op, left, right } => apply_binary_node(mut ev, e, scope, node, op, left, right),
+        .Conditional { condition, yes, no } => apply_conditional(mut ev, e, scope, node, condition, yes, no),
+        // apply_call does this.
+        .Call(_) => Found { value: cty.Value.unknown(.Dynamic), problems: 0 },
     }
 }
 
@@ -84,28 +158,28 @@ priv fn pop_result(mut ev: Evaluator) -> Found from {} { ev.results.pop() ?? Fou
 
 /// Makes a diagnostic about `about`, with the variables in it, and gives its
 /// number. The context is the source of the node `around`.
-priv fn problem_about(mut ev: Evaluator, e: Expression, ctx: EvalContext, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
+priv fn problem_about(mut ev: Evaluator, e: Expression, scope: Scope, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
     let Problem { summary, detail } = move problem
     let context: Option<Range> = if around is .Some(n) { .Some(node_range(e, n)) } else { .None }
-    let evaluated = describe_expression(e, ctx, about, mut ev.budget)
+    let evaluated = describe_expression(e, scope, about, mut ev.budget)
     new_problem(mut ev.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(subject.in_file(e.filename)), context, evaluated: .Some(evaluated) })
 }
 
 /// The expression at a node and the values of the variables in it.
-priv fn describe_expression(e: Expression, ctx: EvalContext, node: u64, mut budget: u64) -> EvaluatedExpression from {} {
+priv fn describe_expression(e: Expression, scope: Scope, node: u64, mut budget: u64) -> EvaluatedExpression from {} {
     let variables: Vec<EvaluatedVariable> = []
     for i in variable_nodes(e, node, mut budget) {
         if budget == 0 { break }
         let .Some(traversal) = variable_of(e, i) else { continue }
-        let .Some(value) = summary_at(ctx, traversal, mut budget) else { continue }
+        let .Some(value) = summary_at(scope, traversal, mut budget) else { continue }
         variables.push(EvaluatedVariable { traversal, value })
     }
     EvaluatedExpression { range: node_range(e, node), variables: move variables }
 }
 
 /// The summary of the value of a variable, or none if it has an error.
-priv fn summary_at(ctx: EvalContext, t: Traversal, mut budget: u64) -> Option<ValueSummary> from {} {
-    let .Some(root) = ctx.variable(t.root) else { return .None }
+priv fn summary_at(scope: Scope, t: Traversal, mut budget: u64) -> Option<ValueSummary> from {} {
+    let .Some(root) = find_variable(scope, t.root) else { return .None }
     let unknown = cty.Value.unknown(.Dynamic)
     let marks = cty.Marks.new()
     let end = follow(root.as_view(), t.steps, unknown.as_view(), mut marks) catch { FailedStep { .. } => { return .None } }

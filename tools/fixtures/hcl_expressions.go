@@ -105,7 +105,7 @@ func evaluationDiagnostics(diags hcl.Diagnostics) string {
 				}
 			}
 		}
-		list = append(list, text)
+		list = append(list, text+callDetails(d))
 	}
 	return joined(list)
 }
@@ -224,6 +224,9 @@ func hclExpressions(w *bufio.Writer) error {
 		kind, scope := "value", ctx
 		if i%9 == 8 {
 			kind, scope = "alone", nil
+		}
+		if hasLostCall(e) {
+			continue
 		}
 		if text, ok := expressionText(e, scope); ok {
 			line(kind, position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), diagnostics(diags), text)

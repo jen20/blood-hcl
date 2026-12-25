@@ -43,13 +43,14 @@ func diagnostics(diags hcl.Diagnostics) string {
 }
 
 // constant gives the source of an expression and its value without variables,
-// or false if blood-hcl does not have all the kinds of expressions in it.
+// or false if blood-hcl cannot read it in the same way.
 func constant(e hclsyntax.Expression) (string, bool) {
-	ok := true
+	ok := !hasLostCall(e)
 	_ = hclsyntax.VisitAll(e, func(node hclsyntax.Node) hcl.Diagnostics {
 		switch node.(type) {
 		case *hclsyntax.ParenthesesExpr, *hclsyntax.LiteralValueExpr, *hclsyntax.UnaryOpExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.ConditionalExpr,
-			*hclsyntax.ScopeTraversalExpr, *hclsyntax.RelativeTraversalExpr, *hclsyntax.IndexExpr, *hclsyntax.ExprSyntaxError:
+			*hclsyntax.ScopeTraversalExpr, *hclsyntax.RelativeTraversalExpr, *hclsyntax.IndexExpr, *hclsyntax.ExprSyntaxError,
+			*hclsyntax.FunctionCallExpr:
 		default:
 			ok = false
 		}
@@ -137,7 +138,7 @@ func hclAttributes(w *bufio.Writer) error {
 }
 
 // supported reports whether the parser of blood-hcl can read all parts of the
-// source. It cannot read a template, a collection, a splat or a call yet.
+// source. It cannot read a template, a collection or a splat yet.
 func supported(source []byte) bool {
 	tokens, _ := hclsyntax.LexConfig(source, "", hcl.InitialPos)
 	tokens = slices.DeleteFunc(tokens, func(t hclsyntax.Token) bool {
@@ -173,10 +174,6 @@ func supported(source []byte) bool {
 			}
 		case hclsyntax.TokenStar:
 			if before == hclsyntax.TokenDot || before == hclsyntax.TokenOBrack {
-				return false
-			}
-		case hclsyntax.TokenOParen, hclsyntax.TokenDoubleColon:
-			if before == hclsyntax.TokenIdent {
 				return false
 			}
 		}

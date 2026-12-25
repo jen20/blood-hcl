@@ -27,7 +27,7 @@ priv fn prepare_chain(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
     if !(e.nodes[at].kind is .Variable { .. }) { steps.push(EvalStep.Prepare(at)) }
 }
 
-priv fn apply_chain(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> Found from {} {
+priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Found from {} {
     // The nodes with steps, from the last one to the first one.
     let links: Vec<u64> = []
     let keys: Vec<Found> = []
@@ -40,28 +40,28 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u6
     let .Variable { name, name_span, steps } = e.nodes[start].kind else {
         let base = pop_result(mut ev)
         if links.len() == 0 { return base }
-        return follow_links(mut ev, e, ctx, links, keys, base.value, base.problems)
+        return follow_links(mut ev, e, scope, links, keys, base.value, base.problems)
     }
-    let .Some(root) = ctx.variable(name) else {
-        let problems = problem_about(mut ev, e, ctx, start, unknown_variable(ctx, name), name_span, .None)
-        return follow_links(mut ev, e, ctx, links, keys, cty.Value.unknown(.Dynamic), problems)
+    let .Some(root) = find_variable(scope, name) else {
+        let problems = problem_about(mut ev, e, scope, start, unknown_variable(scope, name, mut ev.suggestions), name_span, .None)
+        return follow_links(mut ev, e, scope, links, keys, cty.Value.unknown(.Dynamic), problems)
     }
     links.push(start)
-    follow_links(mut ev, e, ctx, links, keys, root, 0)
+    follow_links(mut ev, e, scope, links, keys, root, 0)
 }
 
 /// Follows the steps of the nodes from a value, and copies the value at the end.
-priv fn follow_links(mut ev: Evaluator, e: Expression, ctx: EvalContext, links: [u64], keys: [Found], base: cty.Value, before: u64) -> Found from {} {
+priv fn follow_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], base: cty.Value, before: u64) -> Found from {} {
     let unknown = cty.Value.unknown(.Dynamic)
     let marks = cty.Marks.new()
     let problems = before
-    let end = end_of_links(mut ev, e, ctx, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems)
+    let end = end_of_links(mut ev, e, scope, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems)
     Found { value: end.to_value().with_marks(move marks), problems }
 }
 
 /// Lends the value at the end of the steps. After an error, the value is
 /// `unknown`, and the steps after it go on from there.
-priv fn end_of_links(mut ev: Evaluator, e: Expression, ctx: EvalContext, links: [u64], keys: [Found], move base: cty.ValueView, move unknown: cty.ValueView, mut marks: cty.Marks, mut problems: u64) -> cty.ValueView from { base, unknown } {
+priv fn end_of_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move base: cty.ValueView, move unknown: cty.ValueView, mut marks: cty.Marks, mut problems: u64) -> cty.ValueView from { base, unknown } {
     let at = base
     let next_key = keys.len()
     for n in 0..links.len() {
@@ -90,7 +90,7 @@ priv fn end_of_links(mut ev: Evaluator, e: Expression, ctx: EvalContext, links: 
         if move failed is .Some(f) {
             let (problem, span) = f
             marks = cty.Marks.new()
-            let found = problem_about(mut ev, e, ctx, link, problem, span, .None)
+            let found = problem_about(mut ev, e, scope, link, problem, span, .None)
             problems = join_problems(mut ev.problems, problems, found)
         }
     }

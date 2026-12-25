@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects and tuples of `cty` exist. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects, tuples and marks of `cty` exist. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -35,6 +35,15 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, ob
 - The contents of a null value, an unknown value or a value of a different type give an error. Go panics.
 - An index that is negative, not a whole number or too large gives an error, and so does an attribute that the object does not have. Go panics. As in Go, a key that a map does not have gives a null value.
 - The length of an unknown object, or of a value that has no length, gives an error. Go panics.
+
+### Marks
+
+- A mark is a string. In Go, it can be any value that can be the key of a Go map.
+- A read of an element, such as `Value.index`, lends the element without a copy, and adds the marks of the collection and of the key to a set that the caller passes. In Go, the element itself has these marks.
+- The contents, the number of elements and the elements by place of a marked value give the error `Marked`. Go panics.
+- `Value.rewrite_marks` takes one function, which cannot fail. Go takes a list of functions that can fail. The function sees only the marks that the value had before. In Go, if the function replaces a mark with a second mark that the value also has, the order of the marks decides if the second mark goes too, and that order is random.
+- There is no type for a set of paths, such as `PathSet` in Go.
+- The names in a path are in NFC. In Go, a path with a name that is not in NFC never matches an attribute.
 
 ## License
 

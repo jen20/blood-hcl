@@ -55,6 +55,8 @@ Blood stops the program if a shift of a `BigInt` is too large, so no operation s
 
 A capsule holds a type name and a `u64`. The number is an index into a table that the caller owns. A mark is a string.
 
+A borrowed value is only a reference, so it cannot hold marks that come from both a collection and its key. A read of an element therefore adds these marks to a set that the caller passes, and the caller puts them on the final result. The compiler rejects a read without such a set, so a caller always sees that there can be marks. A borrowed value that owns its marks does not work: Blood 0.0.22 cannot put it in a `Vec`, and an evaluator without recursion needs that.
+
 ### Decoding
 
 There are two ways to decode: `@derive(hcl.Decode)` for structs, and specifications that a program builds at run time. Both use one decoder.

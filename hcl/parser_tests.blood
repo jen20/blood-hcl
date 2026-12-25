@@ -1,0 +1,75 @@
+namespace hcl
+
+/// The value of a literal, as the fixture program writes it.
+priv fn show_value(v: cty.Value) -> str fails { cty.Error, cty.TooManyDigits } {
+    if v.is_null() { return "null" }
+    if !v.is_known() { return "unknown ${v.type_of()}" }
+    if v.type_of() is .Bool { return "${v.as_bool()?}" }
+    v.as_number()?.to_text()?
+}
+
+test "attributes, ranges, values and diagnostics agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/attributes.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[2])?
+            rows = rows + 1
+            if f[0] == "expression" {
+                let result = parse_expression(src, "f", read_pos(f[1]))
+                assert "${f[2]} ${show_diagnostics(result.diagnostics)}" == "${f[2]} ${f[3]}"
+                let e = result.value
+                assert "${f[2]} ${show_range(e.range())} ${show_value(e.value().value)?}" == "${f[2]} ${f[4]}"
+                continue
+            }
+            let result = parse_at(src, "f", read_pos(f[1]))
+            assert "${f[2]} ${show_diagnostics(result.diagnostics)}" == "${f[2]} ${f[3]}"
+            let body = result.value
+            assert "${f[2]} ${show_range(body.range())} ${show_range(body.end_range())}" == "${f[2]} ${f[4]}"
+            let list: Vec<str> = []
+            for a in body.attributes() {
+                let ranges = [a.range(), a.name_range(), a.equals_range(), a.expression().range()]
+                list.push("${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value().value)?}")
+            }
+            let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
+            assert "${f[2]} $all" == "${f[2]} ${f[5]}"
+        }
+        assert rows == 2489
+    }
+}
+
+test "a caller gets the value of an attribute from bytes" {
+    let body = parse(b"a = 1\nb = (true)\n", "main.hcl").get()?
+    let .Some(a) = body.attribute("a") else { fail cty.Error.NoSuchElement }
+    assert a.value().get()? == cty.Value.number(cty.Number.from_i64(1))
+    let .Some(b) = body.attribute("b") else { fail cty.Error.NoSuchElement }
+    assert b.value().get()? == cty.Value.bool(true)
+    assert body.attribute("c").is_none()
+}
+
+test "bad input gives diagnostics and the parts that are good" {
+    let result = parse(b"a = \nb = 2\nb = 3", "main.hcl")
+    assert result.diagnostics.has_errors()
+    assert result.value.attributes().len() == 2
+    assert "${result.diagnostics.items[1].subject ?? { fail cty.Error.Null }}" == "main.hcl:3,1-2"
+    assert "${result.diagnostics}".starts_with("main.hcl:1,5-2,1: Invalid expression; ")
+    assert "${result.diagnostics}".ends_with(", and 1 other diagnostic(s)")
+    let .Err(all) = try result.get() else { fail cty.Error.Null }
+    assert all.items.len() == 2
+}
+
+test "a block or another expression that is not supported yet is an error" {
+    let result = parse(b"a \"b\" {\n  c = 1\n}\nd = 4\n", "f")
+    assert show_diagnostics(result.diagnostics) == "Unsupported block@1:1:0-1:2:1@none"
+    assert result.value.attributes().len() == 1
+    let result = parse(b"a = \"b${\"\n\"}\"\nd = 4\n", "f")
+    assert result.diagnostics.has_errors()
+    assert result.value.attributes().len() == 2
+}
+
+test "warnings do not make get fail" {
+    let warning = Diagnostic { severity: .Warning, summary: "s", detail: "d", subject: .None, context: .None }
+    assert "$warning" == "s; d"
+    assert Outcome { value: 1u64, diagnostics: Diagnostics { items: [move warning] } }.get()? == 1
+    assert "${Diagnostics.new()}" == "no diagnostics"
+}

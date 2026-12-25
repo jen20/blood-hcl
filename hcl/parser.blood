@@ -1,0 +1,153 @@
+/// The parser of the native syntax: what the parsers of bodies and of
+/// expressions share, and the functions that start them.
+namespace hcl
+
+/// The tokens and the state of the parser.
+///
+/// No function of the parser calls itself for nested source, directly or
+/// through others. The parser of expressions keeps its pending work in a `Vec`.
+priv struct Parser {
+    src: [u8],
+    filename: str,
+    tokens: Vec<Token>,
+    /// The next token to read.
+    next: u64,
+    /// Whether newlines are tokens, for each construct around the next token
+    /// that sets it. In parentheses, for example, they are only space.
+    newlines: Vec<bool>,
+    /// Whether the parser skipped tokens after an error. If so, it leaves out
+    /// errors about unexpected tokens, because the place where it went on can
+    /// be a wrong one.
+    recovery: bool,
+    diagnostics: Diagnostics,
+    /// The nodes of the current expression.
+    nodes: Vec<Node>,
+}
+
+/// Parses a configuration. If there are errors, the body has the parts that
+/// could be read.
+///
+/// The diagnostics use the file name. The function does not open a file.
+pub fn parse(src: [u8], filename: str) -> Outcome<Body> from {} { parse_at(src, filename, .initial()) }
+
+/// Parses a configuration that is a part of a larger file. `start` is the
+/// position of its first byte.
+pub fn parse_at(src: [u8], filename: str, start: Pos) -> Outcome<Body> from {} {
+    let p = parser(src, filename, start)
+    let value = parse_body(mut p)
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+/// Parses an expression alone. `start` is the position of its first byte.
+/// Newlines are only space, as they are in parentheses.
+pub fn parse_expression(src: [u8], filename: str, start: Pos) -> Outcome<Expression> from {} {
+    let p = parser(src, filename, start)
+    p.newlines.push(false)
+    let value = read_expression(mut p)
+    let after = peek(p)
+    if after.kind != .EOF && !p.recovery {
+        report(mut p, "Extra characters after expression", "The expression is complete, but there is more after it.", after.span)
+    }
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } {
+    let Outcome { value: tokens, diagnostics } = lex(src, filename, start)
+    Parser { src, filename: filename.clone(), tokens: move tokens, next: 0, newlines: [true], recovery: false, diagnostics: move diagnostics, nodes: [] }
+}
+
+/// The next token that is not a comment, and the index of the token after it.
+/// After the end, this gives the last token, which is the end of the source.
+priv fn next_token(p: Parser) -> (Token, u64) {
+    let newlines = p.newlines[p.newlines.len() - 1]
+    for i in p.next..p.tokens.len() {
+        let t = p.tokens[i]
+        if t.kind == .Newline && !newlines { continue }
+        if t.kind == .Comment {
+            // The newline at the end of a comment also ends a definition. As
+            // in Go, the token for it has the range of the comment.
+            if !newlines || !t.bytes(p.src).ends_with(b"\n") { continue }
+            return (Token { kind: .Newline, ..t }, i + 1)
+        }
+        return (t, i + 1)
+    }
+    (p.tokens[p.tokens.len() - 1], p.tokens.len())
+}
+
+priv fn peek(p: Parser) -> Token {
+    let (t, _) = next_token(p)
+    t
+}
+
+priv fn read(mut p: Parser) -> Token {
+    let (t, next) = next_token(p)
+    p.next = next
+    t
+}
+
+/// The span of the last token that was read, or of the first one.
+priv fn previous_span(p: Parser) -> Span { if p.next == 0 { peek(p).span } else { p.tokens[p.next - 1].span } }
+
+/// The text of an identifier.
+priv fn text_of(p: Parser, t: Token) -> str { std.text.from_utf8_lossy(t.bytes(p.src)) }
+
+priv fn report(mut p: Parser, summary: str, detail: str, subject: Span) { report_in(mut p, summary, detail, subject, .None) }
+
+priv fn report_in(mut p: Parser, summary: str, detail: str, subject: Span, context: Option<Span>) {
+    let filename = p.filename.clone()
+    let around: Option<Range> = match context { .Some(s) => .Some(s.in_file(filename)), .None => .None }
+    p.diagnostics.items.push(Diagnostic { severity: .Error, summary: summary.clone(), detail: detail.clone(), subject: .Some(subject.in_file(filename)), context: move around })
+}
+
+/// The bracket that a bracket opens or closes, or none for another token.
+priv fn opposite(kind: TokenKind) -> Option<TokenKind> {
+    match kind {
+        .OBrace => .Some(.CBrace), .CBrace => .Some(.OBrace),
+        .OBrack => .Some(.CBrack), .CBrack => .Some(.OBrack),
+        .OParen => .Some(.CParen), .CParen => .Some(.OParen),
+        .OQuote => .Some(.CQuote), .CQuote => .Some(.OQuote),
+        .OHeredoc => .Some(.CHeredoc), .CHeredoc => .Some(.OHeredoc),
+        .TemplateInterp | .TemplateControl => .Some(.TemplateSeqEnd),
+        .TemplateSeqEnd => .Some(.TemplateInterp),
+        _ => .None,
+    }
+}
+
+/// Reads up to and including the closing bracket `end` of the current
+/// construct, or up to the end of the source.
+priv fn recover(mut p: Parser, end: TokenKind) {
+    p.recovery = true
+    let start = opposite(end)
+    let depth: u64 = 0
+    while true {
+        let t = read(mut p)
+        if t.kind == .EOF { return }
+        if t.kind == end {
+            if depth == 0 { return }
+            depth = depth - 1
+        } else if start is .Some(open) && (t.kind == open || open == .TemplateInterp && t.kind == .TemplateControl) {
+            depth = depth + 1
+        }
+    }
+}
+
+/// Reads up to and including the newline at the end of an item of a body. The
+/// newlines in brackets do not count.
+priv fn recover_after_item(mut p: Parser) {
+    p.recovery = true
+    let open: Vec<TokenKind> = []
+    while true {
+        let t = read(mut p)
+        match t.kind {
+            .EOF => return,
+            .Newline => if open.len() == 0 { return },
+            .OBrace | .OBrack | .OParen | .OQuote | .OHeredoc | .TemplateInterp => open.push(t.kind),
+            .TemplateControl => open.push(TokenKind.TemplateInterp),
+            .CBrace | .CBrack | .CParen | .CQuote | .CHeredoc | .TemplateSeqEnd => {
+                // A bracket that was not closed does not count any more.
+                while (try open.pop()) is .Ok(last) { if opposite(t.kind) == .Some(last) { break } }
+            },
+            _ => (),
+        }
+    }
+}

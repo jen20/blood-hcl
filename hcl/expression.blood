@@ -1,0 +1,39 @@
+/// Expressions: the syntax tree and its evaluation.
+namespace hcl
+
+/// The expression of an attribute, or one that [[parse_expression]] reads.
+///
+/// The nodes of the tree are in one `Vec`, and a node names another one by its
+/// index. The parser adds a node after the nodes in it, so each index in a node
+/// is less than the index of that node. A nested expression thus needs no
+/// recursion to copy, compare or release.
+pub struct Expression { priv filename: str, priv nodes: Vec<Node>, priv root: u64 }
+
+priv struct Node { span: Span, kind: NodeKind }
+
+priv enum NodeKind {
+    /// A value that the source gives, or a placeholder for one that has an
+    /// error.
+    Literal(cty.Value),
+    /// An expression in parentheses. The span includes them.
+    Parentheses { inner: u64 },
+}
+
+/// The source of the expression.
+pub fn Expression.range(e: Expression) -> Range { e.nodes[e.root].span.in_file(e.filename) }
+
+/// Evaluates the expression without variables and functions.
+///
+/// After a syntax error, the parts that could not be read are unknown.
+pub fn Expression.value(e: Expression) -> Outcome<cty.Value> from {} {
+    let steps: Vec<u64> = [e.root]
+    let values: Vec<cty.Value> = []
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        match e.nodes[step].kind {
+            .Literal(v) => values.push(v.clone()),
+            .Parentheses { inner } => steps.push(inner),
+        }
+    }
+    Outcome { value: values.pop() ?? cty.Value.unknown(.Dynamic), diagnostics: .new() }
+}

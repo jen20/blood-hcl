@@ -47,6 +47,8 @@ Types and contents are enums that hold nested types and contents directly or in 
 
 The elements of a set are a `Vec` in the order of `go-cty`, without equal elements. For most types, that order comes from a text that `go-cty` makes for each element, and from the CRC-32 of this text. The set keeps the CRC-32 of each element to find one quickly. It also keeps the CRC-32 and the length of its own text. The CRC-32 of a joined text follows from those of its parts, so a set in a set needs no second look at its elements. Without this, a value with many levels of sets would need time for the square of the number of levels.
 
+The hash of Go uses only ten digits of a number, and anyone can make many texts with the same CRC-32. Go compares each new element with all others that have its hash, so a small input can use much time. Here, elements that share a hash also get a key: 64 bits of the BLAKE3 hash of a text that is the same only for equal elements. The keys find an equal element, but they do not change the order. A set of paths finds its members by the same kind of key.
+
 Go compares two sets in both directions, so its time doubles for each level of sets in sets. One direction is sufficient for sets with the same number of elements, because no two elements of a set are equal.
 
 ### Numbers

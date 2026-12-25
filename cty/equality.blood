@@ -208,7 +208,9 @@ priv fn start_search(a: Data, b: Data, mut searches: Vec<SetSearch>, base: u64) 
     if has_unknown(items) || has_unknown(others) { return .Some(.Unknown) }
     if items.len() != others.len() { return .Some(.Different) }
     if items.len() == 0 { return .Some(.Equal) }
-    let candidate = first_slot(other_slots, slots.all[0].digest.crc)
+    // Equal elements have the same hash and key, so equal sets have equal slots.
+    for i in 0..slots.all.len() { if !same_slot(slots.all[i], other_slots.all[i]) { return .Some(.Different) } }
+    let candidate = first_slot(other_slots, slots.all[0].digest.crc, slots.all[0].key)
     searches.push(SetSearch { items, slots, others, other_slots, element: 0, candidate, base })
     .None
 }
@@ -220,7 +222,7 @@ priv fn try_candidate(mut searches: Vec<SetSearch>, mut pairs: Vec<DataPair>) ->
     let element = s.slots.all[s.element]
     if s.candidate < s.other_slots.all.len() {
         let other = s.other_slots.all[s.candidate]
-        if other.digest.crc == element.digest.crc {
+        if same_slot(other, element) {
             pairs.push(DataPair { a: s.items[element.at], b: s.others[other.at] })
             return true
         }
@@ -244,7 +246,7 @@ priv fn compare_contents(a: Data, b: Data) -> Verdict {
             let next = searches[last].element + 1
             if next == searches[last].slots.all.len() { let _ = searches.pop() ?? { break }; continue }
             searches[last].element = next
-            searches[last].candidate = first_slot(searches[last].other_slots, searches[last].slots.all[next].digest.crc)
+            searches[last].candidate = first_slot(searches[last].other_slots, searches[last].slots.all[next].digest.crc, searches[last].slots.all[next].key)
             if !try_candidate(mut searches, mut pairs) { result = .Some(.Different) }
         } else {
             let pair = pairs.pop() ?? { break }

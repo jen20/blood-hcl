@@ -51,7 +51,7 @@ pub fn ValueSet.value_at(s: ValueSet, i: u64) -> ValueView from { s } fails { Er
 /// element.
 pub fn ValueSet.contains(s: ValueSet, v: Value) -> bool fails { Error } {
     check_member(s.ty, v)?
-    find_slot(s.items, s.slots, data_digest(s.ty, v.data), v.data).is_some()
+    find_slot(s.ty, s.items, s.slots, data_digest(s.ty, v.data), v.data).is_some()
 }
 
 /// Adds the value, if the set has no equal one. The value must have the type of
@@ -59,14 +59,14 @@ pub fn ValueSet.contains(s: ValueSet, v: Value) -> bool fails { Error } {
 pub fn ValueSet.insert(mut s: ValueSet, move v: Value) fails { Error } {
     check_member(s.ty, v)?
     let digest = data_digest(s.ty, v.data)
-    if find_slot(s.items, s.slots, digest, v.data).is_some() { return }
+    if find_slot(s.ty, s.items, s.slots, digest, v.data).is_some() { return }
     let at = place_for(s, digest, v.data)
     for slot in mut s.slots.all { if slot.at >= at { slot.at = slot.at + 1 } }
-    let last = first_slot(s.slots, digest.crc)
-    while last < s.slots.all.len() && s.slots.all[last].digest.crc == digest.crc { last = last + 1 }
-    s.slots.all.insert(last, Slot { digest, at }) ?? {}
+    let i = first_slot(s.slots, digest.crc, 0)
+    s.slots.all.insert(i, Slot { digest, key: 0, at }) ?? {}
     let Value { data, .. } = move v
     s.items.insert(at, move data) ?? {}
+    if update_keys(s.ty, s.items, mut s.slots.all) { s.slots.all.sort_by { a, b => slot_order(a, b) } }
 }
 
 /// The place for a new element, which is after all elements that are not
@@ -89,11 +89,12 @@ priv fn place_for(s: ValueSet, digest: Digest, data: Data) -> u64 {
 /// of the elements and no marks.
 pub fn ValueSet.remove(mut s: ValueSet, v: Value) fails { Error } {
     check_member(s.ty, v)?
-    let .Some(i) = find_slot(s.items, s.slots, data_digest(s.ty, v.data), v.data) else { return }
+    let .Some(i) = find_slot(s.ty, s.items, s.slots, data_digest(s.ty, v.data), v.data) else { return }
     let at = s.slots.all[i].at
     let _ = s.slots.all.try_remove(i)
     let _ = s.items.try_remove(at)
     for slot in mut s.slots.all { if slot.at > at { slot.at = slot.at - 1 } }
+    let _ = update_keys(s.ty, s.items, mut s.slots.all)
 }
 
 /// The elements of `s` that are in the other set, or those that are not.
@@ -102,7 +103,7 @@ priv fn filtered(s: ValueSet, other: ValueSet, present: bool) -> ValueSet fails 
     let kept: Vec<Slot> = []
     let is_kept = Vec.filled(s.items.len(), false)
     for slot in s.slots.all {
-        if find_slot(other.items, other.slots, slot.digest, s.items[slot.at]).is_some() == present {
+        if find_slot(s.ty, other.items, other.slots, slot.digest, s.items[slot.at]).is_some() == present {
             is_kept[slot.at] = true
             kept.push(slot)
         }
@@ -114,6 +115,7 @@ priv fn filtered(s: ValueSet, other: ValueSet, present: bool) -> ValueSet fails 
         if is_kept[i] { items.push(s.items[i].clone()) }
     }
     for slot in mut kept { slot.at = places[slot.at] }
+    let _ = update_keys(s.ty, items, mut kept)
     ValueSet { ty: s.ty.clone(), items: move items, slots: Slots { all: move kept } }
 }
 

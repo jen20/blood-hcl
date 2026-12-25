@@ -2,10 +2,10 @@ namespace cty
 
 priv fn value_set_text(move s: ValueSet) -> str fails { TooManyDigits, Error } { program_for(s.into_value().as_view())? }
 
-/// Compares the rows of one kind in sets.tsv with the results of the type
+/// Compares the rows of one kind with the results of the type
 /// ValueSet of go-cty.
-priv fn compare_value_sets(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
-    let text = std.sys.Fs.read_text("cty/testdata/sets.tsv")?
+priv fn compare_value_sets(file: str, kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -40,8 +40,13 @@ priv fn compare_value_sets(kind: str, least: u64) needs { std.sys.Fs, std.test.A
     assert rows >= least
 }
 
-test "value sets match go-cty: operations on two sets" { provide { std.sys.Host } { compare_value_sets("combine", 140)? } }
-test "value sets match go-cty: single changes" { provide { std.sys.Host } { compare_value_sets("change", 140)? } }
+test "value sets match go-cty: operations on two sets" { provide { std.sys.Host } { compare_value_sets("sets.tsv", "combine", 140)? } }
+test "value sets match go-cty: single changes" { provide { std.sys.Host } { compare_value_sets("sets.tsv", "change", 140)? } }
+
+test "value sets match go-cty: elements with the same hash" { provide { std.sys.Host } {
+    compare_value_sets("set_operations.tsv", "combine", 80)?
+    compare_value_sets("set_operations.tsv", "change", 80)?
+} }
 
 test "a value set refuses values that it cannot hold" {
     let s = ValueSet.new(.String)

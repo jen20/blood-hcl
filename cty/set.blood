@@ -1,35 +1,71 @@
 /// Sets.
 namespace cty
 
-/// An element of a set: the digest of its text, and its place.
+/// An element of a set: the digest of its text, its key, and its place. Only
+/// elements that share their hash with others have a [[member_key]], because it
+/// takes time. For all others, the key is zero.
 @derive(Copy)
-priv struct Slot { digest: Digest, at: u64 }
+priv struct Slot { digest: Digest, key: u64, at: u64 }
 
-/// The elements of a set in the order of their hashes. Elements with the same
-/// hash are in the order in which they came into the set, as in go-cty.
+/// The elements of a set in the order of their hashes, and then of their keys.
+/// Go keeps elements with the same hash in a list, and compares each new one with
+/// all of them. A few digits of input per element can make that very slow.
 priv struct Slots { all: Vec<Slot> }
 
 /// The slots follow from the elements, so they make no difference for `==`.
 impl std.Eq for Slots { fn eq(_a: Slots, _b: Slots) -> bool { true } }
 
-/// The first slot whose hash is not less than `crc`.
-priv fn first_slot(slots: Slots, crc: u32) -> u64 {
+/// The first slot whose hash and key are not less than these.
+priv fn first_slot(slots: Slots, crc: u32, key: u64) -> u64 {
     let from: u64 = 0
     let to = slots.all.len()
     while from < to {
         let at = from + (to - from) / 2
-        if slots.all[at].digest.crc < crc { from = at + 1 } else { to = at }
+        let s = slots.all[at]
+        if s.digest.crc < crc || s.digest.crc == crc && s.key < key { from = at + 1 } else { to = at }
     }
     from
 }
 
+priv fn same_slot(a: Slot, b: Slot) -> bool { a.digest.crc == b.digest.crc && a.key == b.key }
+
+/// Whether the slot at `i` has the same hash as the one before or after it.
+priv fn shares_hash(all: [Slot], i: u64) -> bool {
+    let crc = all[i].digest.crc
+    i > 0 && all[i - 1].digest.crc == crc || i + 1 < all.len() && all[i + 1].digest.crc == crc
+}
+
+/// Gives keys to the elements that need one and have none, and removes the
+/// others. The slots must be in the order of the hashes. The result says if a
+/// slot has a new key, so that the order of the keys can be wrong.
+priv fn update_keys(ty: Type, items: [Data], mut all: Vec<Slot>) -> bool {
+    let changed = false
+    for i in 0..all.len() {
+        if !shares_hash(all, i) { all[i].key = 0; continue }
+        if all[i].key == 0 {
+            all[i].key = member_key(ty, items[all[i].at])
+            changed = true
+        }
+    }
+    changed
+}
+
+/// The order of slots: by hash, then by key, then by the place of the element.
+priv fn slot_order(a: Slot, b: Slot) -> Ordering {
+    if a.digest.crc != b.digest.crc { return a.digest.crc.cmp(b.digest.crc) }
+    if a.key != b.key { a.key.cmp(b.key) } else { a.at.cmp(b.at) }
+}
+
 /// The slot of the element that is equal to these contents, if there is one. As
 /// in Go, contents with something unknown in them are equal to no element.
-priv fn find_slot(items: [Data], slots: Slots, digest: Digest, data: Data) -> Option<u64> {
+priv fn find_slot(ty: Type, items: [Data], slots: Slots, digest: Digest, data: Data) -> Option<u64> {
     // Values that differ only in what is unknown can all have the same hash.
     if any_unknown(data) { return .None }
-    let i = first_slot(slots, digest.crc)
-    while i < slots.all.len() && slots.all[i].digest.crc == digest.crc {
+    let i = first_slot(slots, digest.crc, 0)
+    if i == slots.all.len() || slots.all[i].digest.crc != digest.crc { return .None }
+    let wanted = Slot { digest, key: if slots.all[i].key == 0 { 0 } else { member_key(ty, data) }, at: 0 }
+    i = first_slot(slots, digest.crc, wanted.key)
+    while i < slots.all.len() && same_slot(slots.all[i], wanted) {
         if compare_contents(data, items[slots.all[i].at]) is .Equal { return .Some(i) }
         i = i + 1
     }
@@ -67,8 +103,7 @@ priv fn element_order(ty: Type, a: Data, s: str, b: Data, t: str) -> Ordering {
     let order = if a is .Num(x) {
         if b is .Num(y) { x.cmp(y) } else { Ordering.Equal }
     } else if s.len() >= FIRST_TEXT && t.len() >= FIRST_TEXT && (s.starts_with(t) || t.starts_with(s)) {
-        let whole: u64 = 18446744073709551615
-        data_text(ty, a, whole).cmp(data_text(ty, b, whole))
+        data_text(ty, a, WHOLE_TEXT).cmp(data_text(ty, b, WHOLE_TEXT))
     } else {
         s.cmp(t)
     }
@@ -80,18 +115,19 @@ priv fn element_order(ty: Type, a: Data, s: str, b: Data, t: str) -> Ordering {
 /// equal to an earlier one. The elements must have no marks.
 ///
 /// Go sorts the strings, numbers and bools by their values, and all others by
-/// their texts. If that does not decide the order of two elements, that of the
-/// slots does.
+/// their texts. If that does not decide the order of two elements, their hashes
+/// do, and then the order in which they came.
 priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
     let items = move given
     let all = Vec.with_capacity<Slot>(items.len())
-    for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), at: i }) }
-    all.sort_by { a, b => a.digest.crc.cmp(b.digest.crc) }
+    for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), key: 0, at: i }) }
+    all.sort_by { a, b => slot_order(a, b) }
+    if update_keys(ty, items, mut all) { all.sort_by { a, b => slot_order(a, b) } }
     let kept = Vec.with_capacity<Slot>(items.len())
-    // The first slot with the same hash.
+    // The first slot with the same hash and key.
     let first: u64 = 0
     for s in all {
-        if first < kept.len() && kept[first].digest.crc != s.digest.crc { first = kept.len() }
+        if first < kept.len() && !same_slot(kept[first], s) { first = kept.len() }
         let found = false
         // The check also keeps many unknown elements fast, as in [[find_slot]].
         if first < kept.len() && !any_unknown(items[s.at]) {
@@ -99,9 +135,13 @@ priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
         }
         if !found { kept.push(s) }
     }
+    let _ = update_keys(ty, items, mut kept)
     let texts = Vec.with_capacity<str>(kept.len())
     let order = Vec.with_capacity<u64>(kept.len())
     for s in kept { order.push(texts.len()); texts.push(order_text(ty, items[s.at])) }
+    // As in Go, the hashes decide the order of elements that are equal here, such
+    // as 0 and -0, and then the order in which they came. The keys do not.
+    order.sort_by { a, b => slot_order(Slot { key: 0, ..kept[a] }, Slot { key: 0, ..kept[b] }) }
     order.sort_by { a, b => element_order(ty, items[kept[a].at], texts[a], items[kept[b].at], texts[b]) }
     let sorted = Vec.with_capacity<Data>(order.len())
     for i in order {
@@ -189,8 +229,8 @@ pub fn ValueView.has_element(move v: ValueView, element: Value) -> Value fails {
 priv fn has_member(ty: Type, set: ValueView, x: ValueView) -> bool {
     let .Stored(.Members { items, slots, .. }) = set.data else { return false }
     match x.data {
-        .Stored(d) => find_slot(items, slots, data_digest(ty, d), d).is_some(),
-        .Null => find_slot(items, slots, data_digest(ty, .Null), .Null).is_some(),
+        .Stored(d) => find_slot(ty, items, slots, data_digest(ty, d), d).is_some(),
+        .Null => find_slot(ty, items, slots, data_digest(ty, .Null), .Null).is_some(),
         .Unknown => false,
     }
 }

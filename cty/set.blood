@@ -1,0 +1,222 @@
+/// Sets.
+namespace cty
+
+/// An element of a set: the digest of its text, and its place.
+@derive(Copy)
+priv struct Slot { digest: Digest, at: u64 }
+
+/// The elements of a set in the order of their hashes. Elements with the same
+/// hash are in the order in which they came into the set, as in go-cty.
+priv struct Slots { all: Vec<Slot> }
+
+/// The slots follow from the elements, so they make no difference for `==`.
+impl std.Eq for Slots { fn eq(_a: Slots, _b: Slots) -> bool { true } }
+
+/// The first slot whose hash is not less than `crc`.
+priv fn first_slot(slots: Slots, crc: u32) -> u64 {
+    let from: u64 = 0
+    let to = slots.all.len()
+    while from < to {
+        let at = from + (to - from) / 2
+        if slots.all[at].digest.crc < crc { from = at + 1 } else { to = at }
+    }
+    from
+}
+
+/// The slot of the element that is equal to these contents, if there is one. As
+/// in Go, contents with something unknown in them are equal to no element.
+priv fn find_slot(items: [Data], slots: Slots, digest: Digest, data: Data) -> Option<u64> {
+    // Values that differ only in what is unknown can all have the same hash.
+    if any_unknown(data) { return .None }
+    let i = first_slot(slots, digest.crc)
+    while i < slots.all.len() && slots.all[i].digest.crc == digest.crc {
+        if compare_contents(data, items[slots.all[i].at]) is .Equal { return .Some(i) }
+        i = i + 1
+    }
+    .None
+}
+
+/// The text of an element that is longer than this is only made if the first
+/// part of it does not decide the order.
+priv const FIRST_TEXT: u64 = 256
+
+/// The order of two elements by their states: known, then unknown, then null.
+priv fn state_rank(d: Data) -> u64 {
+    match data_state(d) {
+        .Known => 0,
+        .Null => 2,
+        _ => 1,
+    }
+}
+
+/// The first part of the text of an element, if the text decides the order.
+priv fn order_text(ty: Type, d: Data) -> str {
+    if ty is .String | .Number | .Bool || state_rank(d) != 0 { return "" }
+    data_text(ty, d, FIRST_TEXT)
+}
+
+/// The order of two elements of type `ty`, where `s` and `t` are the results of
+/// [[order_text]]. Elements that are equal here can still be different.
+priv fn element_order(ty: Type, a: Data, s: str, b: Data, t: str) -> Ordering {
+    let rank = state_rank(a)
+    let other_rank = state_rank(b)
+    if rank != other_rank { return rank.cmp(other_rank) }
+    if rank != 0 { return Ordering.Equal }
+    if a is .Str(x) { if b is .Str(y) { return x.cmp(y) } }
+    if a is .Boolean(x) { if b is .Boolean(y) { return if x == y { Ordering.Equal } else if y { Ordering.Less } else { Ordering.Greater } } }
+    let order = if a is .Num(x) {
+        if b is .Num(y) { x.cmp(y) } else { Ordering.Equal }
+    } else if s.len() >= FIRST_TEXT && t.len() >= FIRST_TEXT && (s.starts_with(t) || t.starts_with(s)) {
+        let whole: u64 = 18446744073709551615
+        data_text(ty, a, whole).cmp(data_text(ty, b, whole))
+    } else {
+        s.cmp(t)
+    }
+    // Equal numbers can have a different value or a different text.
+    if !(order is .Equal) && a == b { Ordering.Equal } else { order }
+}
+
+/// Puts the elements of a set in the order of go-cty, without those that are
+/// equal to an earlier one. The elements must have no marks.
+///
+/// Go sorts the strings, numbers and bools by their values, and all others by
+/// their texts. If that does not decide the order of two elements, that of the
+/// slots does.
+priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
+    let items = move given
+    let all = Vec.with_capacity<Slot>(items.len())
+    for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), at: i }) }
+    all.sort_by { a, b => a.digest.crc.cmp(b.digest.crc) }
+    let kept = Vec.with_capacity<Slot>(items.len())
+    // The first slot with the same hash.
+    let first: u64 = 0
+    for s in all {
+        if first < kept.len() && kept[first].digest.crc != s.digest.crc { first = kept.len() }
+        let found = false
+        // The check also keeps many unknown elements fast, as in [[find_slot]].
+        if first < kept.len() && !any_unknown(items[s.at]) {
+            for i in first..kept.len() { if compare_contents(items[s.at], items[kept[i].at]) is .Equal { found = true; break } }
+        }
+        if !found { kept.push(s) }
+    }
+    let texts = Vec.with_capacity<str>(kept.len())
+    let order = Vec.with_capacity<u64>(kept.len())
+    for s in kept { order.push(texts.len()); texts.push(order_text(ty, items[s.at])) }
+    order.sort_by { a, b => element_order(ty, items[kept[a].at], texts[a], items[kept[b].at], texts[b]) }
+    let sorted = Vec.with_capacity<Data>(order.len())
+    for i in order {
+        let item: Data = .Null
+        std.mem.swap(mut items[kept[i].at], mut item)
+        kept[i].at = sorted.len()
+        sorted.push(move item)
+    }
+    (move sorted, Slots { all: move kept })
+}
+
+/// The set value with these elements and slots.
+priv fn members_value(move ty: Type, move items: Vec<Data>, move slots: Slots) -> Value {
+    let digests = Vec.filled(items.len(), Digest { crc: 0, len: 0 })
+    for s in slots.all { digests[s.at] = s.digest }
+    let digest = set_digest(digests)
+    Value { ty: .Set(move ty), data: .Members { items: move items, slots: move slots, digest } }
+}
+
+/// Moves the marks of the values, at any depth, to `marks`.
+priv fn take_marks(move values: Vec<Value>, mut marks: Marks) -> Vec<Value> {
+    let plain = Vec.with_capacity<Value>(values.len())
+    for v in move values {
+        let (inner, own) = v.unmark_deep()
+        marks.add(own)
+        plain.push(move inner)
+    }
+    plain
+}
+
+/// A set of these values. They give the type of the elements, as for
+/// [[Value.list]]. Of values that are equal, only the first one stays. An
+/// unknown value is equal to no other value.
+///
+/// The elements cannot have marks, so the set takes the marks of the values at
+/// any depth.
+///
+/// The elements are in the order of go-cty: known values, then unknown values,
+/// then null. Strings are in the order of their bytes, numbers in that of their
+/// values, and false comes before true. The order of all other elements is
+/// always the same, but it has no meaning.
+pub fn Value.set(move elements: Vec<Value>) -> Value fails { ElementsError } {
+    if elements.len() == 0 { fail ElementsError.Empty }
+    make_set(move elements, .None)?
+}
+
+/// A set with elements of type `ty`. It can be empty. Each value must have that
+/// type or the dynamic type.
+pub fn Value.set_of(move ty: Type, move elements: Vec<Value>) -> Value fails { ElementsError } {
+    make_set(move elements, .Some(move ty))?
+}
+
+priv fn make_set(move elements: Vec<Value>, move ty: Option<Type>) -> Value fails { ElementsError } {
+    let marks = Marks.new()
+    let (common, data) = same_type_contents(take_marks(move elements, mut marks), move ty)?
+    let (items, slots) = make_members(common, move data)
+    members_value(move common, move items, move slots).with_marks(move marks)
+}
+
+/// Whether the set has an element that is equal to the value: true, false, or
+/// an unknown bool. The result is unknown if the set or the value is unknown. It
+/// is also unknown if the set has no equal element, but has something unknown in
+/// it. A value of another type is in no set.
+///
+/// The result has the marks of the set and of the value. If the elements decide
+/// the result, it also has the marks of the values in the value.
+pub fn ValueView.has_element(move v: ValueView, element: Value) -> Value fails { Error } {
+    let marks = Marks.new()
+    let set = v.unmark(mut marks)
+    let x = element.as_view().unmark(mut marks)
+    if set.is_null() { fail Error.Null }
+    // As in Go, an unknown value does not have to be a set.
+    if !set.is_known() { return unknown_bool().with_marks(move marks) }
+    let .Some(.Set(ty)) = set.ty else { fail Error.WrongType }
+    let same_type = match x.ty { .Some(own) => own == ty, .None => ty is .Dynamic }
+    if !same_type && x.ty.is_some() && !(ty is .Dynamic) { return Value.bool(false).with_marks(move marks) }
+    if !x.is_known() { return unknown_bool().with_marks(move marks) }
+    if !same_type { return Value.bool(false).with_marks(move marks) }
+    collect_marks(x, mut marks)
+    let found = has_member(ty, set, x)
+    let result = if !found && !set.is_wholly_known() { unknown_bool() } else { Value.bool(found) }
+    result.with_marks(move marks)
+}
+
+priv fn has_member(ty: Type, set: ValueView, x: ValueView) -> bool {
+    let .Stored(.Members { items, slots, .. }) = set.data else { return false }
+    match x.data {
+        .Stored(d) => find_slot(items, slots, data_digest(ty, d), d).is_some(),
+        .Null => find_slot(items, slots, data_digest(ty, .Null), .Null).is_some(),
+        .Unknown => false,
+    }
+}
+
+/// The same as [[ValueView.has_element]].
+pub fn Value.has_element(v: Value, element: Value) -> Value fails { Error } { v.as_view().has_element(element)? }
+
+/// Whether the value and all values in it are known.
+pub fn ValueView.is_wholly_known(move v: ValueView) -> bool {
+    match v.data {
+        .Null => true,
+        .Unknown => false,
+        .Stored(d) => !any_unknown(d),
+    }
+}
+
+/// Whether the contents or any contents in them are unknown.
+priv fn any_unknown(d: Data) -> bool {
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        if step.data is .Unknown(_) { return true }
+        push_contents(step.data, mut steps)
+    }
+    false
+}
+
+/// The same as [[ValueView.is_wholly_known]].
+pub fn Value.is_wholly_known(v: Value) -> bool { v.as_view().is_wholly_known() }

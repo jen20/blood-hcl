@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -22,9 +23,11 @@ import (
 //	list map                     replace the type on top
 //	tuple/N object/a,b?          take the types of the elements, "?" is optional
 //	s:TEXT n:NUMBER true false   push a value
+//	x:HEX                        push a string from its bytes, see stringWord
 //	null unknown notnull         take a type and push a value
 //	emptylist emptymap           take the element type and push a value
 //	[N] (N) {a,b} <a,b>          take elements and push a list, tuple, map or object
+//	set emptyset #N              the same words for a set, see sets.go
 //	mark/a                       add a mark to the value on top, see marks.go
 
 // failed is the result of an operation that makes go-cty panic.
@@ -92,6 +95,8 @@ func (m *machine) step(word string) {
 		pushType(cty.List(popType()))
 	case "map":
 		pushType(cty.Map(popType()))
+	case "set":
+		pushType(cty.Set(popType()))
 	case "true", "false":
 		push(cty.BoolVal(word == "true"))
 	case "null":
@@ -104,6 +109,8 @@ func (m *machine) step(word string) {
 		push(cty.ListValEmpty(popType()))
 	case "emptymap":
 		push(cty.MapValEmpty(popType()))
+	case "emptyset":
+		push(cty.SetValEmpty(popType()))
 	default:
 		if n, ok := strings.CutPrefix(word, "tuple/"); ok {
 			pushType(cty.Tuple(pop(&m.types, count(n))))
@@ -127,12 +134,24 @@ func (m *machine) step(word string) {
 			push(cty.StringVal(text))
 			return
 		}
+		if digits, ok := strings.CutPrefix(word, "x:"); ok {
+			text, err := hex.DecodeString(digits)
+			if err != nil {
+				panic(err)
+			}
+			push(cty.StringVal(string(text)))
+			return
+		}
 		if text, ok := strings.CutPrefix(word, "n:"); ok {
 			push(cty.MustParseNumberVal(text))
 			return
 		}
 		if mark, ok := strings.CutPrefix(word, "mark/"); ok {
 			push(pop(&m.values, 1)[0].Mark(mark))
+			return
+		}
+		if n, ok := strings.CutPrefix(word, "#"); ok {
+			push(cty.SetVal(pop(&m.values, count(n))))
 			return
 		}
 		inner := word[1 : len(word)-1]
@@ -174,6 +193,8 @@ func programForType(t cty.Type) string {
 		return programForType(t.ElementType()) + " list"
 	case t.IsMapType():
 		return programForType(t.ElementType()) + " map"
+	case t.IsSetType():
+		return programForType(t.ElementType()) + " set"
 	case t.IsTupleType():
 		var b strings.Builder
 		for _, e := range t.TupleElementTypes() {
@@ -195,6 +216,17 @@ func programForType(t cty.Type) string {
 	}
 }
 
+// stringWord gives the word for a string. It writes the bytes in hexadecimal if
+// one of them can be a part of a control character or of a space.
+func stringWord(s string) string {
+	for _, b := range []byte(s) {
+		if b <= ' ' || b == 0x7f || b == 0xc2 || b >= 0xc4 {
+			return "x:" + hex.EncodeToString([]byte(s))
+		}
+	}
+	return "s:" + s
+}
+
 // programFor gives a program that builds the value.
 func programFor(v cty.Value) string {
 	if v.IsMarked() {
@@ -210,7 +242,7 @@ func programFor(v cty.Value) string {
 	case !v.IsKnown():
 		return programForType(t) + " unknown"
 	case t == cty.String:
-		return "s:" + v.AsString()
+		return stringWord(v.AsString())
 	case t == cty.Number:
 		return "n:" + v.AsBigFloat().Text('f', -1)
 	case t == cty.Bool:
@@ -219,18 +251,22 @@ func programFor(v cty.Value) string {
 		return programForType(t.ElementType()) + " emptylist"
 	case t.IsMapType() && v.LengthInt() == 0:
 		return programForType(t.ElementType()) + " emptymap"
+	case t.IsSetType() && v.LengthInt() == 0:
+		return programForType(t.ElementType()) + " emptyset"
 	}
 	var b strings.Builder
 	var keys []string
 	for key, e := range v.Elements() {
 		b.WriteString(programFor(e) + " ")
-		if key.Type() == cty.String {
+		if key.Type() == cty.String && (t.IsMapType() || t.IsObjectType()) {
 			keys = append(keys, key.AsString())
 		}
 	}
 	switch {
 	case t.IsListType():
 		return fmt.Sprintf("%s[%d]", b.String(), v.LengthInt())
+	case t.IsSetType():
+		return fmt.Sprintf("%s#%d", b.String(), v.LengthInt())
 	case t.IsTupleType():
 		return fmt.Sprintf("%s(%d)", b.String(), v.LengthInt())
 	case t.IsMapType():

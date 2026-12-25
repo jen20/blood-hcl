@@ -17,6 +17,8 @@ pub enum Type {
     List(Type),
     /// A map from strings. The elements all have one type.
     Map(Type),
+    /// A set. The elements all have one type.
+    Set(Type),
     /// A list with a fixed length, where each element has its own type.
     Tuple(Vec<Type>),
     /// Named attributes, where each has its own type. [[Type.object]] makes
@@ -123,9 +125,9 @@ pub fn Type.is_optional(t: Type, name: str) -> bool {
     match t { .Object { optional, .. } => find_name(optional, name).is_some(), _ => false }
 }
 
-/// Lends the type of the elements of a list or map.
+/// Lends the type of the elements of a list, map or set.
 pub fn Type.element_type(t: Type) -> Option<view Type> from { t } {
-    match t { .List(e) => .Some(e), .Map(e) => .Some(e), _ => .None }
+    match t { .List(e) => .Some(e), .Map(e) => .Some(e), .Set(e) => .Some(e), _ => .None }
 }
 
 /// The name of the type in messages, such as `list of string`.
@@ -156,6 +158,11 @@ priv fn type_name(t: Type, constraint: bool) -> str {
                 at = e
                 continue
             },
+            .Set(e) => {
+                out.push("set of ")
+                at = e
+                continue
+            },
         }
         break
     }
@@ -175,6 +182,7 @@ priv fn push_types(t: Type, mut steps: Vec<TypeStep>) from { steps, t } {
     match t {
         .List(e) => steps.push(TypeStep { ty: e }),
         .Map(e) => steps.push(TypeStep { ty: e }),
+        .Set(e) => steps.push(TypeStep { ty: e }),
         .Tuple(types) => for e in types { steps.push(TypeStep { ty: e }) },
         .Object { types, .. } => for e in types { steps.push(TypeStep { ty: e }) },
         _ => (),
@@ -209,6 +217,11 @@ priv fn same_shape(given: Type, want: Type, mut pairs: Vec<TypePair>) -> bool fr
         },
         .Map(w) => {
             let .Map(g) = given else { return false }
+            pairs.push(TypePair { given: g, want: w })
+            true
+        },
+        .Set(w) => {
+            let .Set(g) = given else { return false }
             pairs.push(TypePair { given: g, want: w })
             true
         },
@@ -247,6 +260,7 @@ priv fn push_rebuild_steps(t: Type, mut steps: Vec<RebuildStep>) from { steps, t
     match t {
         .List(e) => steps.push(RebuildStep.Visit { ty: e }),
         .Map(e) => steps.push(RebuildStep.Visit { ty: e }),
+        .Set(e) => steps.push(RebuildStep.Visit { ty: e }),
         .Tuple(types) => for e in types { steps.push(RebuildStep.Visit { ty: e }) },
         .Object { types, .. } => for e in types { steps.push(RebuildStep.Visit { ty: e }) },
         _ => (),
@@ -278,6 +292,7 @@ pub fn Type.without_optional_attributes(t: Type) -> Type {
                     .Dynamic => .Dynamic,
                     .List(_) => .List(done.pop() ?? Type.Dynamic),
                     .Map(_) => .Map(done.pop() ?? Type.Dynamic),
+                    .Set(_) => .Set(done.pop() ?? Type.Dynamic),
                     .Tuple(types) => .Tuple(pop_types(mut done, types.len())),
                     .Object { names, types, .. } => .Object { names: names.clone(), types: pop_types(mut done, types.len()), optional: [] },
                 }

@@ -1,0 +1,80 @@
+namespace cty
+
+/// Compares every row of one kind in sets.tsv with the result from go-cty.
+priv fn compare_sets(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/sets.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let v = value_of_program(f[1])?
+        let got = f[1].clone()
+        if kind == "whole" {
+            got.push("\t${v.is_wholly_known()}")
+        } else if kind == "element" {
+            got.push("\t${f[2]}\t${value_or_error(try v.has_element(value_of_program(f[2])?))?}")
+        }
+        if got != line[kind.len() + 1..] {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "set types match go-cty: contents and names" { provide { std.sys.Host } { compare_containers("sets.tsv", "type", 12)? } }
+test "set types match go-cty: equality" { provide { std.sys.Host } { compare_containers("sets.tsv", "sametype", 144)? } }
+test "sets match go-cty: elements and their order" { provide { std.sys.Host } { compare_containers("sets.tsv", "value", 2800)? } }
+test "sets match go-cty: keys and values" { provide { std.sys.Host } { compare_containers("sets.tsv", "elements", 300)? } }
+test "sets match go-cty: length" { provide { std.sys.Host } { compare_containers("sets.tsv", "length", 300)? } }
+test "sets match go-cty: a set has no index" { provide { std.sys.Host } { compare_containers("sets.tsv", "index", 180)? } }
+test "sets match go-cty: a set has no attribute" { provide { std.sys.Host } { compare_containers("sets.tsv", "attribute", 60)? } }
+test "sets match go-cty: equality" { provide { std.sys.Host } { compare_containers("sets.tsv", "equal", 4500)? } }
+test "sets match go-cty: whether all of a value is known" { provide { std.sys.Host } { compare_sets("whole", 300)? } }
+test "sets match go-cty: membership" { provide { std.sys.Host } { compare_sets("element", 2200)? } }
+test "sets match go-cty: which marks a set has" { provide { std.sys.Host } { compare_marks("sets.tsv", "marked", 300)? } }
+test "sets match go-cty: remove marks" { provide { std.sys.Host } { compare_marks("sets.tsv", "unmark", 300)?; compare_marks("sets.tsv", "restore", 300)? } }
+test "sets match go-cty: rewrite marks" { provide { std.sys.Host } { compare_marks("sets.tsv", "rewrite", 300)? } }
+test "sets match go-cty: add marks at paths" { provide { std.sys.Host } { compare_marks("sets.tsv", "mark", 14)? } }
+
+test "the constructors of sets refuse values that do not fit" {
+    assert (try Value.set([])) is .Err(.Empty)
+    assert (try Value.set([Value.bool(true), Value.string("a")])) is .Err(.Mixed { first: .Bool, second: .String })
+    assert (try Value.set_of(.String, [Value.bool(true)])) is .Err(.Mixed { first: .String, second: .Bool })
+    assert Value.set_of(.Bool, [Value.bool(true)])? == Value.set([Value.bool(true)])?
+}
+
+test "a read of a set says why it has no result" {
+    let element = Value.string("a")
+    assert (try Value.null(.Set(.String)).has_element(element)) is .Err(.Null)
+    assert (try Value.list([element.clone()])?.has_element(element)) is .Err(.WrongType)
+    assert (try Value.unknown(.Set(.Bool)).count()) is .Err(.Unknown)
+    assert (try Value.set([element.clone()])?.with_mark("a").count()) is .Err(.Marked)
+}
+
+// Go panics for a value with marks in it.
+test "the result of a search has the marks in the value" {
+    let list = Value.list([Value.string("a").with_mark("deep")])?
+    let set = Value.set([Value.list([Value.string("a")])?])?
+    let (found, marks) = set.has_element(list.with_mark("own"))?.unmark()
+    assert found.as_bool()? && marks == Marks.of(["deep", "own"])
+}
+
+// The first 256 bytes of the texts are the same, so the rest must decide.
+test "the order of elements with long texts" {
+    let long = ""
+    for _ in 0..100 { long.push("\u{E9}x\n") }
+    let texts = ["${long}b", "${long}", "${long}a", "a"]
+    let tuples: Vec<Value> = []
+    for t in texts { tuples.push(Value.tuple([Value.string(t)])) }
+    let set = Value.set(move tuples)?
+    let marks = Marks.new()
+    let zero = Value.number(Number.from_i64(0))
+    let got: Vec<str> = []
+    for i in 0..4 { got.push(set.value_at(i)?.index(zero, mut marks)?.as_str()?.to_owned()) }
+    // The quote after a shorter string comes before each letter.
+    assert got == ["a", "${long}", "${long}a", "${long}b"]
+}

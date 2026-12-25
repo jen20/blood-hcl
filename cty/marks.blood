@@ -79,9 +79,17 @@ priv fn push_contents(d: Data, mut steps: Vec<DataStep>) from { steps, d } {
     match d {
         .Items(items) => for x in items { steps.push(DataStep { data: x }) },
         .Entries { items, .. } => for x in items { steps.push(DataStep { data: x }) },
+        .Members { items, .. } => for x in items { steps.push(DataStep { data: x }) },
         .Marked { inner, .. } => for x in inner { steps.push(DataStep { data: x }) },
         _ => (),
     }
+}
+
+/// Adds the contents directly in the contents that can have marks at any depth.
+/// The elements of a set cannot, so a set of sets needs no look at all its
+/// elements for each set around them.
+priv fn push_markable(d: Data, mut steps: Vec<DataStep>) from { steps, d } {
+    if !(d is .Members { .. }) { push_contents(d, mut steps) }
 }
 
 /// Looks for a mark at any depth. None stands for each mark.
@@ -94,7 +102,7 @@ priv fn any_marks(move v: ValueView, want: Option<view str>) -> bool {
             let found = match want { .Some(mark) => marks.contains(mark), .None => true }
             if found { return true }
         }
-        push_contents(step.data, mut steps)
+        push_markable(step.data, mut steps)
     }
     false
 }
@@ -106,7 +114,7 @@ priv fn collect_marks(move v: ValueView, mut marks: Marks) {
     while steps.len() > 0 {
         let step = steps.pop() ?? { break }
         if step.data is .Marked { marks: own, .. } { marks.add(own) }
-        push_contents(step.data, mut steps)
+        push_markable(step.data, mut steps)
     }
 }
 

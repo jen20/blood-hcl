@@ -22,6 +22,7 @@ priv fn Machine.step(mut m: Machine, word: str) fails { std.Malformed, std.Overf
     if word == "dynamic" { m.types.push(Type.Dynamic); return }
     if word == "list" { let e = m.pop_type(); m.types.push(Type.List(move e)); return }
     if word == "map" { let e = m.pop_type(); m.types.push(Type.Map(move e)); return }
+    if word == "set" { let e = m.pop_type(); m.types.push(Type.Set(move e)); return }
     if word.starts_with("tuple/") {
         let types = m.pop_types(std.num.parse_u64(word[6..])?)
         m.types.push(Type.Tuple(move types))
@@ -69,6 +70,9 @@ priv fn Machine.value_for(mut m: Machine, word: str) -> Value fails { std.Malfor
     if word == "notnull" { let _ = m.pop_type(); return Value.unknown(.Bool).equals(Value.bool(true)) }
     if word == "emptylist" { return Value.list_of(m.pop_type(), [])? }
     if word == "emptymap" { return Value.map_of(m.pop_type(), [])? }
+    if word == "emptyset" { return Value.set_of(m.pop_type(), [])? }
+    if word.starts_with("#") { return Value.set(m.pop_values(std.num.parse_u64(word[1..])?))? }
+    if word.starts_with("x:") { return Value.string_from_bytes(bytes_of_hex(word[2..])?) }
     if word.starts_with("mark/") { return (m.values.pop() ?? Value.null(.Dynamic)).with_mark(word[5..]) }
     if word.starts_with("s:") { return Value.string(word[2..].clone()) }
     if word.starts_with("n:") { return Value.number(Number.parse(word[2..])?) }
@@ -120,6 +124,7 @@ priv fn push_types_at(t: Type, mut steps: Vec<TypeAt>) from { steps, t } {
 priv fn type_word(t: Type) -> str {
     if t is .List(_) { return "list" }
     if t is .Map(_) { return "map" }
+    if t is .Set(_) { return "set" }
     if t is .Tuple(types) { return "tuple/${types.len()}" }
     let .Some(names) = t.attribute_names() else { return t.name() }
     let marked: Vec<str> = []
@@ -134,11 +139,31 @@ priv fn program_for_type(t: Type) -> str {
     program_of(move words)
 }
 
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+priv fn bytes_of_hex(digits: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(digits)?
+    out
+}
+
+/// The word for a string. stringWord in tools/fixtures/containers.go has the
+/// same rule.
+priv fn string_word(s: str) -> str {
+    let bytes: [u8] = s
+    for b in bytes { if b <= 32 || b == 127 || b == 194 || b >= 196 { return "x:${hex_of(bytes)}" } }
+    "s:$s"
+}
+
 /// The word for a value, and whether it needs the program for `of` before it.
 priv fn value_word(move v: ValueView) -> (str, bool) fails { TooManyDigits, Error } {
     if v.is_null() { return ("null", true) }
     if !v.is_known() { return (if v.is_definitely_not_null() { "notnull" } else { "unknown" }, true) }
-    if (try v.as_str()) is .Ok(s) { return ("s:$s", false) }
+    if (try v.as_str()) is .Ok(s) { return (string_word(s), false) }
     if (try v.as_number()) is .Ok(n) { return ("n:${n.to_text()?}", false) }
     if (try v.as_bool()) is .Ok(b) { return ("$b", false) }
     let n = v.count()?
@@ -148,6 +173,7 @@ priv fn value_word(move v: ValueView) -> (str, bool) fails { TooManyDigits, Erro
     let list = std.text.join(names, ",")
     if ty is .Tuple(_) { return ("($n)", false) }
     if ty.is_object() { return ("<$list>", false) }
+    if ty is .Set(_) { return if n == 0 { ("emptyset", true) } else { ("#$n", false) } }
     if n == 0 { return (if ty is .Map(_) { "emptymap" } else { "emptylist" }, true) }
     (if ty is .Map(_) { "{$list}" } else { "[$n]" }, false)
 }

@@ -43,6 +43,9 @@ func main() {
 		if err := nfc(dir); err != nil {
 			log.Fatal(err)
 		}
+		if err := printTables(filepath.Join(dir, "..", "print_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	// Each area writes its own file.
@@ -51,6 +54,7 @@ func main() {
 		"marks.tsv":      valueMarks,
 		"numbers.tsv":    numbers,
 		"primitives.tsv": primitives,
+		"sets.tsv":       sets,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

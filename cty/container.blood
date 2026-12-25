@@ -93,13 +93,14 @@ pub fn Value.object(move attributes: Vec<(str, Value)>) -> Value {
     Value { ty: .Object { names: move names, types: move types, optional: [] }, data: .Items(move items) }
 }
 
-/// The type of an element of a list, map, tuple or object. The caller checks
+/// The type of an element of a list, map, set, tuple or object. The caller checks
 /// that `i` is less than the length of a tuple or object. As in a
 /// [[ValueView]], none is the dynamic type.
 priv fn type_at(ty: Type, i: u64) -> Option<view Type> from { ty } {
     match ty {
         .List(e) => if e is .Dynamic { .None } else { .Some(e) },
         .Map(e) => if e is .Dynamic { .None } else { .Some(e) },
+        .Set(e) => if e is .Dynamic { .None } else { .Some(e) },
         .Tuple(types) => view_type(types[i]),
         .Object { types, .. } => view_type(types[i]),
         _ => .None,
@@ -129,6 +130,7 @@ priv fn view_items(move v: ValueView) -> view Vec<Data> from { v } fails { Error
     if v.data is .Stored(d) {
         if d is .Items(items) { return items }
         if d is .Entries { items, .. } { return items }
+        if d is .Members { items, .. } { return items }
     }
     fail no_contents(v, true)
 }
@@ -228,21 +230,27 @@ pub fn ValueView.attribute(move v: ValueView, name: str, mut marks: Marks) -> Va
 
 /// The number of elements or attributes. The type of a tuple or object gives
 /// it, so the value itself can be null or unknown. It cannot have marks.
+///
+/// An unknown element of a set can become equal to another one, so this is only
+/// the largest number that such a set can have. [[ValueView.length]] does not
+/// have this limit.
 pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
     if v.is_marked() { fail no_contents(v, has_elements(v)) }
     if v.ty is .Some(ty) {
         match ty {
             .Tuple(types) => { return types.len() },
             .Object { types, .. } => { return types.len() },
-            .List(_) | .Map(_) => { return view_items(move v)?.len() },
+            .List(_) | .Map(_) | .Set(_) => { return view_items(move v)?.len() },
             _ => (),
         }
     }
     fail no_contents(v, false)
 }
 
-/// The number of elements as a value. It is unknown if a list, a map or a
-/// value of the dynamic type is unknown. The result has the marks of the value.
+/// The number of elements as a value. It is unknown if a list, a map, a set or
+/// a value of the dynamic type is unknown. It is also unknown for a set of more
+/// than one element that has something unknown in it, because its elements can
+/// become equal. The result has the marks of the value.
 pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
     let marks = Marks.new()
     let length = bare_length(v.unmark(mut marks))?
@@ -253,21 +261,27 @@ pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
 priv fn bare_length(move v: ValueView) -> Value fails { Error } {
     if !v.is_known() {
         // As in Go, an unknown object has no length, but a tuple has one.
-        let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_), .None => true }
-        if without { return Value { ty: .Number, data: .Unknown(Refinement { not_null: true }) } }
+        let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_) | .Set(_), .None => true }
+        if without { return unknown_length() }
         if v.ty is .Some(.Object { .. }) { fail Error.Unknown }
     }
-    Value.number(Number.from_u64(v.count()?))
+    let n = v.count()?
+    if v.ty is .Some(.Set(_)) && n > 1 && !v.is_wholly_known() { return unknown_length() }
+    Value.number(Number.from_u64(n))
 }
 
+priv fn unknown_length() -> Value { Value { ty: .Number, data: .Unknown(Refinement { not_null: true }) } }
+
 /// The key of the element at a place from zero up to [[ValueView.count]]. The
-/// key is a number for a list or tuple, and a string for a map or object. The
-/// order is that of the elements, or that of the bytes of the keys. The value
+/// key is a number for a list or tuple, and a string for a map or object. An
+/// element of a set is its own key. The order is that of the elements, or that
+/// of the bytes of the keys. [[Value.set]] gives the order of a set. The value
 /// must be known, and it cannot have marks.
 pub fn ValueView.key_at(move v: ValueView, i: u64) -> Value fails { Error } {
     if v.is_marked() || !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
     if i >= v.count()? { fail Error.NoSuchElement }
     if v.ty is .Some(.Map(_)) { return normal_string(view_keys(move v)?[i]) }
+    if v.ty is .Some(.Set(_)) { return v.value_at(i)?.to_value() }
     if v.ty is .Some(.Object { names, .. }) { return normal_string(names[i]) }
     Value.number(Number.from_u64(i))
 }
@@ -283,7 +297,7 @@ pub fn ValueView.value_at(move v: ValueView, i: u64) -> ValueView from { v } fai
 
 /// Whether values of the type can have elements or attributes.
 priv fn has_elements(v: ValueView) -> bool {
-    match v.ty { .Some(ty) => ty is .List(_) | .Map(_) | .Tuple(_) | .Object { .. }, .None => false }
+    match v.ty { .Some(ty) => ty is .List(_) | .Map(_) | .Set(_) | .Tuple(_) | .Object { .. }, .None => false }
 }
 
 /// A string from text that is in NFC already.

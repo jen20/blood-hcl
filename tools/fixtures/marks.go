@@ -124,7 +124,7 @@ func withMarks(rnd *rand.Rand, program string) string {
 	var out []string
 	for word := range strings.FieldsSeq(program) {
 		out = append(out, word)
-		isType := slices.Contains([]string{"string", "number", "bool", "dynamic", "list", "map"}, word) ||
+		isType := slices.Contains([]string{"string", "number", "bool", "dynamic", "list", "map", "set"}, word) ||
 			strings.HasPrefix(word, "tuple/") || strings.HasPrefix(word, "object/")
 		for !isType && rnd.Intn(4) == 0 {
 			out = append(out, "mark/"+[]string{"a", "b", "c"}[rnd.Intn(3)])

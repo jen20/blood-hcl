@@ -55,9 +55,9 @@ priv fn action_for(rules: str, mark: str, path: Path) -> MarkAction {
     .Keep
 }
 
-/// Compares every row of one kind with the result from go-cty.
-priv fn compare_marks(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
-    let text = std.sys.Fs.read_text("cty/testdata/marks.tsv")?
+/// Compares every row of one kind in a file with the result from go-cty.
+priv fn compare_marks(file: str, kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -94,11 +94,11 @@ priv fn compare_marks(kind: str, least: u64) needs { std.sys.Fs, std.test.Assert
     assert rows >= least
 }
 
-test "marks match go-cty: which marks a value has" { provide { std.sys.Host } { compare_marks("marked", 340)?; compare_marks("has", 690)? } }
-test "marks match go-cty: remove marks" { provide { std.sys.Host } { compare_marks("unmark", 340)? } }
-test "marks match go-cty: remove marks and put them back" { provide { std.sys.Host } { compare_marks("restore", 340)? } }
-test "marks match go-cty: add marks at paths" { provide { std.sys.Host } { compare_marks("mark", 200)? } }
-test "marks match go-cty: rewrite marks" { provide { std.sys.Host } { compare_marks("rewrite", 3000)? } }
+test "marks match go-cty: which marks a value has" { provide { std.sys.Host } { compare_marks("marks.tsv", "marked", 340)?; compare_marks("marks.tsv", "has", 690)? } }
+test "marks match go-cty: remove marks" { provide { std.sys.Host } { compare_marks("marks.tsv", "unmark", 340)? } }
+test "marks match go-cty: remove marks and put them back" { provide { std.sys.Host } { compare_marks("marks.tsv", "restore", 340)? } }
+test "marks match go-cty: add marks at paths" { provide { std.sys.Host } { compare_marks("marks.tsv", "mark", 200)? } }
+test "marks match go-cty: rewrite marks" { provide { std.sys.Host } { compare_marks("marks.tsv", "rewrite", 3000)? } }
 
 test "a marked value does not give its contents" {
     let text = Value.string("a").with_mark("sensitive")

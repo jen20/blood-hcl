@@ -1,0 +1,200 @@
+/// The text and the hash of contents, which decide the order of a set.
+namespace cty
+
+/// The CRC-32 of a text, and its length in bytes. From two of them follows the
+/// one of the joined texts, so a set in a set needs no second look at its
+/// elements.
+@derive(Copy)
+priv struct Digest { crc: u32, len: u64 }
+
+/// The digest in a set follows from the elements, so it makes no difference
+/// for `==` of [[Data]].
+impl std.Eq for Digest { fn eq(_a: Digest, _b: Digest) -> bool { true } }
+
+priv const CRC_POLYNOMIAL: u32 = 3988292384
+
+/// The product of two polynomials modulo that of CRC-32. The highest bit is the
+/// lowest power.
+priv fn crc_product(a: u32, b: u32) -> u32 {
+    let product: u32 = 0
+    let rest = a
+    let factor = b
+    while rest != 0 {
+        if rest >> 31 == 1 { product = product ^ factor }
+        rest = (rest & 2147483647) << 1
+        factor = if factor & 1 == 1 { (factor >> 1) ^ CRC_POLYNOMIAL } else { factor >> 1 }
+    }
+    product
+}
+
+/// The digest of a text that is the text of `a` and then the text of `b`.
+priv fn joined(a: Digest, b: Digest) -> Digest {
+    // This multiplies by x^(8n), where n is the length of `b`. It starts with
+    // x^8, and squares it for each bit of n.
+    let crc = a.crc
+    let square: u32 = 1 << 23
+    let n = b.len
+    while n != 0 {
+        if n & 1 == 1 { crc = crc_product(square, crc) }
+        square = crc_product(square, square)
+        n = n >> 1
+    }
+    Digest { crc: crc ^ b.crc, len: a.len + b.len }
+}
+
+priv fn text_digest(s: str) -> Digest { Digest { crc: std.hash.crc32(s), len: s.len() } }
+
+/// The digest of the text of a set, from those of its elements in order.
+priv fn set_digest(elements: [Digest]) -> Digest {
+    let all = Digest { crc: std.hash.crc32("["), len: 1 }
+    for e in elements {
+        all = joined(all, e)
+        all = Digest { crc: std.hash.crc32_from(all.crc, ";"), len: all.len + 1 }
+    }
+    Digest { crc: std.hash.crc32_from(all.crc, "]"), len: all.len + 1 }
+}
+
+/// Receives the text of contents in parts, and keeps either the text or only
+/// its digest.
+priv struct HashText { keep: bool, text: str, digest: Digest }
+
+priv fn write_part(mut out: HashText, s: str) {
+    if out.keep { out.text.push(s); return }
+    out.digest = Digest { crc: std.hash.crc32_from(out.digest.crc, s), len: out.digest.len + s.len() }
+}
+
+/// Lends the values directly in contents without marks, if they can have some.
+priv fn items_of(d: Data) -> Option<[Data]> from { d } {
+    match d {
+        .Items(items) => .Some(items),
+        .Entries { items, .. } => .Some(items),
+        .Members { items, .. } => .Some(items),
+        _ => .None,
+    }
+}
+
+/// Contents whose text is not complete yet. `next` is the place of the first
+/// value in them that is not written.
+@derive(Copy)
+priv struct HashFrame { ty: view Type, data: view Data, next: u64 }
+
+/// Writes the text up to the first value in the contents. The result says if
+/// there is more to write.
+priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
+    match d {
+        .Null => write_part(mut out, "~"),
+        .Unknown(_) => write_part(mut out, "?"),
+        .Str(s) => write_part(mut out, quoted(s)),
+        .Num(n) => write_part(mut out, number_short_text(n)),
+        .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
+        .Items(_) => { write_part(mut out, if is_list { "[" } else { "<" }); return true },
+        .Entries { .. } => { write_part(mut out, "{"); return true },
+        .Members { digest, .. } => {
+            if out.keep { write_part(mut out, "["); return true }
+            out.digest = joined(out.digest, digest)
+        },
+        .Marked { .. } => (),
+    }
+    false
+}
+
+priv fn close_text(f: HashFrame, mut out: HashText) {
+    write_part(mut out, match f.data {
+        .Entries { .. } => "}",
+        .Items(_) => if f.ty is .List(_) { "]" } else { ">" },
+        _ => "]",
+    })
+}
+
+/// Writes the text that go-cty makes for a value in a set. It stops soon after
+/// `limit` bytes. Marks are not a part of the text.
+priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
+    if !open_text(ty is .List(_), bare(data), mut out) { return }
+    let frames: Vec<HashFrame> = [HashFrame { ty, data: bare(data), next: 0 }]
+    while frames.len() > 0 && out.text.len() < limit {
+        let last = frames.len() - 1
+        let f = frames[last]
+        let items = items_of(f.data) ?? { break }
+        if f.next == items.len() {
+            close_text(f, mut out)
+            let _ = frames.pop() ?? { break }
+            if frames.len() > 0 { write_part(mut out, ";") }
+            continue
+        }
+        frames[last].next = f.next + 1
+        if f.data is .Entries { keys, .. } {
+            write_part(mut out, quoted(keys[f.next]))
+            write_part(mut out, ":")
+        }
+        let child = bare(items[f.next])
+        // Contents of the dynamic type are null or unknown, so they are complete.
+        let child_type = type_at(f.ty, f.next)
+        let is_list = match child_type { .Some(t) => t is .List(_), .None => false }
+        let open = open_text(is_list, child, mut out)
+        if open { if child_type is .Some(t) { frames.push(HashFrame { ty: t, data: child, next: 0 }); continue } }
+        write_part(mut out, ";")
+    }
+}
+
+/// The digest of the text of contents.
+priv fn data_digest(ty: Type, data: Data) -> Digest {
+    let out = HashText { keep: false, text: "", digest: Digest { crc: 0, len: 0 } }
+    write_text(ty, data, mut out, 1)
+    out.digest
+}
+
+/// The first part of the text of contents, or all of it if it is not longer
+/// than about `limit` bytes.
+priv fn data_text(ty: Type, data: Data, limit: u64) -> str {
+    let out = HashText { keep: true, text: "", digest: Digest { crc: 0, len: 0 } }
+    write_text(ty, data, mut out, limit)
+    out.text
+}
+
+priv fn is_printable(c: u32) -> bool {
+    let block = (c >> 7).to_u64()
+    if block >= PRINT_BLOCKS.len() { return false }
+    PRINT_VALUES[PRINT_BLOCKS[block].to_u64() * 128 + (c & 127).to_u64()] == 1
+}
+
+/// The string in double quotes as Go writes it for `%q`, with escapes for the
+/// characters that are not printable.
+priv fn quoted(s: str) -> str {
+    let out = "\""
+    let bytes: [u8] = s
+    // The start of the text that is not written yet.
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c: u32 = std.text.scalar_at(s, at)
+        let next = at + std.text.scalar_len(bytes[at])
+        if c == 34 || c == 92 || !is_printable(c) {
+            out.push(s[from..at])
+            from = next
+            push_escape(mut out, c)
+        }
+        at = next
+    }
+    out.push(s[from..])
+    out.push("\"")
+    out
+}
+
+priv fn push_escape(mut out: str, c: u32) {
+    let short: Option<str> = match c {
+        7 => .Some("\\a"),
+        8 => .Some("\\b"),
+        9 => .Some("\\t"),
+        10 => .Some("\\n"),
+        11 => .Some("\\v"),
+        12 => .Some("\\f"),
+        13 => .Some("\\r"),
+        34 => .Some("\\\""),
+        92 => .Some("\\\\"),
+        _ => .None,
+    }
+    if short is .Some(text) { out.push(text); return }
+    let (start, width) = if c < 32 || c == 127 { ("\\x", 2u64) } else if c < 65536 { ("\\u", 4u64) } else { ("\\U", 8u64) }
+    out.push(start)
+    std.text.push_hex_u64(mut out, c.to_u64(), width)
+}

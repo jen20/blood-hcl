@@ -24,7 +24,10 @@ priv fn compare_states(a: State, b: State) -> Option<Verdict> {
 ///
 /// The first pair of elements that is not equal decides the result. For maps
 /// and objects, the order is that of the names. Two maps with different keys
-/// are not equal, whatever their elements are.
+/// are not equal, whatever their elements are. Two sets are equal if each
+/// element of one is also in the other. The result is unknown if an element
+/// itself is unknown, but something unknown in a known element makes that
+/// element different from all others, as in Go.
 ///
 /// The result has all marks of both values and of the values in them. But if
 /// exactly one of the two is null, it has only their own marks, because their
@@ -98,6 +101,7 @@ priv fn push_elements(ty: Type, data: Data, mut elements: Vec<Element>) from { e
             _ => (),
         },
         .Entries { items, .. } => if ty is .Map(e) { for x in items { elements.push(Element { ty: e, data: x }) } },
+        .Members { items, .. } => if ty is .Set(e) { for x in items { elements.push(Element { ty: e, data: x }) } },
         _ => (),
     }
 }
@@ -140,15 +144,98 @@ priv fn differ(a: Data, b: Data, mut pairs: Vec<DataPair>) -> bool from { pairs,
     }
 }
 
+/// The search for each element of a set in another set. The sets have the same
+/// number of elements, and no two elements of a set are equal. So if each
+/// element of the first is in the second, the two sets are equal.
+///
+/// Go also searches in the other direction. In sets of sets, that doubles the
+/// time for each level.
+@derive(Copy)
+priv struct SetSearch {
+    items: view Vec<Data>,
+    slots: view Slots,
+    others: view Vec<Data>,
+    other_slots: view Slots,
+    /// The slot of the element, and the slot in the other set of the candidate
+    /// that the loop compares with it.
+    element: u64,
+    candidate: u64,
+    /// The number of pairs that belong to the values around the set. The pairs
+    /// after them compare the element with the candidate.
+    base: u64,
+}
+
+/// Whether one of the elements is unknown.
+priv fn has_unknown(items: [Data]) -> bool {
+    for x in items { if bare(x) is .Unknown(_) { return true } }
+    false
+}
+
+/// Begins the comparison of two sets, or gives the result if it is clear.
+priv fn start_search(a: Data, b: Data, mut searches: Vec<SetSearch>, base: u64) -> Option<Verdict> from { searches, a, b } {
+    let .Members { items, slots, .. } = a else { return .Some(.Different) }
+    let .Members { items: others, slots: other_slots, .. } = b else { return .Some(.Different) }
+    if has_unknown(items) || has_unknown(others) { return .Some(.Unknown) }
+    if items.len() != others.len() { return .Some(.Different) }
+    if items.len() == 0 { return .Some(.Equal) }
+    let candidate = first_slot(other_slots, slots.all[0].digest.crc)
+    searches.push(SetSearch { items, slots, others, other_slots, element: 0, candidate, base })
+    .None
+}
+
+/// Adds the pair of the element and the candidate of the last search. If there
+/// is no candidate, the sets are different, and the search ends.
+priv fn try_candidate(mut searches: Vec<SetSearch>, mut pairs: Vec<DataPair>) -> bool from { pairs, searches } {
+    let s = searches[searches.len() - 1]
+    let element = s.slots.all[s.element]
+    if s.candidate < s.other_slots.all.len() {
+        let other = s.other_slots.all[s.candidate]
+        if other.digest.crc == element.digest.crc {
+            pairs.push(DataPair { a: s.items[element.at], b: s.others[other.at] })
+            return true
+        }
+    }
+    let _ = searches.pop() ?? { return false }
+    false
+}
+
 /// Compares the contents of two values that have the same type.
 priv fn compare_contents(a: Data, b: Data) -> Verdict {
     let pairs: Vec<DataPair> = [DataPair { a, b }]
-    while pairs.len() > 0 {
-        let pair = pairs.pop() ?? { break }
-        match compare_states(data_state(pair.a), data_state(pair.b)) {
-            .Some(.Equal) => (),
-            .Some(v) => { return v },
-            .None => if differ(bare(pair.a), bare(pair.b), mut pairs) { return .Different },
+    let searches: Vec<SetSearch> = []
+    while true {
+        let base = if searches.len() > 0 { searches[searches.len() - 1].base } else { 0 }
+        // None as long as no pair is different.
+        let result: Option<Verdict> = .None
+        if pairs.len() == base {
+            if searches.len() == 0 { break }
+            // The candidate is equal to the element, so the next element follows.
+            let last = searches.len() - 1
+            let next = searches[last].element + 1
+            if next == searches[last].slots.all.len() { let _ = searches.pop() ?? { break }; continue }
+            searches[last].element = next
+            searches[last].candidate = first_slot(searches[last].other_slots, searches[last].slots.all[next].digest.crc)
+            if !try_candidate(mut searches, mut pairs) { result = .Some(.Different) }
+        } else {
+            let pair = pairs.pop() ?? { break }
+            result = compare_states(data_state(pair.a), data_state(pair.b))
+            if result.is_none() {
+                let x = bare(pair.a)
+                let y = bare(pair.b)
+                if x is .Members { .. } {
+                    result = start_search(x, y, mut searches, pairs.len())
+                    if result.is_none() && !try_candidate(mut searches, mut pairs) { result = .Some(.Different) }
+                } else if differ(x, y, mut pairs) { result = .Some(.Different) }
+            }
+            if result is .Some(.Equal) { continue }
+        }
+        // In a search, a pair that is not equal excludes only the candidate.
+        while result is .Some(v) {
+            if searches.len() == 0 { return v }
+            let last = searches.len() - 1
+            pairs.truncate(searches[last].base)
+            searches[last].candidate = searches[last].candidate + 1
+            result = if try_candidate(mut searches, mut pairs) { .None } else { .Some(.Different) }
         }
     }
     .Equal

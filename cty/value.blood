@@ -27,6 +27,10 @@ priv enum Data {
     /// The elements of a map. The keys are in NFC and in the order of their
     /// bytes, and `items` has the same order.
     Entries { keys: Vec<str>, items: Vec<Data> },
+    /// The elements of a set, in the order that go-cty gives them. They have no
+    /// marks at any depth, because the set takes the marks. [[make_members]]
+    /// describes `slots`, and `digest` is that of the text of the set.
+    Members { items: Vec<Data>, slots: Slots, digest: Digest },
     /// Contents with marks. There is at least one mark, and `inner` has exactly
     /// one item, which is a different variant. It is a `Vec` because Blood
     /// 0.0.22 copies a `Data` that code moves out of a `Data`. [[bare]] gives

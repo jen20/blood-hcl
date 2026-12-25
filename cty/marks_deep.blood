@@ -158,6 +158,7 @@ priv struct Want { child: u64, path: u64 }
 /// which is `depth` steps from the root. Adds the marks for the value itself.
 priv fn follow_paths(mut f: Frame, ty: Option<view Type>, all: [PathMarks], paths: Vec<u64>, depth: u64) -> Vec<Want> {
     let wants: Vec<Want> = []
+    if f.leaf is .Some(leaf) { if ty is .Some(open) { if open is .Set(_) { mark_set(mut f.marks, leaf, open, all, paths, depth) } } }
     let found = false
     for p in paths {
         let steps = all[p].path.steps()
@@ -176,28 +177,82 @@ priv fn follow_paths(mut f: Frame, ty: Option<view Type>, all: [PathMarks], path
 
 /// The place of the value in an open value that a step goes to.
 priv fn place_in(ty: Type, f: Frame, step: PathStep) -> Option<u64> {
+    match f.keys {
+        .Some(keys) => place_of_step(ty, .Some(keys), f.items.len(), step),
+        .None => place_of_step(ty, .None, f.items.len(), step),
+    }
+}
+
+/// The place that a step goes to in a value of type `ty` with `count` values in
+/// it, which is not a set. `keys` has the keys of a map.
+priv fn place_of_step(ty: Type, keys: Option<[str]>, count: u64, step: PathStep) -> Option<u64> {
     match step {
         .Attribute(name) => {
             let .Object { names, .. } = ty else { return .None }
             // A null or unknown object has no items.
             let i = find_name(names, name) ?? { return .None }
-            if i < f.items.len() { .Some(i) } else { .None }
+            if i < count { .Some(i) } else { .None }
         },
         .Index(key) => {
-            if f.keys is .Some(keys) {
+            if keys is .Some(all) {
                 let name = key.as_str() ?? { return .None }
-                return find_normal_name(keys, name)
+                return find_normal_name(all, name)
             }
             if !(ty is .List(_) | .Tuple(_)) || key.is_marked() || !key.is_known() { return .None }
             let i = key_index(key.as_view()) ?? { return .None }
-            if i < f.items.len() { .Some(i) } else { .None }
+            if i < count { .Some(i) } else { .None }
         },
+    }
+}
+
+/// The places that the steps go to, one in the other, or none if one of them
+/// goes to no value. A step into a set has the element itself as its key.
+priv fn places_of_steps(ty: Type, d: Data, steps: [PathStep]) -> Option<Vec<u64>> {
+    let places: Vec<u64> = []
+    let at_type: view Type = ty
+    let at: view Data = d
+    for step in steps {
+        let items = items_of(bare(at)) ?? { return .None }
+        let place = match bare(at) {
+            .Members { .. } => member_place(at_type, items, step),
+            .Entries { keys, .. } => place_of_step(at_type, .Some(keys), items.len(), step),
+            _ => place_of_step(at_type, .None, items.len(), step),
+        }
+        let i = place ?? { return .None }
+        places.push(i)
+        at = items[i]
+        // Contents of the dynamic type have no values in them.
+        at_type = type_at(at_type, i) ?? { return if places.len() == steps.len() { .Some(move places) } else { .None } }
+    }
+    .Some(move places)
+}
+
+/// The place of the element of a set that is exactly the key of the step.
+priv fn member_place(ty: Type, items: [Data], step: PathStep) -> Option<u64> {
+    let .Index(key) = step else { return .None }
+    if ty.element_type() is .Some(e) { if e != key.ty { return .None } }
+    for i in 0..items.len() { if items[i] == key.data { return .Some(i) } }
+    .None
+}
+
+/// Adds the marks for the values in a set to the set. The arguments are those
+/// of [[follow_paths]].
+priv fn mark_set(mut marks: Marks, set: Data, ty: Type, all: [PathMarks], paths: Vec<u64>, depth: u64) {
+    let seen = Map.new<Vec<u64>, bool>()
+    for p in paths {
+        let steps = all[p].path.steps()
+        if steps.len() == depth { continue }
+        let .Some(places) = places_of_steps(ty, set, steps[depth..]) else { continue }
+        if seen.contains(places) { continue }
+        marks.add(all[p].marks)
+        let _ = seen.put(move places, true)
     }
 }
 
 /// The value with marks added at paths. If a path is in the list more than
 /// once, only the first one counts, as in Go. A path that does not go to a
-/// value in this value adds nothing.
+/// value in this value adds nothing. The marks for a value in a set go to the
+/// set. The key of the step into a set is the element itself.
 pub fn Value.with_marks_at(move v: Value, all: [PathMarks]) -> Value {
     if all.len() == 0 { return v }
     let Value { ty, data } = move v

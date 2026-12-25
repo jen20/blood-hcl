@@ -258,6 +258,39 @@ pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
     out.to_str() ?? ""
 }
 
+/// The number with at most ten digits, as Go writes it for `%.10g`.
+priv fn number_short_text(x: Number) -> str {
+    let sign = if x.neg { "-" } else { "" }
+    if x.kind == .Zero { return "${sign}0" }
+    if x.kind == .Infinite { return if x.neg { "-Inf" } else { "+Inf" } }
+    let d = decimal_of(trim_mantissa(x), number_scale(x) + trailing_zeros(x.mant).to_i64())
+    let up = rounds_up(d, 10)
+    decimal_cut(mut d, 10, up)
+    let out = std.bytes.Bytes.new()
+    out.push_str(sign)
+    let n = d.digits.len().to_i64()
+    let power = d.exp - 1
+    // Go compares the power with the number of digits if there is a fraction.
+    if power < -4 || power >= (if n >= d.exp { n } else { 10 }) {
+        for i in 0..n {
+            if i == 1 { out.push_str(".") }
+            out.push_byte(d.digits[i.to_u64()])
+        }
+        out.push_str(if power < 0 { "e-" } else { "e+" })
+        let size = std.num.max(power, -power)
+        if size < 10 { out.push_str("0") }
+        out.push_i64(size)
+    } else {
+        if d.exp <= 0 { out.push_str("0.") }
+        for _ in d.exp..0 { out.push_str("0") }
+        for i in 0..std.num.max(n, d.exp) {
+            if i == d.exp && i > 0 { out.push_str(".") }
+            out.push_byte(digit_at(d, i.to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
 priv fn trim_mantissa(x: Number) -> std.bigint.BigInt { x.mant.shr(trailing_zeros(x.mant)) }
 
 impl std.Show for Number {

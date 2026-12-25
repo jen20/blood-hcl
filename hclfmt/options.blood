@@ -1,0 +1,55 @@
+/// The arguments of the command.
+namespace hclfmt
+
+priv const USAGE: str = "Usage: hclfmt [options] [file ...]
+
+Changes the spaces in HCL files to the canonical layout. With no files, it
+reads standard input.
+
+Options:
+  -w, --write       Change the files, and print nothing.
+  -l, --list        Print the names of the files whose layout is not
+                    canonical, and exit with status 3 if there are any.
+  --skip-check      Format a file even if it has syntax errors.
+  -h, --help        Print this help.
+"
+
+/// What to do with the files.
+@derive(Eq, Show)
+pub struct Options {
+    /// Change the files.
+    pub write: bool = false,
+    /// Print the names of the files that would change, and not their text.
+    pub list: bool = false,
+    /// Do not look for syntax errors.
+    pub skip_check: bool = false,
+    pub help: bool = false,
+    /// The names of the files, or empty for standard input.
+    pub files: Vec<str> = [],
+}
+
+/// The command does not have the option.
+@derive(Eq, Show)
+pub struct UnknownOption { pub option: str }
+
+/// Reads the arguments. Options can come after files. After `--`, each argument
+/// is the name of a file.
+pub fn Options.read(args: [str]) -> Options from {} fails { UnknownOption } {
+    let options = Options {}
+    let only_files = false
+    for arg in args {
+        if only_files || !arg.starts_with("-") || arg == "-" {
+            options.files.push(arg.clone())
+            continue
+        }
+        match arg {
+            "-w" | "--write" => options.write = true,
+            "-l" | "--list" => options.list = true,
+            "--skip-check" => options.skip_check = true,
+            "-h" | "--help" => options.help = true,
+            "--" => only_files = true,
+            _ => fail UnknownOption { option: arg.clone() },
+        }
+    }
+    options
+}

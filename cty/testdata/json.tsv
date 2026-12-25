@@ -5296,3 +5296,57 @@ readtype	x:205b20226d617022202c2022626f6f6c22205d20	bool map
 readtype	s:	at : EOF
 readtype	s:["object",{"e\u0301":"bool"}]	bool object/é
 readtype	s:["set",["tuple",[["object",{}]]]]	object/ tuple/1 set
+writetype	capsule/door	at : type not allowed: door
+write	capsule/door null	capsule/door	null
+write	capsule/door null	dynamic	at : failed to serialize type: type not allowed: door
+write	capsule/door null capsule/door null [2]	dynamic list	at n:0: failed to serialize type: type not allowed: door
+write	n:1 capsule/door null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: type not allowed: door
+write	capsule/door unknown	dynamic	at : value is not known
+write	capsule/door null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	capsule/door	capsule/door null
+writetype	capsule/door list	at : type not allowed: door
+write	capsule/door list null	capsule/door list	null
+write	capsule/door list null	dynamic	at : failed to serialize type: type not allowed: door
+write	capsule/door list null capsule/door list null [2]	dynamic list	at n:0: failed to serialize type: type not allowed: door
+write	n:1 capsule/door list null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: type not allowed: door
+write	capsule/door list unknown	dynamic	at : value is not known
+write	capsule/door list null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	capsule/door list	capsule/door list null
+writetype	capsule/door set map	at : type not allowed: door
+write	capsule/door set map null	capsule/door set map	null
+write	capsule/door set map null	dynamic	at : failed to serialize type: type not allowed: door
+write	capsule/door set map null capsule/door set map null [2]	dynamic list	at n:0: failed to serialize type: type not allowed: door
+write	n:1 capsule/door set map null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: type not allowed: door
+write	capsule/door set map unknown	dynamic	at : value is not known
+write	capsule/door set map null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	capsule/door set map	capsule/door set map null
+writetype	capsule/door tuple/1	at : json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 null	capsule/door tuple/1	null
+write	capsule/door tuple/1 null	dynamic	at : failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 null capsule/door tuple/1 null [2]	dynamic list	at n:0: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	n:1 capsule/door tuple/1 null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 unknown	dynamic	at : value is not known
+write	capsule/door tuple/1 null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	capsule/door tuple/1	capsule/door tuple/1 null
+writetype	string capsule/door object/a,b	at : json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	string capsule/door object/a,b null	string capsule/door object/a,b	null
+write	string capsule/door object/a,b null	dynamic	at : failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	string capsule/door object/a,b null string capsule/door object/a,b null [2]	dynamic list	at n:0: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	n:1 string capsule/door object/a,b null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	string capsule/door object/a,b unknown	dynamic	at : value is not known
+write	string capsule/door object/a,b null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	string capsule/door object/a,b	string capsule/door object/a,b null
+writetype	capsule/door tuple/1 object/a list	at : json: error calling MarshalJSON for type *cty.Type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 object/a list null	capsule/door tuple/1 object/a list	null
+write	capsule/door tuple/1 object/a list null	dynamic	at : failed to serialize type: json: error calling MarshalJSON for type *cty.Type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 object/a list null capsule/door tuple/1 object/a list null [2]	dynamic list	at n:0: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	n:1 capsule/door tuple/1 object/a list null <a,b>	number dynamic object/a,b	at .b: failed to serialize type: json: error calling MarshalJSON for type *cty.Type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	capsule/door tuple/1 object/a list unknown	dynamic	at : value is not known
+write	capsule/door tuple/1 object/a list null (1) mark/a	dynamic	at : value has marks, so it cannot be serialized as JSON
+read	s:null	capsule/door tuple/1 object/a list	capsule/door tuple/1 object/a list null
+write	c:door:7	dynamic	at : failed to serialize type: type not allowed: door
+write	c:door:7 (1)	dynamic	at : failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	c:door:7 number unknown (2)	dynamic	at : failed to serialize type: json: error calling MarshalJSON for type *cty.Type: type not allowed: door
+write	c:door:7 #1	dynamic set	at c:door:7: failed to serialize type: type not allowed: door
+write	c:door:7	string	at : string required, but have door
+write	c:door:7	capsule/key	at : key required

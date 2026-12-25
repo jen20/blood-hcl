@@ -71,6 +71,7 @@ priv fn name_of(r: Rules, id: u64, constraint: bool) -> str {
             .String => "string",
             .Number => "number",
             .Bool => "bool",
+            .Capsule(name) => name.clone(),
             .Dynamic => if !constraint { "dynamic" } else if out == "" { "any type" } else { "any single type" },
         })
         at = element_of(node) ?? { break }

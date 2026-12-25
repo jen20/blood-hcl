@@ -8,6 +8,8 @@ namespace cty
 /// a number or a bool to a string. A string keeps the digits of a number as they
 /// are in the text. An attribute that is missing is null.
 ///
+/// A capsule has no JSON, so only null fits a capsule type.
+///
 /// As in Go, the name of an attribute must be in NFC in the text, and text after
 /// the first value does not matter.
 pub fn Value.from_json(text: [u8], ty: Type) -> Value fails { PathError } {
@@ -131,6 +133,7 @@ priv fn start_json(text: [u8], tree: JsonTree, mut table: TypeTable, first: u64,
     let items: Vec<Data> = []
     let shape: JsonShape = match node_at(table, want) {
         .String | .Number | .Bool | .Dynamic => { return .Some((want, read_simple_json(text, token, node_at(table, want))?)) },
+        .Capsule(name) => fail JsonError { message: "unsupported type $name" },
         .List(_) => .List,
         .Set(_) => .Set,
         .Map(_) => .Map,

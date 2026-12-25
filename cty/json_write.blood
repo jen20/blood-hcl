@@ -20,7 +20,8 @@ priv struct OpenJsonValue {
 /// as [[Value.from_untyped_json]] reads.
 ///
 /// A value that does not have the type converts to it first. The value must be
-/// known and have no marks at any depth, and an infinity has no JSON. The path of
+/// known and have no marks at any depth. An infinity has no JSON, and neither has a
+/// capsule: replace it first, for example with [[Value.transform]]. The path of
 /// the error is the one of the first part with a problem. In it, the key of an element
 /// of a set is unknown.
 pub fn Value.to_json(v: Value, ty: Type) -> str fails { PathError } {
@@ -35,11 +36,14 @@ priv fn written_json(move v: ValueView, ty: Type) -> str fails { PathError } {
     // The number of steps to the value that is written with its type, if there is
     // one. A value in it has its type already, so this does not repeat in it.
     let typed: Option<u64> = .None
+    let own_type = ""
     let at = OpenJsonValue { value: v, want: view_type(ty), next: 0 }
     while true {
         if at.value.is_marked() { fail json_problem(open, typed, "value has marks, so it cannot be serialized as JSON") }
         if !at.value.is_known() { fail json_problem(open, typed, "value is not known") }
         if at.want.is_none() && at.value.ty.is_some() {
+            // As in Go, a type without JSON is the first problem of the value.
+            if at.value.ty is .Some(own) { own_type = own.to_json() catch { e => fail json_problem(open, typed, "failed to serialize type: $e") } }
             typed = .Some(open.len())
             out.push("{\"value\":")
             at.want = at.value.ty
@@ -53,7 +57,7 @@ priv fn written_json(move v: ValueView, ty: Type) -> str fails { PathError } {
             write_json_end(mut out, done.value)
             if typed == .Some(last) {
                 out.push(",\"type\":")
-                if done.want is .Some(own) { write_type_json(mut out, own) }
+                out.push(own_type)
                 out.push("}")
                 typed = .None
             }
@@ -101,6 +105,10 @@ priv fn write_json_start(mut out: str, v: ValueView) fails { JsonError } {
         .Items(_) => out.push(if v.ty is .Some(.Object { .. }) { "{" } else { "[" }),
         .Entries { .. } => out.push("{"),
         .Members { .. } => out.push("["),
+        .Capsule(_) => {
+            let .Some(ty) = v.ty else { return }
+            fail JsonError { message: "cannot JSON-serialize ${ty.name()}" }
+        },
         _ => out.push("null"),
     }
 }

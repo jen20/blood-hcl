@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks and JSON of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -83,11 +83,25 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 ### Conversions
 
-- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. Go uses a random order, so if two attributes have a problem, the error can be about each of them.
+- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error, or the text of `Type.mismatch`, is always about the first name. Go uses a random order, so its error can be about each of them.
 - If the unification of types makes a list from tuples or a map from objects, the conversion of a tuple or object goes through that list or map. Go calculates the list or map, but then converts the original value again. This can fail or panic if one of the types contains the dynamic type.
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
 - In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
+
+### Functions
+
+- A function is a type that implements the trait `Function`, and not a value. A set of functions implements the trait `FunctionSet`.
+- The index in an argument error always counts from the first argument of the call. If a variadic argument has the wrong type, Go counts from the first variadic argument.
+- A function that gives a result of the wrong type, or a result that does not agree with its refinements, gives an error. In Go, a wrong refinement panics.
+- Go changes a panic in a function to an error. Blood cannot do this, so a function must not trap.
+- `with_descriptions` gives an error if the number of descriptions is wrong. Go panics.
+
+### Capsules
+
+- A capsule holds the name of its type and a number, which is the place of the data in a table of the caller. In Go, it holds a pointer to the data.
+- Two capsule types with the same name are equal. In Go, each call of `cty.Capsule` makes a different type.
+- A capsule type has no operations of its own. Two capsules of one type are equal if their numbers are, and a capsule converts to no other type. The [design](docs/design.md) says what a caller can do instead.
 
 ### JSON
 
@@ -99,6 +113,8 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A value from JSON never has a type with optional attributes. In Go, a null value can have one.
 - The JSON of a type with an optional attribute that is not one of its attributes gives an error. Go panics.
 - The empty tuple type is always `["tuple",[]]`. Go writes `["tuple",null]` if the type was made from a nil slice.
+- A capsule has no JSON, because its data is in a table of the caller. A capsule value gives an error with its path, and so does JSON other than null for a capsule type. Go writes and reads the data itself. Use `Value.transform` to replace the capsules first.
+- For a capsule type in the type of an object or tuple, the error is "type not allowed" and the name of the type. In Go, it also has the names of Go functions in front.
 
 ### Native syntax
 

@@ -85,7 +85,7 @@ func jsonTexts(path string) error {
 	var texts [][]byte
 	write := func(p, t string) []byte {
 		v, want := valueOf(p), typeOf(t)
-		line("write", p, t, settled(func() string { return written(v, want) }))
+		line("write", p, t, settled(func() string { return written(v, want) }, v.Type(), want))
 		text, err := ctyjson.Marshal(v, want)
 		if err != nil {
 			return nil
@@ -106,7 +106,8 @@ func jsonTexts(path string) error {
 	writeType := func(p string) {
 		text, err := ctyjson.MarshalType(typeOf(p))
 		if err != nil {
-			panic(err)
+			line("writetype", p, errorText(err))
+			return
 		}
 		line("writetype", p, string(text))
 		readType(text)
@@ -242,6 +243,27 @@ func jsonTexts(path string) error {
 	} {
 		readType([]byte(text))
 	}
+
+	// Go writes the data of a capsule, but a capsule in Blood has none. So these
+	// rows have only the types, and values that Go does not write either.
+	for _, t := range []string{
+		"capsule/door", "capsule/door list", "capsule/door set map", "capsule/door tuple/1", "string capsule/door object/a,b", "capsule/door tuple/1 object/a list",
+	} {
+		writeType(t)
+		write(t+" null", t)
+		write(t+" null", "dynamic")
+		write(t+" null "+t+" null [2]", "dynamic list")
+		write("n:1 "+t+" null <a,b>", "number dynamic object/a,b")
+		write(t+" unknown", "dynamic")
+		write(t+" null (1) mark/a", "dynamic")
+		read([]byte("null"), t)
+	}
+	write("c:door:7", "dynamic")
+	write("c:door:7 (1)", "dynamic")
+	write("c:door:7 number unknown (2)", "dynamic")
+	write("c:door:7 #1", "dynamic set")
+	write("c:door:7", "string")
+	write("c:door:7", "capsule/key")
 
 	if err := w.Flush(); err != nil {
 		return err

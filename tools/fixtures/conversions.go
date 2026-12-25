@@ -21,14 +21,53 @@ import (
 // have more than one result. Such a row lists all of them with " or " between
 // them.
 
-// settleRuns is how often settled runs an operation. The least likely order of
-// the names in a fixture comes up many times in so many runs.
-const settleRuns = 300
+const (
+	// leastSeen is how often settled expects to see the rarest result of an
+	// operation. The chance that it misses that result is less than 1 in 10^17.
+	leastSeen = 40
+	// orderChance says how likely the rarest order is: 1 in 8. A small map of Go
+	// has 8 slots, and a loop over it starts at a random one.
+	orderChance = 8
+)
 
-func settled(f func() string) string {
-	seen := map[string]bool{}
-	for range settleRuns {
-		seen[attempt(f)] = true
+// levels gives the number of objects and maps in each other whose order can
+// make a difference. An object with one attribute has only one order.
+func levels(t cty.Type) int {
+	deepest := 0
+	switch {
+	case t.IsCollectionType():
+		deepest = levels(t.ElementType())
+	case t.IsTupleType():
+		for _, e := range t.TupleElementTypes() {
+			deepest = max(deepest, levels(e))
+		}
+	case t.IsObjectType():
+		for _, e := range t.AttributeTypes() {
+			deepest = max(deepest, levels(e))
+		}
+	}
+	if t.IsMapType() || t.IsObjectType() && len(t.AttributeTypes()) > 1 {
+		deepest++
+	}
+	return deepest
+}
+
+// settled gives all the results of an operation on these types. The order at
+// each level can make a result less likely, so deep types need many more runs.
+func settled(f func() string, types ...cty.Type) string {
+	runs := leastSeen
+	for range levels(cty.Tuple(types)) {
+		runs *= orderChance
+	}
+	seen := map[string]int{}
+	for range runs {
+		seen[attempt(f)]++
+	}
+	for result, n := range seen {
+		// Then a different result can be missing too.
+		if n < leastSeen/4 {
+			panic(fmt.Sprintf("%v: the result %s came only %d times in %d runs", types, result, n, runs))
+		}
 	}
 	return strings.Join(slices.Sorted(maps.Keys(seen)), " or ")
 }
@@ -91,17 +130,21 @@ func unifiedValues(values []cty.Value, unify func([]cty.Type) (cty.Type, []conve
 	for _, v := range values {
 		tys = append(tys, v.Type())
 	}
-	_, convs := unify(tys)
-	if convs == nil {
-		return "none"
-	}
 	all := make([]string, 0, len(values))
 	for i, v := range values {
-		if convs[i] == nil {
-			all = append(all, "same")
-			continue
-		}
-		all = append(all, attempt(func() string { return converted(convs[i](v)) }))
+		all = append(all, settled(func() string {
+			_, convs := unify(tys)
+			switch {
+			case convs == nil:
+				return "none"
+			case convs[i] == nil:
+				return "same"
+			}
+			return converted(convs[i](v))
+		}, tys...))
+	}
+	if all[0] == "none" {
+		return "none"
 	}
 	return strings.Join(all, " ; ")
 }
@@ -242,7 +285,7 @@ func conversions(path string) error {
 		ta, tb := typeOf(a), typeOf(b)
 		line("find", a, b,
 			strconv.FormatBool(convert.GetConversion(ta, tb) != nil), strconv.FormatBool(convert.GetConversionUnsafe(ta, tb) != nil),
-			settled(func() string { return convert.MismatchMessage(ta, tb) }))
+			settled(func() string { return convert.MismatchMessage(ta, tb) }, ta, tb))
 		line("conform", a, b, settled(func() string {
 			var all []string
 			for _, err := range ta.TestConformance(tb) {
@@ -251,16 +294,16 @@ func conversions(path string) error {
 			// The errors about one object come in a random order.
 			slices.Sort(all)
 			return cmp.Or(strings.Join(all, " ; "), "none")
-		}))
+		}, ta, tb))
 	}
 	rows := 0
 	change := func(p, t string) {
 		v, want := valueOf(p), typeOf(t)
-		result := settled(func() string { return converted(convert.Convert(v, want)) })
+		result := settled(func() string { return converted(convert.Convert(v, want)) }, v.Type(), want)
 		// The safe conversion almost always gives the same result.
 		safeResult := "none"
 		if safe := convert.GetConversion(v.Type(), want); safe != nil {
-			if safeResult = settled(func() string { return converted(safe(v)) }); safeResult == result {
+			if safeResult = settled(func() string { return converted(safe(v)) }, v.Type(), want); safeResult == result {
 				safeResult = "same"
 			}
 		}
@@ -270,7 +313,7 @@ func conversions(path string) error {
 		if rows++; rows%15 == 0 {
 			late := convert.GetConversionUnsafe(cty.DynamicPseudoType, want)
 			// Go panics for a null or unknown value that does not fit a tuple type.
-			if result := settled(func() string { return converted(late(v)) }); result != failed {
+			if result := settled(func() string { return converted(late(v)) }, v.Type(), want); result != failed {
 				line("late", p, t, result)
 			}
 		}
@@ -281,7 +324,7 @@ func conversions(path string) error {
 			tys = append(tys, typeOf(p))
 		}
 		line("unify", strings.Join(programs, " ; "),
-			settled(func() string { return unified(tys, convert.Unify) }), settled(func() string { return unified(tys, convert.UnifyUnsafe) }))
+			settled(func() string { return unified(tys, convert.Unify) }, tys...), settled(func() string { return unified(tys, convert.UnifyUnsafe) }, tys...))
 	}
 	unifyValues := func(programs ...string) {
 		values := make([]cty.Value, 0, len(programs))
@@ -299,8 +342,8 @@ func conversions(path string) error {
 		if structures && collections && dynamic {
 			return
 		}
-		safe := settled(func() string { return unifiedValues(values, convert.Unify) })
-		loose := settled(func() string { return unifiedValues(values, convert.UnifyUnsafe) })
+		safe := unifiedValues(values, convert.Unify)
+		loose := unifiedValues(values, convert.UnifyUnsafe)
 		if structures && collections && strings.Contains(safe+loose, failed) {
 			return
 		}

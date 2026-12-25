@@ -67,9 +67,9 @@ priv fn check(name: str, levels: u64) -> bool {
 priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.JsonError } {
     let numbers = deep_type(layers, n, .Number)
     if name == "types" {
-        let text = numbers.to_json()
+        let text = numbers.to_json()?
         let marked = cty.Type.object_with_optional([("x", numbers.clone())], ["x"]) ?? { return false }
-        return cty.Type.from_json(text)? == numbers && cty.Type.from_json(marked.to_json())? == marked
+        return cty.Type.from_json(text)? == numbers && cty.Type.from_json(marked.to_json()?)? == marked
     }
     if name == "errors" { return errors(layers, n, numbers)? }
     let v = deep_value(layers, n, number(1))?
@@ -95,8 +95,17 @@ priv fn errors(layers: Layers, n: u64, numbers: cty.Type) -> bool fails { cty.El
         let .Err(m) = try marked.to_json(numbers) else { return false }
         if m.path.steps().len() != n || !m.message.starts_with("value has marks") { return false }
     }
+    // A capsule type or value at the end.
+    let doors = deep_type(layers, n, .Capsule("door"))
+    let door = deep_value(layers, n, cty.Value.capsule("door", 7))?
+    let .Err(c) = try door.to_json(doors) else { return false }
+    if c.path.steps().len() != n || c.message != "cannot JSON-serialize door" { return false }
+    let .Err(d) = try door.to_json(.Dynamic) else { return false }
+    if d.path.steps().len() != 0 || d.message != "failed to serialize type: type not allowed: door" || (try doors.to_json()) is .Ok(_) { return false }
     let text = deep_value(layers, n, cty.Value.string("x"))?.to_json(deep_type(layers, n, .String)) ?? { return false }
     let .Err(f) = try cty.Value.from_json(text, numbers) else { return false }
+    let .Err(g) = try cty.Value.from_json(text, doors) else { return false }
+    if g.path.steps().len() != n || g.message != "unsupported type door" { return false }
     f.path.steps().len() == n && f.message == "a number is required"
 }
 
@@ -136,7 +145,7 @@ priv fn wide() -> bool fails { cty.ElementsError, cty.PathError, cty.JsonError }
     }
     let object = cty.Value.object(move attributes)
     let ty = object.type_of().to_owned()
-    if cty.Type.from_json(ty.to_json())? != ty || cty.Value.from_untyped_json(object.to_json(ty)?)? != object { return false }
+    if cty.Type.from_json(ty.to_json()?)? != ty || cty.Value.from_untyped_json(object.to_json(ty)?)? != object { return false }
     for v in [cty.Value.list(elements.clone())?, cty.Value.set(elements.clone())?, cty.Value.tuple(move elements), object.convert(.Map(.String))?] {
         if cty.Value.from_json(v.to_json(.Dynamic)?, .Dynamic)? != v { return false }
     }

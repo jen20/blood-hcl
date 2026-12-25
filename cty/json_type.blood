@@ -9,17 +9,19 @@ priv struct OpenTypeJson { ty: view Type, next: u64 }
 /// The type as JSON, as go-cty writes it. A type without parts is its name, such
 /// as `"string"` or `"dynamic"`. The others are an array of the kind and the
 /// parts, such as `["list","string"]`. [[Type.from_json]] reads it.
-pub fn Type.to_json(t: Type) -> str {
+///
+/// A capsule type has no JSON, so it gives an error, also in another type.
+pub fn Type.to_json(t: Type) -> str fails { JsonError } {
     let out = ""
-    write_type_json(mut out, t)
+    write_type_json(mut out, t)?
     out
 }
 
-priv fn write_type_json(mut out: str, t: Type) {
+priv fn write_type_json(mut out: str, t: Type) fails { JsonError } {
     let open: Vec<OpenTypeJson> = []
     let at: view Type = t
     while true {
-        out.push(type_json_start(at))
+        out.push(type_json_start(at)?)
         open.push(OpenTypeJson { ty: at, next: 0 })
         while open.len() > 0 {
             let last = open.len() - 1
@@ -64,7 +66,7 @@ priv fn part_type_at(t: Type, i: u64) -> view Type from { t } {
     }
 }
 
-priv fn type_json_start(t: Type) -> str {
+priv fn type_json_start(t: Type) -> str fails { JsonError } {
     match t {
         .String => "\"string\"",
         .Number => "\"number\"",
@@ -75,6 +77,7 @@ priv fn type_json_start(t: Type) -> str {
         .Set(_) => "[\"set\",",
         .Tuple(_) => "[\"tuple\",[",
         .Object { .. } => "[\"object\",{",
+        .Capsule(name) => fail JsonError { message: "type not allowed: $name" },
     }
 }
 

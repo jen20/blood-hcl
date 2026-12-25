@@ -1,0 +1,46 @@
+/// Functions made from other functions.
+namespace cty
+
+/// A function whose result is always unknown. It has the parameters, the return
+/// type and the refinements of the function in it, and checks its arguments.
+///
+/// It is for a function that is not pure, such as one that reads the time. Use
+/// it in a first check of a configuration, and the function itself later. The
+/// return type must still follow from the arguments alone.
+@derive(Copy)
+pub struct Unpredictable<F> { pub inner: F }
+
+impl<F: Function> Function for Unpredictable<F> {
+    fn signature(f: Unpredictable<F>) -> Signature { F.signature(f.inner) }
+    fn return_type(f: Unpredictable<F>, args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { F.return_type(f.inner, args)? }
+    fn run(_f: Unpredictable<F>, move _args: Vec<Value>, ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } { Value.unknown(ty.clone()) }
+    fn refine(f: Unpredictable<F>, move result: Refinements) -> Refinements fails { RefineError } { F.refine(f.inner, move result)? }
+}
+
+/// A function with other descriptions. [[with_descriptions]] makes it.
+pub struct Described<F> { priv inner: F, priv description: str, priv parameters: Vec<str> }
+
+/// The function with these descriptions of itself and of each parameter. A
+/// variadic parameter counts as the last one. The number of descriptions must be
+/// that of the parameters.
+pub fn with_descriptions<F: Function>(move f: F, description: str, parameters: [str]) -> Described<F> from { f } fails { Error } {
+    let s = F.signature(f)
+    if parameters.len() != s.parameters.len() + (if s.variadic.is_some() { 1 } else { 0 }) { fail Error.NoSuchElement }
+    Described { inner: move f, description: description.clone(), parameters: parameters.to_vec() }
+}
+
+impl<F: Function> Function for Described<F> {
+    fn signature(f: Described<F>) -> Signature {
+        let s = F.signature(f.inner)
+        s.description = f.description.clone()
+        let n = s.parameters.len()
+        for i in 0..n { s.parameters[i].description = f.parameters[i].clone() }
+        let variadic: Option<Parameter> = .None
+        std.mem.swap(mut s.variadic, mut variadic)
+        if move variadic is .Some(p) { s.variadic = .Some(Parameter { description: f.parameters[n].clone(), ..move p }) }
+        s
+    }
+    fn return_type(f: Described<F>, args: [Value]) -> Type fails { CallError, Error, ElementsError, PathError } { F.return_type(f.inner, args)? }
+    fn run(f: Described<F>, move args: Vec<Value>, ty: Type) -> Value fails { CallError, Error, ElementsError, PathError } { F.run(f.inner, move args, ty)? }
+    fn refine(f: Described<F>, move result: Refinements) -> Refinements fails { RefineError } { F.refine(f.inner, move result)? }
+}

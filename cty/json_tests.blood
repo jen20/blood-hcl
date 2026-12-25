@@ -50,6 +50,8 @@ priv fn json_agrees(kind: str, got: str, want: str) -> bool {
     // The path is the one of the tuple. In Go, it is the one of the value around it.
     if want.contains("not enough tuple elements") { return got.starts_with("at ") && got.ends_with(want[want.find(": ") ?? 0..]) }
     if want.contains("json: cannot unmarshal") { return got.contains(" required") || got.contains("must be a string") }
+    // Go repeats this prefix for each object or tuple type around a capsule type.
+    if want.contains("type not allowed: ") { return same_error(got, want.replace("json: error calling MarshalJSON for type *cty.Type: ", "")) }
     // Go panics.
     if want == "error" { return got.starts_with("at ") }
     let any_text = kind == "implied" || kind == "untyped" || kind == "readtype"
@@ -76,7 +78,7 @@ priv fn compare_json(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts
         } else if kind == "readtype" {
             got = json_type_result(try Type.from_json(json_text(f[1])?))
         } else if kind == "writetype" {
-            got = type_of_program(f[1])?.to_json()
+            got = match try type_of_program(f[1])?.to_json() { .Ok(s) => s, .Err(e) => "at : $e" }
         }
         if !json_agrees(kind, got, f[f.len() - 1]) {
             wrong = wrong + 1
@@ -133,4 +135,16 @@ test "a tuple with too few elements gives an error with its own path" {
     let .Err(e) = try Value.from_json("{\"a\":[true]}", ty) else { assert false; return }
     assert e.path == Path.new().attribute("a") && e.message == "not enough tuple elements (need 2)"
     assert (try Value.from_json("[]", .Tuple([.Bool]))) is .Err(_)
+}
+
+test "a capsule has no JSON" {
+    let v = Value.object([("a", Value.tuple([Value.capsule("door", 7)]))])
+    let .Err(e) = try v.to_json(v.type_of()) else { assert false; return }
+    assert e.path == Path.new().attribute("a").index(Value.number(Number.zero())) && e.message == "cannot JSON-serialize door"
+    let .Err(f) = try Value.from_json("{\"a\":[7]}", v.type_of()) else { assert false; return }
+    assert f.path == e.path && f.message == "unsupported type door"
+    let .Err(g) = try v.type_of().to_json() else { assert false; return }
+    assert "$g" == "type not allowed: door"
+    let replaced = v.transform { _, move x => if (try x.as_capsule("door")) is .Ok(_) { Value.string("front") } else { move x } }?
+    assert replaced.to_json(replaced.type_of())? == "{\"a\":[\"front\"]}"
 }

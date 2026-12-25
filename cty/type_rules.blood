@@ -147,6 +147,8 @@ priv fn convert_rule(r: Rules, from: u64, to: u64, loose: bool, mut needed: Vec<
     if target is .Dynamic || loose && source is .Dynamic { return .Some(.Yes(to)) }
     let yes = match target {
         .Dynamic => true,
+        // Only the caller knows what a capsule stands for.
+        .Capsule(_) => false,
         .String => source is .Number | .Bool,
         .Number | .Bool => loose && source is .String,
         .List(e) => {

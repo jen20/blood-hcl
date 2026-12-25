@@ -232,3 +232,11 @@ test "a value of the caller converts to a value and back" {
     assert Value.of<Vec<Leaf>>(empty)?.type_of() == Type.List(leaf.clone())
     assert Value.of<Map<str, Leaf>>(no_entries)?.type_of() == Type.Map(leaf.clone())
 }
+
+test "a map of strings converts in both directions" {
+    let tags: Map<str, str> = Map.new()
+    tags.insert("owner", "web")
+    let v = Value.of<Map<str, str>>(tags)?
+    assert v == Value.map([("owner", Value.string("web"))])?
+    assert v.decode<Map<str, str>>()? == tags
+}

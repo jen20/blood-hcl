@@ -273,10 +273,9 @@ impl<T: Convertible> Convertible for Map<str, T> {
     fn absent() -> Option<Map<str, T>> { .Some(.new()) }
     fn to_value(x: Map<str, T>) -> Value fails { PathError } {
         let elements: Vec<(str, Value)> = Vec.with_capacity(x.len())
-        for key in x.keys_view() {
-            let .Some(element) = x.get_view(key) else { continue }
-            elements.push((key.clone(), T.to_value(element) catch { e => fail error_in(.Index(Value.string(key)), move e) }))
-        }
+        let (keys, items) = (x.keys_view(), x.values_view())
+        // Blood 0.0.22 refuses `get_view` here if `T` is `str`.
+        for i in 0..keys.len() { elements.push((keys[i].clone(), T.to_value(items[i]) catch { e => fail error_in(.Index(Value.string(keys[i])), move e) })) }
         if elements.len() == 0 { return Value.map_of(value_type<T>(), []) catch { _ => fail mixed_elements() } }
         Value.map(move elements) catch { _ => fail mixed_elements() }
     }

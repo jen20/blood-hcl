@@ -61,6 +61,7 @@ test "the blocks, the attribute and the expression at each byte agree with Go" {
                     row.push("${b.type_span.start.line}:${b.type_span.start.column}:${b.type_span.start.byte} ")
                     around = b.body
                 }
+                if body.innermost_block_at(byte) is .Some(b) { assert b.body.block_at(byte).is_none() && b.range().contains(byte) } else { assert row == "" }
                 if body.attribute_at(byte) is .Some(a) { row.push("attribute ${show_range(a.range())} ") }
                 if body.expression_at(byte) is .Some(e) { row.push("expression ${show_range(e.range())}") }
                 list.push(move row)

@@ -1,0 +1,130 @@
+/// The text of diagnostics, and the lookup of parts of a source.
+namespace depth.hcl_diagnostics
+
+priv const CHECKS: [str; 10] = ["deep_source", "long_traversal", "deep_values", "many", "variables", "wrap", "scan", "block_headers", "deep_blocks", "short_text"]
+
+/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+/// The text for the first diagnostics of an evaluation.
+priv fn text_of(src: [u8], move variables: Map<str, cty.Value>) -> str {
+    let w = hcl.DiagnosticWriter.new(.Some(78), true)
+    w.add("f", hcl.SourceFile.new(src))
+    let found = hcl.parse_expression(src, "f", .initial()).value.value(hcl.EvalContext.of(move variables)).diagnostics
+    let out = ""
+    for i in 0..std.num.min(found.items.len(), 3) { w.write(found.items[i], mut out) }
+    out
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn wrapped(kind: str, move v: cty.Value) -> cty.Value from {} {
+    if kind == "object" { return cty.Value.object([("a", move v)]) }
+    if kind == "tuple" { return cty.Value.tuple([move v]) }
+    if kind == "map" { return cty.Value.map([("a", move v)]) ?? number(0) }
+    if kind == "set" { return cty.Value.set([move v]) ?? number(0) }
+    cty.Value.list([move v]) ?? number(0)
+}
+
+priv fn check_values(name: str, n: u64) -> bool {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", number(1))
+    if name == "deep_source" { return text_of(nested("(", "one.a", ")", n), move all).len() > 2 * n }
+    if name == "long_traversal" {
+        let v = number(1)
+        for _ in 0..n { v = wrapped("object", move v) }
+        let _ = all.insert("v", move v)
+        let src: Vec<u8> = []
+        src.push_str("-(true == v")
+        for _ in 0..n { src.push_str(".a") }
+        src.push_str(") + v")
+        return text_of(src, move all).len() > 2 * n
+    }
+    if name == "variables" {
+        let src: Vec<u8> = []
+        src.push_str("(true")
+        for i in 0..std.num.min(n, 20000) {
+            let _ = all.insert("v$i", number(i.to_i64()))
+            src.push_str(" && v$i == one\n")
+        }
+        src.push_str(") + 1")
+        return text_of(src, move all).contains("with one as 1,\n     v0 as 0,\n     v1 as 1,\n     v10 as 10,\n")
+    }
+    for kind in ["object", "tuple", "map", "list", "set"] {
+        let v = number(1)
+        for _ in 0..n { v = wrapped(kind, move v) }
+        let values: Map<str, cty.Value> = Map.new()
+        let _ = values.insert("null", cty.Value.null(v.type_of().to_owned()))
+        let _ = values.insert("v", move v)
+        let _ = values.insert("none", values.get("null") ?? number(0))
+        if !text_of(b"1 + (v == 1)", values.clone()).contains("\nwith v as $kind") { return false }
+        if !text_of(b"1 + (none == 1)", move values).contains("\nwith none set to null.\n") { return false }
+    }
+    true
+}
+
+priv fn error_at(byte: u64, line: u64) -> hcl.Diagnostic {
+    let start = hcl.Pos { line, column: 1, byte }
+    hcl.Diagnostic { severity: .Error, summary: "S", detail: "", subject: .Some(hcl.Range { filename: "f", start, end: hcl.Pos { line, column: 2, byte: byte + 1 } }), context: .None }
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name == "many" {
+        // Two files, and a diagnostic for each line of each one.
+        let w = hcl.DiagnosticWriter.new(.Some(20), false)
+        let all = hcl.Diagnostics.new()
+        for filename in ["f", "g"] {
+            let src = nested("b x {}\n", "", "", n / 2)
+            w.add(filename, hcl.SourceFile.new(src).with_blocks(hcl.parse(src, filename).value))
+            for i in 0..n / 2 {
+                let d = error_at(7 * i, i + 1)
+                if d.subject is .Some(r) { d.subject = .Some(hcl.Range { filename: filename.clone(), start: r.start, end: r.end }) }
+                all.items.push(move d)
+            }
+        }
+        let text = w.text(all)
+        return text.ends_with("  on g line ${n / 2}, in b \"x\":\n${n / 2}: b x {}\n\n")
+    }
+    if name == "wrap" {
+        let w = hcl.DiagnosticWriter.new(.Some(10), false)
+        let d = error_at(0, 1)
+        d.detail = std.text.from_utf8_lossy(nested("word ", "", " \n", n))
+        d.detail.push(std.text.from_utf8_lossy(nested("w", "", "", n)))
+        let out = ""
+        w.write(d, mut out)
+        return out.contains("(source code not available)\n\nword word\nword word\n") && out.len() > 7 * n
+    }
+    if name == "scan" {
+        let src = nested("ab\r\n", "", "\n", n)
+        let s = hcl.RangeScanner.new(src, .initial())
+        let lines: u64 = 0
+        while s.next(hcl.split_line) is .Some(_) { lines = lines + 1 }
+        return lines == 2 * n && s.position().line == 2 * n + 1
+    }
+    if name == "block_headers" || name == "deep_blocks" {
+        let src = if name == "deep_blocks" { nested("b x {\n", "a = 1\n", "}\n", n) } else { nested("b", "", "", 1) }
+        if name == "block_headers" { src.append_copy(nested(" \"\\n\"", " {\n}\n", "", n)) }
+        let body = hcl.parse(src, "f").get() ?? { return false }
+        let w = hcl.DiagnosticWriter.new(.None, true)
+        w.add("f", hcl.SourceFile.new(src).with_blocks(body))
+        let out = ""
+        let at = if name == "deep_blocks" { 6 * n } else { 0 }
+        w.write(error_at(at, 1), mut out)
+        let inner = body.innermost_block_at(at) ?? { return false }
+        return out.contains(", in b \"") && inner.header().starts_with("b \"")
+    }
+    if name == "short_text" {
+        let text = std.text.from_utf8_lossy(nested("9", "", "", n))
+        let quoted = cty.quoted(std.text.from_utf8_lossy(nested("\n\"", "", "", n)))
+        return (cty.Number.parse(text) ?? { return false }).to_short_text().starts_with("1e+") && quoted.len() == 4 * n + 2
+    }
+    check_values(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

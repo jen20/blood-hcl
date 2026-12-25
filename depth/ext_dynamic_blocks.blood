@@ -1,0 +1,242 @@
+/// Dynamic blocks and transforms: expand, read, decode, copy and release deep and
+/// wide bodies, and list their variables.
+namespace depth.ext_dynamic_blocks
+
+/// The ways to write the dynamic blocks around each other.
+priv const KINDS: [str; 9] = ["same", "names", "chain", "unknown", "marked", "static", "mixed", "labels", "errors"]
+
+priv const OTHERS: [str; 15] = [
+    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone",
+]
+
+priv fn all_checks() -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in KINDS { for what in ["decode", "variables", "transformed", "copied"] { out.push("${kind}_$what") } }
+    for name in OTHERS { out.push(name.clone()) }
+    out
+}
+
+priv fn number(n: u64) -> cty.Value { cty.Value.number(cty.Number.from_u64(n)) }
+
+priv fn context() -> hcl.EvalContext from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("u", cty.Value.unknown(.Dynamic))
+    variables.insert("s", cty.Value.tuple([number(7)]).with_mark("m"))
+    hcl.EvalContext.of(move variables)
+}
+
+/// A specification for blocks in blocks. Each one has the label if `named`.
+priv fn spec_of(n: u64, named: bool) -> hcl.Spec from {} {
+    let spec = hcl.Spec.attribute("c", .Dynamic)
+    for _ in 0..n { spec = if named { hcl.Spec.block_object("b", ["name"], move spec) } else { hcl.Spec.block("b", move spec) } }
+    spec
+}
+
+/// `n` blocks in each other. The innermost body has the attribute `c`.
+priv fn source_of(kind: str, n: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    for i in 0..n {
+        if kind == "static" && i > 0 || kind == "mixed" && i % 2 == 1 { src.push_str("b {\n"); continue }
+        src.push_str("dynamic \"b\" {\n")
+        if kind == "names" { src.push_str("iterator = i$i\n") }
+        src.push_str(match kind {
+            "chain" => if i == 0 { "for_each = [1]\n" } else { "for_each = [b.value]\n" },
+            "unknown" => if i == 0 { "for_each = u\n" } else { "for_each = [1]\n" },
+            "marked" => if i == 0 { "for_each = s\n" } else { "for_each = [b.value]\n" },
+            _ => "for_each = [1]\n",
+        })
+        if kind == "labels" { src.push_str("labels = [b.value]\n") }
+        src.push_str("content {\n")
+    }
+    src.push_str(match kind { "names" => if n > 1 { "c = [i0.value, i1.value][0]\n" } else { "c = i0.value\n" }, "errors" => "c = b.other\n", _ => "c = b.value\n" })
+    for i in 0..n { src.push_str(if kind == "static" && i + 1 < n || kind == "mixed" && (n - 1 - i) % 2 == 1 { "}\n" } else { "}\n}\n" }) }
+    src
+}
+
+priv fn body_of(src: [u8]) -> hcl.Body from {} { hcl.parse(src, "f").value }
+
+/// Adds nothing, but copies each body.
+@derive(Copy)
+priv struct Same { unused: u8 = 0 }
+
+impl hcl.ext.BodyTransformer<hcl.ext.Reported<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>> for Same {
+    fn transform(_t: Same, move body: hcl.ext.Reported<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>) -> hcl.ext.Reported<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>> { body.report(hcl.Diagnostics.new()) }
+}
+
+/// The innermost value and the number of errors.
+priv fn is_right(kind: str, o: hcl.Outcome<cty.Value>) -> bool {
+    if kind == "errors" { return o.diagnostics.items.len() == 1 }
+    if o.diagnostics.items.len() > 0 { return false }
+    // The value of a block in blocks is that of its body.
+    if kind == "labels" { return o.value.is_wholly_known() }
+    if kind == "unknown" { return !o.value.is_wholly_known() }
+    if kind == "marked" { return o.value.contains_marks() == (o.value != number(7)) }
+    o.value == number(1)
+}
+
+priv fn check_nested(kind: str, what: str, n: u64) -> bool {
+    let spec = spec_of(n, kind == "labels")
+    let body = body_of(source_of(kind, n))
+    let ctx = context()
+    if what == "decode" { return is_right(kind, spec.decode(hcl.ext.expand(move body), ctx)) }
+    if what == "variables" {
+        let want: u64 = if kind == "unknown" || kind == "marked" { 1 } else { 0 }
+        let some = hcl.ext.dynamic_variables(body.clone(), spec, .ExpansionOnly).len()
+        return some == want && hcl.ext.dynamic_variables(move body, spec, .All).len() == want
+    }
+    let expanded = hcl.ext.expand(move body)
+    if what == "transformed" { return is_right(kind, spec.decode(hcl.ext.transform_bodies(hcl.ext.Reported.new(move expanded), Same {}), ctx)) }
+    // The place is that of the attribute in the first body only.
+    let copy = expanded.clone()
+    let _ = spec.source_range_with(expanded.clone(), ctx, hcl.NoFunctions {})
+    let _ = spec.variables_with(expanded.clone(), ctx, hcl.NoFunctions {})
+    let bodies: Vec<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>> = [move copy]
+    is_right(kind, spec.decode(hcl.Merged.new(move bodies), ctx))
+}
+
+priv fn schema() -> hcl.BodySchema from {} { hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "c", required: false }], blocks: [hcl.BlockSchema { type_name: "b", label_names: [] }] } }
+
+/// Reads all bodies without a specification, in parts or not.
+priv fn check_reading(n: u64, partial: bool) -> bool {
+    let ctx = context()
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let waiting: Vec<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>> = [hcl.ext.expand(body_of(source_of("names", n)))]
+    let last = number(0)
+    while waiting.try_pop() is .Some(body) {
+        let content = if partial { reading.partial_content<hcl.NoFunctions, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(move body, schema()).value.content } else { reading.content<hcl.NoFunctions, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(move body, schema()).value }
+        let hcl.Content { attributes, blocks } = move content
+        for a in attributes { last = a.value(reading.context()).value }
+        for block in move blocks {
+            let hcl.Block { body: inner, .. } = move block
+            waiting.push(move inner)
+        }
+    }
+    last == number(1)
+}
+
+priv fn check_iterators(n: u64) -> bool {
+    let t = hcl.Iterators.new()
+    let scopes: Vec<hcl.IteratorScope> = [hcl.IteratorScope.none()]
+    for i in 0..n { scopes.push(t.add(scopes[i], if i % 2 == 0 { "a" } else { "b$i" }, number(i), .Names)) }
+    let deepest = scopes[n]
+    if deepest.is_none() || !t.has(deepest, "a") || t.has(scopes[1], "b1") || t.secrecy(deepest) == .Open { return false }
+    // From one scope to the next.
+    for i in 1..n + 1 { if !t.has(scopes[i], "a") { return false } }
+    let e = hcl.parse_expression(b"[a, b1, other]", "e", .initial()).value
+    let marks = cty.Marks.of(["m"])
+    let placed = t.place(deepest, move e, marks)
+    let used = [v.root.clone() for v in placed.variables()]
+    let copy = t.clone()
+    used == ["other"] && copy.value(scopes[2], "b1") is .Some(_)
+}
+
+/// Two deep blocks next to each other, so that a read can go from one to the other.
+priv fn check_two_chains(n: u64) -> bool {
+    let spec = hcl.Spec.attribute("c", .Dynamic)
+    for _ in 0..n / 2 { spec = hcl.Spec.block_tuple("b", hcl.BlockCount {}, move spec) }
+    let src = source_of("chain", n / 2)
+    let again = src.clone()
+    src.append_move(move again)
+    let found = spec.decode(hcl.ext.expand(body_of(src)), context())
+    found.diagnostics.items.len() == 0
+}
+
+/// One element that is deep in different ways.
+priv fn check_deep_value(n: u64) -> bool {
+    for kind in ["list", "map", "set", "object", "tuple", "marked"] {
+        let v = number(1)
+        for _ in 0..n {
+            v = if kind == "list" { cty.Value.list([move v]) ?? number(0) } else if kind == "map" { cty.Value.map([("a", move v)]) ?? number(0) } else if kind == "set" { cty.Value.set([move v]) ?? number(0) } else if kind == "object" { cty.Value.object([("a", move v)]) } else { cty.Value.tuple([move v]) }
+            if kind == "marked" { v = v.with_mark("m") }
+        }
+        let variables: Map<str, cty.Value> = .new()
+        variables.insert("v", v.clone())
+        let ctx = hcl.EvalContext.of(move variables)
+        let spec = hcl.Spec.block("b", hcl.Spec.attribute("c", .Dynamic))
+        let hcl.Outcome { value, diagnostics } = spec.decode(hcl.ext.expand(body_of(b"dynamic \"b\" {\n for_each = [v]\n content {\n c = b.value\n }\n}\n")), ctx)
+        if diagnostics.items.len() > 0 || value != v { return false }
+        // These have a diagnostic with the value.
+        for text in ["dynamic \"b\" {\n for_each = [1]\n labels = [v]\n content {\n }\n}\n", "dynamic \"b\" {\n for_each = v\n content {\n c = b.other\n }\n}\n"] {
+            let named = hcl.Spec.block_object("b", ["name"], hcl.Spec.object([]))
+            let bytes: [u8] = text
+            if named.decode(hcl.ext.expand(body_of(bytes)), ctx).diagnostics.items.len() == 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn check_wide(name: str, n: u64) -> bool {
+    let src: Vec<u8> = []
+    let count = n / 10
+    let spec = hcl.Spec.block_tuple("b", hcl.BlockCount {}, hcl.Spec.attribute("c", .Dynamic))
+    if name == "wide_labels" { spec = hcl.Spec.block_object("b", ["name"], hcl.Spec.attribute("c", .Dynamic)) }
+    if name == "wide_blocks" || name == "wide_waiting" {
+        for i in 0..count { src.push_str(if i % 2 == 0 { "dynamic \"b\" {\n for_each = [1]\n content {\n  c = b.value\n }\n}\n" } else { "b {\n}\n" }) }
+    } else if name == "wide_names" {
+        // Each name is another iterator.
+        for i in 0..count { src.push_str("dynamic \"b\" {\n for_each = [1]\n iterator = i$i\n content {\n  c = i$i.value\n }\n}\n") }
+    } else if name == "wide_attributes" {
+        src.push_str("dynamic \"b\" {\n for_each = [1]\n content {\n  c = [")
+        for _ in 0..count { src.push_str("b.value, ") }
+        src.push_str("]\n }\n}\n")
+    } else {
+        src.push_str("dynamic \"b\" {\n for_each = [")
+        for i in 0..count { src.push_str("$i, ") }
+        src.push_str("]\n")
+        if name == "wide_labels" { src.push_str("labels = [b.key]\n") }
+        src.push_str(" content {\n  c = b.value\n }\n}\n")
+    }
+    let body = body_of(src)
+    if hcl.ext.dynamic_variables(body.clone(), spec, .All).len() > 0 { return false }
+    if name == "wide_waiting" {
+        let ctx = context()
+        let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+        let other = hcl.BodySchema { attributes: [], blocks: [] }
+        let hcl.Partial { rest, .. } = reading.partial_content<hcl.NoFunctions, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(hcl.ext.expand(move body), other).value
+        return reading.content<hcl.NoFunctions, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(move rest, schema()).value.blocks.len() == count
+    }
+    let hcl.Outcome { value, diagnostics } = spec.decode(hcl.ext.expand(move body), context())
+    diagnostics.items.len() == 0 && (value.as_view().count() ?? 0) == (if name == "wide_attributes" { 1 } else { count })
+}
+
+priv fn describe(_block: Option<str>, _around: u64) -> Option<hcl.ext.BodyDescription> { .Some(hcl.ext.BodyDescription { schema: schema(), number: 0 }) }
+
+priv fn check(name: str, n: u64) -> bool {
+    let parts = name.split("_")
+    for kind in KINDS { if parts.len() == 2 && parts[0] == kind { return check_nested(kind, parts[1], n) } }
+    if name.starts_with("wide") { return check_wide(name, n) }
+    if name == "reading" { return check_reading(n, false) }
+    if name == "rest" { return check_reading(n, true) }
+    if name == "iterators" { return check_iterators(n) }
+    if name == "two_chains" { return check_two_chains(n) }
+    if name == "deep_value" { return check_deep_value(n) }
+    if name == "own_schemas" { return hcl.ext.variables_in_blocks(body_of(source_of("marked", n)), .All, describe).len() == 1 }
+    if name == "invalid_bodies" {
+        // The body in it is released, and it is copied with its diagnostics.
+        let body = hcl.ext.Reported.new(body_of(source_of("same", n)))
+        let refused = body.clone().report(hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Error, summary: "No", detail: "", subject: .None, context: .None }] })
+        let hcl.Outcome { value: hcl.Partial { rest, .. }, diagnostics } = hcl.AnyBody.partial_content<hcl.ext.Reported<hcl.Body>>(move refused, schema())
+        let none: hcl.ext.Reported<hcl.Body> = hcl.ext.Reported.invalid(diagnostics, .None)
+        let _ = hcl.AnyBody.just_attributes<hcl.ext.Reported<hcl.Body>>(move none)
+        let _ = hcl.AnyBody.just_attributes<hcl.ext.Reported<hcl.Body>>(move rest)
+        return true
+    }
+    if name == "pairs" {
+        let both = hcl.ext.TransformerPair { first: Same {}, second: Same {} }
+        return is_right("same", spec_of(n, false).decode(hcl.ext.transform_bodies(hcl.ext.Reported.new(hcl.ext.expand(body_of(source_of("same", n)))), both), context()))
+    }
+    // Without a reading.
+    let waiting: Vec<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>> = [hcl.ext.expand_with(body_of(source_of("same", n)), hcl.ext.AnyCollection {})]
+    let count: u64 = 0
+    while waiting.try_pop() is .Some(body) {
+        count = count + 1
+        let hcl.Content { blocks, .. } = hcl.AnyBody.content<hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>>(move body, schema()).value
+        for block in move blocks {
+            let hcl.Block { body: inner, .. } = move block
+            waiting.push(move inner)
+        }
+    }
+    count == n + 1
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(all_checks(), check) } }

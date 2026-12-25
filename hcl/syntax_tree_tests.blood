@@ -49,6 +49,10 @@ priv fn show_expression_node(e: ExpressionView) -> str fails { cty.TooManyDigits
             "for ${names.key ?? ""} ${names.value} false"
         },
         .SyntaxError { errors } => "error ${errors.len()}",
+        .JsonScalar => "json scalar",
+        .JsonString { text, .. } => "json $text",
+        .JsonArray => "json array",
+        .JsonObject => "json object",
     }
 }
 

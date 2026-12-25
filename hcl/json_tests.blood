@@ -1,0 +1,262 @@
+namespace hcl
+
+/// The results of all operations on an expression, as the function jsonValueText in
+/// Go writes them.
+priv fn show_json(src: [u8], start: Pos, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } {
+    let Outcome { value: e, diagnostics } = parse_json_expression(src, "f", start)
+    let literal = show_outcome(e.value(EvalContext.literal()))?
+    "${show_diagnostics(diagnostics)}\t$literal\t${show_expression(e, ctx)?}\t${show_static(e)?}\t${show_static_call(e)}"
+}
+
+test "expressions in JSON agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/json.tsv")?
+        let root = EvalContext.of(fixture_variables(text)?)
+        let middle = EvalContext.child(root, Map.new())
+        let ctx = middle.child(inner_variables()?)
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] != "json" { continue }
+            let src = read_hex(f[2])?
+            let got = show_json(src, read_pos(f[1]), ctx)?.replace("\n", "\u{240a}").replace("\r", "\u{240d}")
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 { let _ = dbg("${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 4000
+    }
+}
+
+/// Contents and their values, as the function contentsWithValues in Go writes them.
+priv fn show_json_content(c: Content<JsonBody>) -> str {
+    let rows: Vec<str> = []
+    for a in c.attributes { rows.push("${a.name()}=${show_span(a.name_span)} ${show_range(a.expression().range())}") }
+    rows.sort()
+    let all: Vec<str> = [show_content(c)]
+    all.append_move(move rows)
+    for b in c.blocks {
+        let Outcome { value, diagnostics } = AnyBody.just_attributes<JsonBody>(b.body.clone())
+        all.push("${show_attributes(value)}!${show_diagnostics(diagnostics)}")
+    }
+    std.text.join(all, "|")
+}
+
+priv fn show_json_body(src: [u8], start: Pos, first: BodySchema, second: BodySchema) -> str {
+    let Outcome { value: body, diagnostics } = parse_json_at(src, "f", start)
+    let places: Vec<str> = []
+    let at: u64 = 0
+    while at < src.len() {
+        places.push(std.text.to_hex(std.bytes.of_str(body.context_at(start.byte + at) ?? "")))
+        at = at + 3
+    }
+    let rows: Vec<str> = [show_diagnostics(diagnostics), std.text.join(places, ","), show_place(body.missing_item_range())]
+    let whole = AnyBody.content<JsonBody>(body.clone(), first)
+    rows.push(show_diagnostics(whole.diagnostics))
+    rows.push(show_json_content(whole.value))
+    let Outcome { value: Partial { content, rest }, diagnostics: more } = AnyBody.partial_content<JsonBody>(move body, first)
+    rows.push(show_diagnostics(more))
+    rows.push(show_json_content(content))
+    let after = AnyBody.content<JsonBody>(rest.clone(), second)
+    rows.push(show_diagnostics(after.diagnostics))
+    rows.push(show_json_content(after.value))
+    let last = AnyBody.just_attributes<JsonBody>(move rest)
+    rows.push(show_diagnostics(last.diagnostics))
+    rows.push(show_attributes(last.value))
+    std.text.join(rows, "\t")
+}
+
+/// Reads a schema as [[read_schema]] does. A `~` is the name `//`.
+priv fn json_schema(text: str) -> BodySchema {
+    let schema = read_schema(text)
+    for i in 0..schema.attributes.len() { if schema.attributes[i].name == "~" { schema.attributes[i].name = "//" } }
+    for i in 0..schema.blocks.len() { if schema.blocks[i].type_name == "~" { schema.blocks[i].type_name = "//" } }
+    schema
+}
+
+test "bodies in JSON agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/json_bodies.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[1])?
+            let got = show_json_body(src, read_pos(f[0]), json_schema(f[2]), json_schema(f[3])).replace("\n", "\u{240a}").replace("\r", "\u{240d}")
+            let want = std.text.join(f[4..].to_vec(), "\t")
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)} ${f[2]} , ${f[3]}\n  want $want\n  got  $got") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 1000
+    }
+}
+
+test "specifications decode JSON as in Go" {
+    provide { std.sys.Host } {
+        // The expressions and variables are those of the native syntax.
+        let native = std.sys.Fs.read_text("hcl/testdata/specs.tsv")?
+        let variables = fixture_variables(native)?
+        let machine = SpecMachine { data: Machine { types: [], values: [] }, specs: [], expressions: [] }
+        for line in native.lines() {
+            let f = line.split("\t")
+            let bytes: [u8] = f[1]
+            if f[0] == "expression" { machine.expressions.push(parse_expression(bytes, "spec", .initial()).get()?) }
+        }
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/json_specs.tsv")?.lines() {
+            let f = line.split("\t")
+            let spec = spec_of(mut machine, f[1])?
+            let source: [u8] = f[2]
+            let actions = TestActions { variables: variables.clone() }
+            let body = parse_json(source, "f").value
+            let cells = show_spec<JsonBody, TestActions>(spec, move body, variables, mut actions)?.split("\t")
+            // Go gives another place or type in these rows.
+            if f[10] == "?" { cells[7] = "?" }
+            if f[1].contains("=eval/") || f[1].contains("=call/") { cells[0] = cells[0].replace("?", "") }
+            let got = std.text.join(cells, "\t")
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 { let _ = dbg("${f[1]}\n${f[2]}\n  want $want\n  got  $got") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 500
+    }
+}
+
+test "the text of diagnostics about JSON agrees with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/json_texts.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[1])?
+            let w = writer_of(f[0])?
+            let Outcome { value: body, diagnostics } = parse_json(src, "main.hcl")
+            w.add("main.hcl", SourceFile.new(src).with_json(body.clone()))
+            let more = body.content(json_schema("a! / b:name"))
+            diagnostics.items.append_move(move more.diagnostics.items)
+            let got = text_with_same_messages(w, move diagnostics)
+            let want = std.text.from_utf8_lossy(read_hex(f[2])?)
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 5 { let _ = dbg("${std.text.from_utf8_lossy(src)}\n  want ${cty.quoted(want)}\n  got  ${cty.quoted(got)}") }
+            }
+        }
+        assert wrong == 0
+        assert rows > 300
+    }
+}
+
+/// The ports of the services in a configuration of any syntax.
+priv fn ports_in<B: AnyBody>(move body: B) -> str fails { Diagnostics, cty.TooManyDigits, cty.Error } {
+    let out: Vec<str> = []
+    let content = B.content(move body, read_schema("zone! / service:name")).get()?
+    for service in move content.blocks {
+        let Block { labels, body: inside, .. } = move service
+        let inner = B.content(move inside, read_schema("port! /")).get()?
+        let .Some(port) = inner.attribute("port") else { fail cty.Error.NoSuchElement }
+        out.push("${labels[0].text} ${show_value(port.value(EvalContext.new()).get()?)?}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "one function reads both syntaxes" {
+    let native = parse(b"zone = 1\nservice \"web\" {\n  port = 80\n}\nservice \"db\" {\n  port = 5000 + 432\n}\n", "main.hcl").get()?
+    let json = parse_json(b"{\"zone\": 1, \"//\": \"a comment\", \"service\": {\"web\": {\"port\": 80}, \"db\": {\"port\": \"${5000 + 432}\"}}}", "main.hcl.json").get()?
+    assert ports_in(move native)? == "web 80, db 5432"
+    assert ports_in(move json)? == "web 80, db 5432"
+}
+
+test "a string is a template, and in a literal context only text" {
+    let e = parse_json_expression(b"{\"${a}\": \"${b} and $${b}\"}", "f", .initial()).get()?
+    let all: Map<str, cty.Value> = Map.new()
+    all.insert("a", cty.Value.string("name"))
+    all.insert("b", cty.Value.bool(true))
+    let ctx = EvalContext.of(move all)
+    assert program_for(e.value(ctx).get()?.as_view())? == program_for(cty.Value.object([("name", cty.Value.string("true and $${b}"))]).as_view())?
+    let text = cty.Value.object([("$${a}", cty.Value.string("$${b} and $$$${b}"))])
+    assert e.value(EvalContext.literal()).get()? == text
+    // The context of a function or a loop in it is not literal.
+    assert e.value(EvalContext.literal().child(Map.new())).diagnostics.has_errors()
+}
+
+test "the tree of an expression shows the syntax" {
+    let e = parse_json_expression(b"[1, \"a\", \"${a}\", \"${\", {\"b\": null}]", "f", .initial()).value
+    assert e.is_json()
+    assert !parsed("[1]")?.is_json()
+    let inside = e.elements()?
+    assert inside[0].literal() is .Some(_)
+    assert inside[1].to_expression().is_string_literal()
+    assert !inside[2].to_expression().is_string_literal()
+    assert !inside[3].to_expression().is_string_literal()
+    if inside[2].kind() is .JsonString { text, template: .Some(t), errors } {
+        assert text == "$${a}"
+        assert errors.len() == 0
+        assert !t.is_json()
+        assert t.keyword().is_none()
+    } else { assert false }
+    if inside[3].kind() is .JsonString { template, errors, .. } {
+        assert template.is_none()
+        assert errors.len() == 1
+    } else { assert false }
+    assert inside[4].pairs()?[0].key.kind() is .JsonString { .. }
+}
+
+test "a diagnostic about JSON does not show a marked name" {
+    let all: Map<str, cty.Value> = Map.new()
+    all.insert("secret", cty.Value.string("password").with_mark("m"))
+    all.insert("wrong", cty.Value.object([("password", cty.Value.bool(true))]).with_mark("m"))
+    all.insert("open", cty.Value.string("name"))
+    let ctx = EvalContext.of(move all)
+    let twice = parse_json_expression(b"{\"${secret}\": 1, \"${secret}\": 2}", "f", .initial()).get()?.value(ctx)
+    assert twice.value.is_marked()
+    assert twice.diagnostics.items.len() == 1
+    assert twice.diagnostics.items[0].detail == "There is already a value for one of the attributes at f:1,2-13."
+    let open = parse_json_expression(b"{\"${open}\": 1, \"${open}\": 2}", "f", .initial()).get()?.value(ctx)
+    assert open.diagnostics.items[0].detail == "There is already a value for the attribute \"name\" at f:1,2-11."
+    let wrong = parse_json_expression(b"{\"${wrong}\": 1}", "f", .initial()).get()?.value(ctx)
+    assert wrong.diagnostics.items.len() == 1
+    assert !wrong.diagnostics.items[0].detail.contains("password")
+}
+
+test "a position at the end of the numbers does not overflow" {
+    let last = 0u64.wrapping_sub(3)
+    let start = Pos { line: last, column: last, byte: last }
+    let src: [u8] = b"{\n\t\"a\": \"${b} \\q\",\n\"b\": {\"x\": {\"c\": \"${c\"}}\n}\n\n"
+    let Outcome { value: body, diagnostics } = parse_json_at(src, "f", start)
+    assert diagnostics.items.len() == 1
+    let whole = body.content(read_schema("a / b:name"))
+    assert whole.value.blocks.len() == 1
+    assert parse_json_expression(src, "f", start).value.value(EvalContext.new()).diagnostics.has_errors()
+}
+
+test "a property of a body with a wrong name gets a suggestion" {
+    let result = parse_json(b"{\"imag\": 1, \"contaner\": {}, \"other\": 1}", "f").get()?.content(read_schema("port image / service container"))
+    let expected = [
+        "An argument or a block with the name \"imag\" cannot be here. Did you mean \"image\"?", "An argument or a block with the name \"contaner\" cannot be here. Did you mean \"container\"?",
+        "An argument or a block with the name \"other\" cannot be here.",
+    ]
+    assert std.text.join([d.detail.clone() for d in result.diagnostics.items], "\n") == std.text.join(expected.to_vec(), "\n")
+}
+
+test "the path to a byte names the objects around it" {
+    let src: [u8] = b"{\"resource\": {\"x\": [{\"y\": 1}]}}"
+    let body = parse_json(src, "f").get()?
+    assert body.context_at(1).is_none()
+    assert body.context_at(14) == .Some("resource")
+    assert body.context_at(27) == .Some("resource.x[0]")
+    assert body.context_at(1000).is_none()
+}

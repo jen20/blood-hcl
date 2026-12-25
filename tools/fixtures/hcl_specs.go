@@ -391,9 +391,12 @@ func showsKeyedLabel(spec hcldec.Spec) bool {
 
 // specText gives the results of all operations.
 func specText(program, source string) string {
-	spec := specOf(program)
 	file, _ := hclsyntax.ParseConfig([]byte(source), "f", hcl.InitialPos)
-	body, ctx := specBody{file.Body}, specContext()
+	return specBodyText(program, specBody{file.Body})
+}
+
+func specBodyText(program string, body hcl.Body) string {
+	spec, ctx := specOf(program), specContext()
 	value, diags := hcldec.Decode(body, spec, ctx)
 	// If a map of blocks has several labels but no blocks, its value in Go has
 	// only one level, which is not the implied type. Then it can also be different

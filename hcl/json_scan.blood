@@ -1,0 +1,122 @@
+/// The scanner for the JSON syntax.
+///
+/// It accepts more than JSON has. For example, all letters together are a
+/// keyword. So the parser can say what is wrong with them.
+namespace hcl
+
+@derive(Copy, Eq)
+priv enum JsonTokenKind { OBrace, CBrace, OBrack, CBrack, Comma, Colon, Equals, Keyword, Text, Number, Invalid, EOF }
+
+@derive(Copy)
+priv struct JsonToken {
+    kind: JsonTokenKind,
+    /// The place of the bytes in the source.
+    from: u64,
+    to: u64,
+    span: Span,
+}
+
+/// Reads one token after another, and knows the next one.
+priv struct JsonScanner { src: [u8], at: u64, pos: Pos, next: JsonToken }
+
+priv fn json_scanner(src: [u8], start: Pos) -> JsonScanner from { src } {
+    let nothing = JsonToken { kind: .EOF, from: 0, to: 0, span: Span { start, end: start } }
+    let s = JsonScanner { src, at: 0, pos: start, next: nothing }
+    s.next = scan_json_token(mut s)
+    s
+}
+
+/// Reads a token. After the end, this gives the end again.
+priv fn read_json(mut s: JsonScanner) -> JsonToken {
+    let t = s.next
+    if t.kind != .EOF { s.next = scan_json_token(mut s) }
+    t
+}
+
+priv fn scan_json_token(mut s: JsonScanner) -> JsonToken {
+    skip_json_space(mut s)
+    let from = s.at
+    let start = s.pos
+    if from == s.src.len() { return JsonToken { kind: .EOF, from, to: from, span: Span { start, end: start } } }
+    let kind = json_token_kind(s.src[from])
+    let end = from + 1
+    match kind {
+        .Text => {
+            scan_json_string(mut s)
+            end = s.at
+        },
+        .Number => while end < s.src.len() && (is_number_start(s.src[end]) || s.src[end] is 'e' | 'E') { end = end + 1 },
+        .Keyword => while end < s.src.len() && (is_letter(s.src[end]) || s.src[end] == '_') { end = end + 1 },
+        _ => (),
+    }
+    if kind != .Text {
+        s.at = end
+        s.pos = forward(start, end - from, end - from)
+    }
+    // The parser does not go past such a token. As in Go, the source ends here.
+    if kind == .Invalid { s.at = s.src.len() }
+    JsonToken { kind, from, to: end, span: Span { start, end: s.pos } }
+}
+
+priv fn json_token_kind(first: u8) -> JsonTokenKind {
+    match first {
+        '{' => .OBrace, '}' => .CBrace,
+        '[' => .OBrack, ']' => .CBrack,
+        ',' => .Comma, ':' => .Colon, '=' => .Equals, '"' => .Text,
+        _ => if is_number_start(first) { .Number } else if is_letter(first) { .Keyword } else { .Invalid },
+    }
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+priv fn is_number_start(c: u8) -> bool { c >= '0' && c <= '9' || c is '-' | '+' | '.' }
+
+/// As in Go, a tab counts as two columns, and a return as none.
+priv fn skip_json_space(mut s: JsonScanner) {
+    while s.at < s.src.len() {
+        s.pos = match s.src[s.at] {
+            ' ' => forward(s.pos, 1, 1),
+            '\n' => next_line(s.pos, 1),
+            '\r' => forward(s.pos, 0, 1),
+            '\t' => forward(s.pos, 2, 1),
+            _ => return,
+        }
+        s.at = s.at + 1
+    }
+}
+
+/// Reads a string with its quotes. A control character ends it too, and then the
+/// closing quote is not there.
+priv fn scan_json_string(mut s: JsonScanner) {
+    let at = s.at + 1
+    let columns: u64 = 1
+    let escaping = false
+    while at < s.src.len() {
+        let c = s.src[at]
+        if c < 32 { break }
+        columns = columns + 1
+        if c == '"' {
+            at = at + 1
+            if !escaping { break }
+            escaping = false
+        } else if c == '\\' {
+            at = at + 1
+            escaping = !escaping
+        } else {
+            at = json_character_end(s.src, at)
+            escaping = false
+        }
+    }
+    s.pos = forward(s.pos, columns, at - s.at)
+    s.at = at
+}
+
+/// The end of the grapheme cluster at `at`. In Go, a quote or a backslash can be
+/// in a cluster, for example after U+0600, and then it has no effect.
+priv fn json_character_end(src: [u8], at: u64) -> u64 {
+    // Only a character above ASCII can join the one before it.
+    if src[at] < 0x80 && (at + 1 == src.len() || src[at + 1] < 0x80) { return at + 1 }
+    let end = next_grapheme(src, at)
+    for i in at + 1..end { if src[i] is '"' | '\\' { return i } }
+    end
+}

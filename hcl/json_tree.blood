@@ -1,0 +1,272 @@
+/// The parser of the JSON syntax.
+///
+/// What a value means depends on the schema that reads it, so the parser gives a
+/// tree of JSON values. The bodies in `json_body.blood` take that tree apart, and
+/// `json_expression.blood` makes expressions from its parts.
+namespace hcl
+
+/// A JSON value.
+///
+/// The compiler copies and releases such a tree without recursion.
+priv struct JsonNode { span: Span, data: JsonData }
+
+priv enum JsonData {
+    /// `close` is the closing brace. The placeholder for a file without an object
+    /// has none.
+    Object { members: Vec<JsonMember>, close: Option<Span> },
+    Array { elements: Vec<JsonNode> },
+    Text { text: str },
+    /// A number, a bool or null.
+    Scalar { value: cty.Value },
+    /// The placeholder for a value with an error.
+    Invalid,
+}
+
+priv struct JsonMember { name: str, name_span: Span, value: JsonNode }
+
+/// The start of the value, which diagnostics show: the opening bracket, or all of
+/// another value.
+priv fn json_start(n: JsonNode) -> Span { if n.data is .Object { close: .None, .. } { n.span } else if n.data is .Object { .. } | .Array { .. } { first_character(n.span) } else { n.span } }
+
+/// An array or object that has no end yet.
+priv struct OpenJson {
+    open: Span,
+    is_object: bool,
+    elements: Vec<JsonNode>,
+    members: Vec<JsonMember>,
+    /// The name of the member whose value comes next.
+    name: Option<(str, Span)>,
+}
+
+/// What the parser does next.
+priv enum JsonStep {
+    /// Reads a value.
+    Value,
+    /// Reads an element or member, or the end of the array or object. This is after
+    /// the opening bracket and after a comma.
+    Item,
+    /// Uses a value that is complete.
+    Done(JsonNode),
+}
+
+priv struct JsonParser { scanner: JsonScanner, filename: str, diagnostics: Diagnostics, open: Vec<OpenJson> }
+
+/// Parses the source as one JSON value.
+priv fn parse_json_tree(src: [u8], filename: str, start: Pos) -> Outcome<JsonNode> from {} {
+    let p = JsonParser { scanner: json_scanner(src, start), filename: filename.clone(), diagnostics: .new(), open: [] }
+    let value = parse_json_value(mut p)
+    let after = p.scanner.next
+    if p.diagnostics.items.len() == 0 && after.kind != .EOF { report_json(mut p, "Extraneous data after value", "There is more after the end of the JSON value.", after.span) }
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+priv fn report_json(mut p: JsonParser, summary: str, detail: str, subject: Span) { p.diagnostics.items.push(schema_error(summary.clone(), detail.clone(), .Some(subject.in_file(p.filename)))) }
+
+/// The arrays and objects around the next token are in `p.open`, so this needs no
+/// recursion.
+priv fn parse_json_value(mut p: JsonParser) -> JsonNode {
+    let step: JsonStep = .Value
+    while true {
+        if step is .Done(_) && p.open.len() == 0 { break }
+        step = match move step {
+            .Value => start_json_value(mut p),
+            .Item => start_json_item(mut p),
+            .Done(node) => finish_json_part(mut p, move node),
+        }
+    }
+    let .Done(node) = move step else { return invalid_json(p.scanner.next.span) }
+    node
+}
+
+priv fn invalid_json(span: Span) -> JsonNode { JsonNode { span, data: .Invalid } }
+
+/// Gives the error for the token, and a placeholder. As in Go, the parser does not
+/// go past the token.
+priv fn no_json_value(mut p: JsonParser, summary: str, detail: str) -> JsonStep {
+    let span = p.scanner.next.span
+    report_json(mut p, summary, detail, span)
+    .Done(invalid_json(span))
+}
+
+priv const JSON_START: str = "A JSON value must start with a brace, a bracket, a number, a string or a keyword."
+
+priv fn start_json_value(mut p: JsonParser) -> JsonStep {
+    match p.scanner.next.kind {
+        .OBrace | .OBrack => {
+            let t = read_json(mut p.scanner)
+            p.open.push(OpenJson { open: t.span, is_object: t.kind == .OBrace, elements: [], members: [], name: .None })
+            .Item
+        },
+        .Number => json_number(mut p),
+        .Text => json_text(mut p),
+        .Keyword => json_keyword(mut p),
+        .CBrace => no_json_value(mut p, "Missing JSON value", JSON_START),
+        .CBrack => no_json_value(mut p, "Missing array element value", JSON_START),
+        .EOF => no_json_value(mut p, "Missing value", "The source ends where a JSON value must start."),
+        _ => no_json_value(mut p, "Invalid start of value", JSON_START),
+    }
+}
+
+priv fn json_bytes(p: JsonParser, t: JsonToken) -> [u8] from { p } { p.scanner.src[t.from..t.to] }
+
+priv fn json_number(mut p: JsonParser) -> JsonStep {
+    let t = read_json(mut p.scanner)
+    let .Ok(n) = (try cty.Number.parse_json(json_bytes(p, t))) else {
+        report_json(mut p, "Invalid JSON number", "This is not a JSON number that HCL can represent.", t.span)
+        return .Done(invalid_json(t.span))
+    }
+    .Done(JsonNode { span: t.span, data: .Scalar { value: cty.Value.number(n) } })
+}
+
+priv fn json_text(mut p: JsonParser) -> JsonStep {
+    let t = read_json(mut p.scanner)
+    let text = cty.read_json_string(json_bytes(p, t)) catch {
+        e => {
+            // As in Go, the column counts bytes here.
+            let at = forward(t.span.start, e.offset, e.offset)
+            let place = Span { start: at, end: forward(at, 1, 1) }
+            let d = schema_error("Invalid JSON string", "The syntax of this JSON string is wrong.", .Some(place.in_file(p.filename)))
+            d.context = .Some(t.span.in_file(p.filename))
+            p.diagnostics.items.push(move d)
+            return .Done(invalid_json(t.span))
+        }
+    }
+    .Done(JsonNode { span: t.span, data: .Text { text } })
+}
+
+priv fn json_keyword(mut p: JsonParser) -> JsonStep {
+    let t = read_json(mut p.scanner)
+    let word = std.text.from_utf8_lossy(json_bytes(p, t))
+    let value: cty.Value = match word {
+        "true" => cty.Value.bool(true),
+        "false" => cty.Value.bool(false),
+        "null" => cty.Value.null(.Dynamic),
+        _ => {
+            let detail = "\"$word\" is not a JSON keyword."
+            if word is "undefined" | "NaN" | "Infinity" {
+                detail = "\"$word\" is a word of JavaScript, but not of JSON."
+            } else if similar_name(word, ["false", "true", "null"]) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+            report_json(mut p, "Invalid JSON keyword", detail, t.span)
+            return .Done(invalid_json(t.span))
+        },
+    }
+    .Done(JsonNode { span: t.span, data: .Scalar { value: move value } })
+}
+
+priv fn start_json_item(mut p: JsonParser) -> JsonStep {
+    let is_object = p.open[p.open.len() - 1].is_object
+    if p.scanner.next.kind == (if is_object { JsonTokenKind.CBrace } else { .CBrack }) { return close_json(mut p) }
+    .Value
+}
+
+/// Ends the inner array or object at its closing bracket.
+priv fn close_json(mut p: JsonParser) -> JsonStep {
+    let close = read_json(mut p.scanner).span
+    let OpenJson { open, is_object, elements, members, .. } = p.open.pop() ?? { return .Done(invalid_json(close)) }
+    let data: JsonData = if is_object { .Object { members: move members, close: .Some(close) } } else { .Array { elements: move elements } }
+    .Done(JsonNode { span: open.to(close), data: move data })
+}
+
+/// Drops the inner array or object after an error. The placeholder has only the
+/// opening bracket as its source.
+priv fn drop_json(mut p: JsonParser) -> JsonStep {
+    let OpenJson { open, .. } = p.open.pop() ?? { return .Done(invalid_json(p.scanner.next.span)) }
+    .Done(invalid_json(open))
+}
+
+/// Reads up to what is perhaps the end of an array or object. `t` is the token
+/// with the error, which was read already.
+priv fn recover_json(mut p: JsonParser, t: JsonToken, open: JsonTokenKind, close: JsonTokenKind) {
+    let depth: u64 = 1
+    let at = t
+    while at.kind != .EOF {
+        if at.kind == open { depth = depth + 1 }
+        if at.kind == close {
+            depth = depth - 1
+            // As in Go, this stops one bracket too early if there are others in it.
+            if depth <= 1 { return }
+        }
+        at = read_json(mut p.scanner)
+    }
+}
+
+/// Uses a value in the inner array or object: the name of a member, its value, or
+/// an element.
+priv fn finish_json_part(mut p: JsonParser, move node: JsonNode) -> JsonStep {
+    let top = p.open.len() - 1
+    if !p.open[top].is_object {
+        push_exact(mut p.open[top].elements, move node)
+        return after_json_element(mut p)
+    }
+    if std.mem.replace(mut p.open[top].name, .None) is .Some(name) {
+        let (text, name_span) = name
+        push_exact(mut p.open[top].members, JsonMember { name: text, name_span, value: move node })
+        return after_json_member(mut p)
+    }
+    let start = json_start(node)
+    let JsonNode { data, .. } = move node
+    let .Text { text } = move data else {
+        report_json(mut p, "Invalid object property name", "The name of a property in a JSON object must be a string.", start)
+        return drop_json(mut p)
+    }
+    let colon = read_json(mut p.scanner)
+    if colon.kind == .Colon {
+        p.open[top].name = .Some((text, start))
+        return .Value
+    }
+    recover_json(mut p, colon, .OBrace, .CBrace)
+    if colon.kind is .CBrace | .Comma {
+        report_json(mut p, "Missing object value", "A property of a JSON object must have a colon and a value.", colon.span)
+    } else {
+        report_json(mut p, "Missing property value colon", if colon.kind == .Equals { "In JSON, a colon and not an equals sign must come before a value." } else { "A colon must come between the name of a property and its value." }, colon.span)
+    }
+    drop_json(mut p)
+}
+
+priv fn after_json_member(mut p: JsonParser) -> JsonStep {
+    match p.scanner.next.kind {
+        .Comma => {
+            let comma = read_json(mut p.scanner).span
+            if p.scanner.next.kind != .CBrace { return .Item }
+            report_json(mut p, "Trailing comma in object", "In JSON, there can be no comma after the last property of an object.", comma)
+        },
+        .CBrace => return close_json(mut p),
+        .EOF => report_json(mut p, "Unclosed object", "There is no closing brace for this JSON object.", open_bracket(p)),
+        .CBrack => {
+            let _ = read_json(mut p.scanner)
+            report_after(mut p, "Mismatched braces", "A JSON object must end with a brace, and not with a bracket.")
+        },
+        _ => {
+            let t = read_json(mut p.scanner)
+            recover_json(mut p, t, .OBrace, .CBrace)
+            report_after(mut p, "Missing attribute seperator comma", "A comma must come between the properties of an object.")
+        },
+    }
+    drop_json(mut p)
+}
+
+priv fn after_json_element(mut p: JsonParser) -> JsonStep {
+    if p.scanner.next.kind == .CBrack { return close_json(mut p) }
+    let t = read_json(mut p.scanner)
+    if t.kind == .Comma {
+        if p.scanner.next.kind != .CBrack { return .Item }
+        report_json(mut p, "Trailing comma in array", "In JSON, there can be no comma after the last element of an array.", t.span)
+        return drop_json(mut p)
+    }
+    recover_json(mut p, t, .OBrack, .CBrack)
+    match t.kind {
+        .Colon => report_after(mut p, "Invalid array value", "In a JSON array, there can be no colon before a value."),
+        .EOF => report_json(mut p, "Unclosed object", "There is no closing bracket for this JSON array.", open_bracket(p)),
+        .CBrace => report_after(mut p, "Mismatched brackets", "A JSON array must end with a bracket, and not with a brace."),
+        _ => report_after(mut p, "Missing attribute seperator comma", "A comma must come between the elements of an array."),
+    }
+    drop_json(mut p)
+}
+
+priv fn open_bracket(p: JsonParser) -> Span { p.open[p.open.len() - 1].open }
+
+/// Reports an error. As in Go, the subject is the token where the parser goes on.
+priv fn report_after(mut p: JsonParser, summary: str, detail: str) {
+    let span = p.scanner.next.span
+    report_json(mut p, summary, detail, span)
+}

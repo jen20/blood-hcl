@@ -36,12 +36,18 @@ priv enum SequenceKind { Interpolation, If, For }
 /// If the template is only one interpolation, the expression has the value of
 /// that one, and not a string.
 pub fn parse_template(src: [u8], filename: str, start: Pos) -> Outcome<Expression> from {} {
+    let p = template_parser(src, filename, start)
+    let value = read_whole(mut p, .Template)
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+/// The parser for a bare template.
+priv fn template_parser(src: [u8], filename: str, start: Pos) -> Parser from { src } {
     let p = parser_of(src, filename, lex_template(src, filename, start))
     p.newlines.push(false)
     let first = peek(p).span
     p.templates.push(OpenTemplate { open: .None, end: .EOF, indented: false, start: first, parts: [], after_text: false, trim_next: false, names: .None })
-    let value = read_whole(mut p, .Template)
-    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+    p
 }
 
 /// Starts a template in quotes or in a heredoc.

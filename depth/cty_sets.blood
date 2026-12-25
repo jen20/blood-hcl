@@ -1,8 +1,9 @@
 /// Sets of cty: build, read, compare, search, combine and mark.
 namespace depth.cty_sets
 
-priv const CHECKS: [str; 10] = [
-    "set_type", "set_build", "set_equal", "set_read", "set_element", "set_marks", "set_paths", "value_set", "value_set_change", "wide_set",
+priv const CHECKS: [str; 11] = [
+    "set_type", "set_build", "set_equal", "set_read", "set_element", "set_marks", "set_paths", "value_set", "value_set_change", "path_set",
+    "wide_set",
 ]
 
 /// The layers of a deep value. A chain is only sets, and a mix has a set at
@@ -62,6 +63,7 @@ priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Erro
     if name == "set_element" { return search(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
     if name == "set_marks" { return use_marks(layers, v, n)? }
     if name == "set_paths" { return use_paths(v, other)? }
+    if name == "path_set" { return paths(v, other) }
     if name == "value_set" { return combine(v, other)? }
     if name == "value_set_change" { return change(v, other)? }
     false
@@ -159,6 +161,25 @@ priv fn change(v: cty.Value, other: cty.Value) -> bool fails { cty.Error } {
     if s.count() != 2 || (try s.insert(cty.Value.bool(true))) is .Ok(_) { return false }
     s.remove(v)?
     s.count() == 1 && s.contains(other)? && !s.contains(v)? && s.value_at(0)?.to_value() == other
+}
+
+/// A path with a deep key, and a path with many steps.
+priv fn paths(v: cty.Value, other: cty.Value) -> bool {
+    let a = cty.Path.new().index(v.clone())
+    let b = cty.Path.new().attribute("a").index(other.clone())
+    let long = cty.Path.new()
+    for i in 0..200000 { long = if i % 2 == 0 { long.attribute("a") } else { long.index(cty.Value.string("k")) } }
+    let s = cty.PathSet.of([a.clone(), long.clone(), a.clone()])
+    s.insert(b.clone())
+    if s.count() != 3 || s.is_empty() || !s.contains(a) || !s.contains(b) || !s.contains(long) || s != s.clone() { return false }
+    let only_a = cty.PathSet.of([a.clone()])
+    if s.intersection(only_a) != only_a || only_a.union(s) != s || s.subtracting(only_a).contains(a) { return false }
+    if s.symmetric_difference(only_a) != s.subtracting(only_a) { return false }
+    let prefixes = cty.PathSet.new()
+    prefixes.insert_prefixes(b)
+    if prefixes.count() != 2 || prefixes.paths()[1] != b { return false }
+    s.remove(a)
+    !s.contains(a) && s.contains(b) && s.paths().len() == 2
 }
 
 /// A set with many elements takes no time for the square of their number.

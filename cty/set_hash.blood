@@ -54,12 +54,26 @@ priv fn set_digest(elements: [Digest]) -> Digest {
     Digest { crc: std.hash.crc32_from(all.crc, "]"), len: all.len + 1 }
 }
 
-/// Receives the text of contents in parts, and keeps either the text or only
-/// its digest.
-priv struct HashText { keep: bool, text: str, digest: Digest }
+/// What a [[HashText]] is for.
+@derive(Copy, Eq)
+priv enum TextUse {
+    /// The order of the elements of a set. This keeps the text itself.
+    Order,
+    /// The digest of an element of a set.
+    Element,
+    /// A digest that is the same for all contents that are equal for `==`. That
+    /// is not so for the other two, because equal numbers can have a different
+    /// value.
+    Key,
+}
+
+/// Receives the text of contents in parts.
+priv struct HashText { purpose: TextUse, text: str, digest: Digest }
+
+priv fn new_text(purpose: TextUse) -> HashText { HashText { purpose, text: "", digest: Digest { crc: 0, len: 0 } } }
 
 priv fn write_part(mut out: HashText, s: str) {
-    if out.keep { out.text.push(s); return }
+    if out.purpose == .Order { out.text.push(s); return }
     out.digest = Digest { crc: std.hash.crc32_from(out.digest.crc, s), len: out.digest.len + s.len() }
 }
 
@@ -85,18 +99,22 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Null => write_part(mut out, "~"),
         .Unknown(_) => write_part(mut out, "?"),
         .Str(s) => write_part(mut out, quoted(s)),
-        .Num(n) => write_part(mut out, number_short_text(n)),
+        .Num(n) => write_part(mut out, if out.purpose == .Key { key_text(n) } else { number_short_text(n) }),
         .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
         .Items(_) => { write_part(mut out, if is_list { "[" } else { "<" }); return true },
         .Entries { .. } => { write_part(mut out, "{"); return true },
         .Members { digest, .. } => {
-            if out.keep { write_part(mut out, "["); return true }
+            if out.purpose != .Element { write_part(mut out, "["); return true }
             out.digest = joined(out.digest, digest)
         },
         .Marked { .. } => (),
     }
     false
 }
+
+/// The same text for numbers that are equal. Only the whole numbers that can be
+/// an index have a text of their own.
+priv fn key_text(n: Number) -> str { match n.to_i64() { .Some(i) => "$i", .None => "#" } }
 
 priv fn close_text(f: HashFrame, mut out: HashText) {
     write_part(mut out, match f.data {
@@ -138,7 +156,7 @@ priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
 
 /// The digest of the text of contents.
 priv fn data_digest(ty: Type, data: Data) -> Digest {
-    let out = HashText { keep: false, text: "", digest: Digest { crc: 0, len: 0 } }
+    let out = new_text(.Element)
     write_text(ty, data, mut out, 1)
     out.digest
 }
@@ -146,7 +164,7 @@ priv fn data_digest(ty: Type, data: Data) -> Digest {
 /// The first part of the text of contents, or all of it if it is not longer
 /// than about `limit` bytes.
 priv fn data_text(ty: Type, data: Data, limit: u64) -> str {
-    let out = HashText { keep: true, text: "", digest: Digest { crc: 0, len: 0 } }
+    let out = new_text(.Order)
     write_text(ty, data, mut out, limit)
     out.text
 }

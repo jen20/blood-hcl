@@ -1,0 +1,125 @@
+/// Sets of paths.
+namespace cty
+
+/// A set of paths, for example of the places in a value that meet a condition.
+///
+/// Two paths are the same member if `==` says that they are equal. So a path
+/// with an unknown key is a member as any other path is. The paths are in the
+/// order in which they came into the set, which does not matter for `==` of two
+/// sets.
+pub struct PathSet {
+    priv paths: Vec<Path>,
+    /// The hash of each path.
+    priv hashes: Vec<u32>,
+    /// The places of the paths with each hash.
+    priv places: Map<u32, Vec<u64>>,
+}
+
+/// Two sets are equal if they have the same paths, in any order.
+impl std.Eq for PathSet {
+    fn eq(a: PathSet, b: PathSet) -> bool {
+        if a.paths.len() != b.paths.len() { return false }
+        for p in a.paths { if !b.contains(p) { return false } }
+        true
+    }
+}
+
+/// A hash of the path. Equal paths have the same one.
+priv fn path_hash(p: Path) -> u32 {
+    let out = new_text(.Key)
+    for step in p.steps {
+        match step {
+            .Attribute(name) => {
+                write_part(mut out, ".")
+                write_part(mut out, name)
+            },
+            .Index(key) => {
+                write_part(mut out, "/")
+                write_text(key.ty, key.data, mut out, 1)
+            },
+        }
+    }
+    out.digest.crc
+}
+
+/// The empty set.
+pub fn PathSet.new() -> PathSet { PathSet { paths: [], hashes: [], places: Map.new() } }
+
+/// The set of these paths.
+pub fn PathSet.of(move paths: Vec<Path>) -> PathSet {
+    let s = PathSet.new()
+    for p in move paths { s.insert(move p) }
+    s
+}
+
+/// Lends the paths, in the order in which they came into the set.
+pub fn PathSet.paths(s: PathSet) -> [Path] from { s } { s.paths }
+
+pub fn PathSet.count(s: PathSet) -> u64 { s.paths.len() }
+
+pub fn PathSet.is_empty(s: PathSet) -> bool { s.paths.len() == 0 }
+
+pub fn PathSet.contains(s: PathSet, p: Path) -> bool { find_path(s, path_hash(p), p).is_some() }
+
+priv fn find_path(s: PathSet, hash: u32, p: Path) -> Option<u64> {
+    let .Some(places) = s.places.get_view(hash) else { return .None }
+    for i in places.view_of() { if s.paths[i] == p { return .Some(i) } }
+    .None
+}
+
+/// Adds the path at the end, if the set does not have it.
+pub fn PathSet.insert(mut s: PathSet, move p: Path) {
+    let hash = path_hash(p)
+    if find_path(s, hash, p).is_some() { return }
+    s.places.push_entry(hash, s.paths.len())
+    s.hashes.push(hash)
+    s.paths.push(move p)
+}
+
+/// Adds the path and the paths to all values around its end, but not the empty
+/// path. For `foo.bar`, these are `foo` and `foo.bar`.
+pub fn PathSet.insert_prefixes(mut s: PathSet, p: Path) {
+    let prefix = Path.new()
+    for step in p.steps {
+        prefix.steps.push(step.clone())
+        s.insert(prefix.clone())
+    }
+}
+
+/// Removes the path, if the set has it. This looks at all paths of the set, so
+/// [[PathSet.subtracting]] is faster for many paths.
+pub fn PathSet.remove(mut s: PathSet, p: Path) {
+    let .Some(at) = find_path(s, path_hash(p), p) else { return }
+    let _ = s.paths.try_remove(at)
+    let _ = s.hashes.try_remove(at)
+    s.places.clear()
+    for i in 0..s.hashes.len() { s.places.push_entry(s.hashes[i], i) }
+}
+
+priv fn filtered_paths(s: PathSet, other: PathSet, present: bool) -> PathSet {
+    let out = PathSet.new()
+    for p in s.paths { if other.contains(p) == present { out.insert(p.clone()) } }
+    out
+}
+
+/// The paths of `s`, then those of the other set that are not in `s`.
+pub fn PathSet.union(s: PathSet, other: PathSet) -> PathSet {
+    let out = s.clone()
+    for p in other.paths { out.insert(p.clone()) }
+    out
+}
+
+/// The paths that are in both sets, in the order of `s`.
+pub fn PathSet.intersection(s: PathSet, other: PathSet) -> PathSet { filtered_paths(s, other, true) }
+
+/// The paths of `s` that are not in the other set.
+pub fn PathSet.subtracting(s: PathSet, other: PathSet) -> PathSet { filtered_paths(s, other, false) }
+
+/// The paths that are in only one of the sets: first those of `s`, then those
+/// of the other set.
+pub fn PathSet.symmetric_difference(s: PathSet, other: PathSet) -> PathSet {
+    let out = filtered_paths(s, other, false)
+    let rest = filtered_paths(other, s, false)
+    for p in rest.paths { out.insert(p.clone()) }
+    out
+}

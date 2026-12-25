@@ -1,0 +1,72 @@
+namespace cty
+
+priv fn attribute_path(names: [str]) -> Path {
+    let p = Path.new()
+    for name in names { p = p.attribute(name) }
+    p
+}
+
+priv fn index_path(move key: Value) -> Path { Path.new().index(move key) }
+
+test "a path set has each path once, in the order of the insertions" {
+    let a = attribute_path(["a"])
+    let b = attribute_path(["b"])
+    let ab = attribute_path(["a", "b"])
+    let s = PathSet.of([b.clone(), a.clone(), b.clone()])
+    assert s.count() == 2 && !s.is_empty() && s.paths()[0] == b && s.paths()[1] == a
+    assert s.contains(a) && !s.contains(ab) && !s.contains(Path.new())
+    s.insert(ab.clone())
+    s.remove(b)
+    s.remove(b)
+    assert s.paths().len() == 2 && s.paths()[0] == a && s.paths()[1] == ab
+    assert s.contains(ab) && !s.contains(b)
+    s.insert(b.clone())
+    assert s.paths()[2] == b
+    assert s == PathSet.of([ab.clone(), b.clone(), a.clone()])
+    assert s != PathSet.of([ab.clone(), b.clone()]) && s != PathSet.of([ab.clone(), b.clone(), Path.new()])
+    assert PathSet.new().is_empty() && PathSet.new() == PathSet.of([])
+}
+
+test "the paths around a path do not include the empty one" {
+    let s = PathSet.new()
+    s.insert_prefixes(attribute_path(["a", "b", "c"]))
+    s.insert_prefixes(attribute_path(["a", "d"]))
+    s.insert_prefixes(Path.new())
+    assert s == PathSet.of([attribute_path(["a"]), attribute_path(["a", "b"]), attribute_path(["a", "b", "c"]), attribute_path(["a", "d"])])
+}
+
+test "operations on two path sets keep the order" {
+    let a = attribute_path(["a"])
+    let b = attribute_path(["b"])
+    let c = attribute_path(["c"])
+    let d = attribute_path(["d"])
+    let x = PathSet.of([c.clone(), a.clone(), b.clone()])
+    let y = PathSet.of([d.clone(), b.clone(), c.clone()])
+    assert x.union(y).paths().to_vec() == [c.clone(), a.clone(), b.clone(), d.clone()]
+    assert x.intersection(y).paths().to_vec() == [c.clone(), b.clone()]
+    assert x.subtracting(y).paths().to_vec() == [a.clone()]
+    assert x.symmetric_difference(y).paths().to_vec() == [a.clone(), d.clone()]
+}
+
+// In Go, a path with an unknown key matches no path.
+test "the keys of paths are equal as values are with ==" {
+    let one = Number.from_i64(1)
+    let unknown = PathSet.of([index_path(Value.unknown(.String))])
+    assert unknown.contains(index_path(Value.unknown(.String))) && !unknown.contains(index_path(Value.unknown(.Number)))
+    let numbers = PathSet.of([index_path(Value.number(one.clone())), index_path(Value.number(Number.from_f64(0.1) ?? Number.zero()))])
+    assert numbers.contains(index_path(Value.number(Number.parse("1.0")?))) && numbers.contains(index_path(Value.number(Number.parse("0.1")?)))
+    assert !numbers.contains(index_path(Value.string("1"))) && !numbers.contains(index_path(Value.number(one.clone()).with_mark("a")))
+    // The first ten digits of these numbers are different, but the numbers are equal.
+    let near = "1.00000000005"
+    let from_float = Value.number(Number.from_f64(1.00000000005) ?? Number.zero())
+    let from_text = Value.number(Number.parse(near)?)
+    assert from_float == from_text
+    assert PathSet.of([index_path(Value.tuple([from_float]))]).contains(index_path(Value.tuple([from_text])))
+}
+
+test "a path set has many paths" {
+    let s = PathSet.new()
+    for i in 0..50000 { s.insert(attribute_path(["list"]).index(Value.number(Number.from_i64(i.to_i64())))) }
+    assert s.count() == 50000 && s == s.clone()
+    assert s.subtracting(s).is_empty()
+}

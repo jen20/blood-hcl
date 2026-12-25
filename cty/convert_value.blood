@@ -285,7 +285,7 @@ priv fn finish(mut r: Rules, move v: OpenValue) -> (u64, Data) fails { Failure }
     let contents: Data = if node_of(r, target) is .Map(_) {
         .Entries { keys: move names, items: move items }
     } else if node_of(r, target) is .Set(_) {
-        make_set_data(mut r, element, move items, mut marks)
+        make_set_data(r, element, move items, mut marks)
     } else { .Items(move items) }
     (ty, join_marks(move marks, move contents))
 }
@@ -310,12 +310,10 @@ priv fn common_type(mut r: Rules, v: OpenValue) -> u64 fails { Failure } {
 }
 
 /// The contents of a set. The marks in the elements go to `marks`.
-priv fn make_set_data(mut r: Rules, element: u64, move items: Vec<Data>, mut marks: Marks) -> Data {
+priv fn make_set_data(r: Rules, element: u64, move items: Vec<Data>, mut marks: Marks) -> Data {
     let plain = Vec.with_capacity<Data>(items.len())
     for item in move items { plain.push(data_without_marks(move item, mut marks)) }
-    let ty = type_with_id(mut r.table, element)
-    let (members, slots) = make_members(ty, move plain)
-    keep_type(mut r.table, element, move ty)
+    let (members, slots) = make_members(.Numbered { table: r.table, id: element }, move plain)
     members_data(move members, move slots)
 }
 

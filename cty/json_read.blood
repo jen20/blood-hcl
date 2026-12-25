@@ -65,12 +65,11 @@ priv struct JsonProblem { message: str, inside: bool }
 
 priv fn read_json(text: [u8], tree: JsonTree, mut table: TypeTable, want: u64) -> Value fails { PathError } {
     let open: Vec<OpenJson> = []
-    let elements = ElementTypes { made: Map.new() }
     let done = start_json(text, tree, mut table, 0, want, mut open) catch { e => fail PathError { path: Path.new(), message: e.message.clone() } }
     while true {
         if move done is .Some(result) {
             let (ty, data) = move result
-            if open.len() == 0 { return Value { ty: type_with_id(mut table, ty), data: move data } }
+            if open.len() == 0 { return Value { ty: type_with_id(table, ty), data: move data } }
             store_json(mut open[open.len() - 1], ty, move data)
         }
         let step = next_json(text, tree, table, mut open[open.len() - 1]) catch { e => fail json_error_at(open, e) }
@@ -81,7 +80,7 @@ priv fn read_json(text: [u8], tree: JsonTree, mut table: TypeTable, want: u64) -
             .Finish => {
                 let whole = open.pop() ?? { break }
                 // The array or object is a part of the one around it, if there is one.
-                done = .Some(finish_json(mut table, mut elements, move whole) catch { e => fail json_error_at(open, JsonProblem { message: e.message.clone(), inside: true }) })
+                done = .Some(finish_json(mut table, move whole) catch { e => fail json_error_at(open, JsonProblem { message: e.message.clone(), inside: true }) })
             },
         }
     }
@@ -276,7 +275,7 @@ priv fn store_json(mut v: OpenJson, ty: u64, move data: Data) {
 }
 
 /// Makes the value from its parts.
-priv fn finish_json(mut table: TypeTable, mut elements: ElementTypes, move v: OpenJson) -> (u64, Data) fails { JsonError } {
+priv fn finish_json(mut table: TypeTable, move v: OpenJson) -> (u64, Data) fails { JsonError } {
     let OpenJson { shape, want, names, items, types, .. } = move v
     match shape {
         .Tuple => {
@@ -296,7 +295,7 @@ priv fn finish_json(mut table: TypeTable, mut elements: ElementTypes, move v: Op
         },
         .Set => {
             let element = common_json_type(table, want, types, "set")?
-            (json_collection(mut table, want, element), json_set(mut table, mut elements, element, move items))
+            (json_collection(mut table, want, element), json_set(table, element, move items))
         },
         .Map => {
             let pairs = Vec.with_capacity<(str, (u64, Data))>(items.len())
@@ -339,38 +338,8 @@ priv fn json_collection(mut table: TypeTable, want: u64, element: u64) -> u64 {
     type_id(mut table, move node)
 }
 
-/// The types of the elements of sets, by their numbers. It has only types without
-/// sets in them, so a type is not a part of another one here. A type with sets
-/// comes from [[type_with_id]], which reuses the last one.
-priv struct ElementTypes { made: Map<u64, Type> }
-
-/// Whether a type is a set or has one in it.
-priv fn contains_set(table: TypeTable, id: u64) -> bool {
-    let steps: Vec<IdStep> = [IdStep.Visit(id)]
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        let .Visit(at) = step else { continue }
-        if node_at(table, at) is .Set(_) { return true }
-        push_ids(node_at(table, at), mut steps)
-    }
-    false
-}
-
 /// The contents of a set, whose elements have no marks here.
-priv fn json_set(mut table: TypeTable, mut elements: ElementTypes, element: u64, move items: Vec<Data>) -> Data {
-    // The order and the hash of the elements need their type only if they have
-    // parts. A type can be much larger than such a set.
-    let nested = false
-    for item in items { if items_of(item).is_some() { nested = true } }
-    if !nested { return json_members(.Dynamic, move items) }
-    if elements.made.get_view(element) is .Some(ty) { return json_members(ty, move items) }
-    let ty = type_with_id(mut table, element)
-    let data = json_members(ty, move items)
-    if contains_set(table, element) { keep_type(mut table, element, move ty) } else { elements.made.insert(element, move ty) }
-    data
-}
-
-priv fn json_members(ty: Type, move items: Vec<Data>) -> Data {
-    let (members, slots) = make_members(ty, move items)
+priv fn json_set(table: TypeTable, element: u64, move items: Vec<Data>) -> Data {
+    let (members, slots) = make_members(.Numbered { table, id: element }, move items)
     members_data(move members, move slots)
 }

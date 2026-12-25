@@ -35,7 +35,7 @@ priv fn path_hash(p: Path) -> u64 {
             },
             .Index(key) => {
                 write_part(mut out, "/")
-                write_text(key.ty, key.data, mut out, WHOLE_TEXT)
+                write_text(.Whole(key.ty), key.data, mut out, WHOLE_TEXT)
             },
         }
     }

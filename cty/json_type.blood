@@ -104,7 +104,7 @@ pub fn Type.from_json(text: [u8]) -> Type fails { JsonError } {
     if has_more(text, tree) {
         fail JsonError { message: if tree.tokens[0].kind == .Text { "extraneous data after type description" } else { EXTRA_IN_TYPE } }
     }
-    type_with_id(mut table, id)
+    type_with_id(table, id)
 }
 
 priv const EXTRA_IN_TYPE: str = "unexpected extra data in type description"
@@ -266,7 +266,7 @@ pub fn Type.implied_by_json(text: [u8]) -> Type fails { JsonError } {
     let tree = scan_json(text)
     let table = new_table()
     let id = implied_type(text, tree, mut table)?
-    type_with_id(mut table, id)
+    type_with_id(table, id)
 }
 
 /// The number of the type that the structure of a whole text implies.

@@ -260,7 +260,7 @@ priv fn is_printable(c: u32) -> bool {
 
 /// The string in double quotes as Go writes it for `%q`, with escapes for the
 /// characters that are not printable.
-priv fn quoted(s: str) -> str {
+pub fn quoted(s: str) -> str {
     let out = "\""
     let bytes: [u8] = s
     // The start of the text that is not written yet.

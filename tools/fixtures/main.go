@@ -3,8 +3,8 @@
 //
 //	nix develop .#fixtures -c go -C tools/fixtures run . ../../cty/testdata
 //
-// With the flag -nfc it writes the tables for Unicode normalization and their
-// test data instead. It downloads the test data from unicode.org.
+// With the flag -nfc it writes the tables for Unicode characters and the test
+// data for normalization instead. It downloads the test data from unicode.org.
 //
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
@@ -46,6 +46,9 @@ func main() {
 		if err := printTables(filepath.Join(dir, "..", "print_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
+		if err := caseTables(filepath.Join(dir, "..", "stdlib", "case_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	// Each area writes its own file.
@@ -54,6 +57,7 @@ func main() {
 		"containers.tsv":     containers,
 		"conversions.tsv":    conversions,
 		"functions.tsv":      functions,
+		"integers.tsv":       integers,
 		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
 		"numbers.tsv":        numbers,
@@ -62,6 +66,8 @@ func main() {
 		"set_operations.tsv": setOperations,
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
+
+		"../stdlib/testdata/scalar.tsv": stdlibScalar,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

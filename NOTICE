@@ -53,9 +53,10 @@ go-wordwrap (github.com/mitchellh/go-wordwrap)
             Mitchell Hashimoto")
   Source:   https://github.com/mitchellh/go-wordwrap (v1.0.1)
 
-Go (the Go standard library, src/math/big and src/strconv)
+Go (the Go standard library, src/math/big, src/strconv and
+src/encoding/json)
   Location: cty/number.blood, cty/number_text.blood, cty/set_hash.blood,
-            cty/print_tables.blood
+            cty/print_tables.blood, cty/json_scan.blood
   License:  BSD-3-Clause (the notice follows)
   Source:   https://go.dev
 

@@ -1,0 +1,150 @@
+namespace cty
+
+/// Reads json.tsv, which tools/fixtures/json.go describes.
+priv fn json_text(word: str) -> Vec<u8> fails { std.Malformed } {
+    if word.starts_with("x:") { return bytes_of_hex(word[2..])? }
+    let bytes: [u8] = word[2..]
+    bytes.to_vec()
+}
+
+priv fn json_type_result(r: Result<Type, JsonError>) -> str { match r { .Ok(t) => program_for_type(t), .Err(e) => "at : $e" } }
+
+/// Whether the message is one about the syntax. Go has two readers, whose messages
+/// about the same text can differ, and so can the first problem that they find.
+priv fn is_syntax(message: str) -> bool {
+    for part in ["invalid character '", "invalid escape sequence ", "unexpected end of JSON input", "object member name must be a string", "missing value after object key"] { if message.contains(part) { return true } }
+    message.ends_with("EOF")
+}
+
+/// Go has three texts for JSON that ends too early.
+priv fn one_ending(message: str) -> str {
+    for ending in ["unexpected EOF", "EOF"] {
+        if message.ends_with(": $ending") { return "${message[..message.len() - ending.len()]}$JSON_END" }
+    }
+    message.clone()
+}
+
+/// Whether two errors have the same message and path. The key of an element of a
+/// set is an unknown value of the dynamic type, and in Go it can be another value.
+priv fn same_error(got: str, want: str) -> bool {
+    if !got.starts_with("at ") || !want.starts_with("at ") { return false }
+    let end = got.find(": ") ?? 0
+    let other_end = want.find(": ") ?? 0
+    if got[end..] != want[other_end..] { return false }
+    let path = got[3..end].clone()
+    let other = want[3..other_end].clone()
+    let steps = path.split(";")
+    let wanted = other.split(";")
+    if steps.len() != wanted.len() { return false }
+    for i in 0..steps.len() { if steps[i] != wanted[i] && steps[i] != "dynamic unknown" { return false } }
+    true
+}
+
+/// Whether the results agree, apart from the differences that the README lists.
+priv fn json_agrees(kind: str, got: str, want: str) -> bool {
+    if got == want || same_error(got, one_ending(want)) || agrees(got, want) { return true }
+    // A value does not have a type with optional attributes, but in Go a null can.
+    if kind == "read" && got == want.replace("?", "") { return true }
+    // Go writes null for the parts of a tuple type that is made from a nil slice.
+    if kind == "writetype" && got == want.replace("[\"tuple\",null]", "[\"tuple\",[]]") { return true }
+    // The path is the one of the tuple. In Go, it is the one of the value around it.
+    if want.contains("not enough tuple elements") { return got.starts_with("at ") && got.ends_with(want[want.find(": ") ?? 0..]) }
+    if want.contains("json: cannot unmarshal") { return got.contains(" required") || got.contains("must be a string") }
+    // Go repeats this prefix for each object or tuple type around a capsule type.
+    if want.contains("type not allowed: ") { return same_error(got, want.replace("json: error calling MarshalJSON for type *cty.Type: ", "")) }
+    // Go panics.
+    if want == "error" { return got.starts_with("at ") }
+    let any_text = kind == "implied" || kind == "untyped" || kind == "readtype"
+    any_text && is_syntax(got) && want.starts_with("at : ")
+}
+
+priv fn compare_json(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/json.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let got = ""
+        if kind == "write" {
+            got = match try value_of_program(f[1])?.to_json(type_of_program(f[2])?) { .Ok(s) => s, .Err(e) => path_error_text(e)? }
+        } else if kind == "read" {
+            got = conversion_result(try Value.from_json(json_text(f[1])?, type_of_program(f[2])?))?
+        } else if kind == "untyped" {
+            got = conversion_result(try Value.from_untyped_json(json_text(f[1])?))?
+        } else if kind == "implied" {
+            got = json_type_result(try Type.implied_by_json(json_text(f[1])?))
+        } else if kind == "readtype" {
+            got = json_type_result(try Type.from_json(json_text(f[1])?))
+        } else if kind == "writetype" {
+            got = match try type_of_program(f[1])?.to_json() { .Ok(s) => s, .Err(e) => "at : $e" }
+        }
+        if !json_agrees(kind, got, f[f.len() - 1]) {
+            wrong = wrong + 1
+            if wrong <= 12 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "types match go-cty: written as JSON" { provide { std.sys.Host } { compare_json("writetype", 160)? } }
+test "types match go-cty: read from JSON" { provide { std.sys.Host } { compare_json("readtype", 370)? } }
+test "types match go-cty: implied by JSON" { provide { std.sys.Host } { compare_json("implied", 400)? } }
+test "values match go-cty: written as JSON" { provide { std.sys.Host } { compare_json("write", 1200)? } }
+test "values match go-cty: read from JSON" { provide { std.sys.Host } { compare_json("read", 2600)? } }
+test "values match go-cty: read from JSON without a type" { provide { std.sys.Host } { compare_json("untyped", 400)? } }
+
+test "JSON keeps all digits of a number, and all of a string" {
+    let digits = "-123456789012345678901234567890.12345678901234567890123456789"
+    assert Value.number(Number.parse(digits)?).to_json(.Number)? == digits
+    assert Value.from_json(digits, .Number)? == Value.number(Number.parse(digits)?)
+    assert Value.from_json("1.50e3", .String)? == Value.string("1.50e3")
+}
+
+test "a value of the dynamic type has its type in the JSON" {
+    let v = Value.object([("a", Value.list([Value.string("x")])?), ("b", Value.bool(true))])
+    let ty = Type.object([("a", .Dynamic), ("b", .Bool)])
+    let text = v.to_json(ty)?
+    assert text == "{\"a\":{\"value\":[\"x\"],\"type\":[\"list\",\"string\"]},\"b\":true}"
+    assert Value.from_json(text, ty)? == v
+    // Without the type, a list becomes a tuple.
+    let plain = v.to_json(v.type_of())?
+    assert plain == "{\"a\":[\"x\"],\"b\":true}"
+    assert Value.from_untyped_json(plain)? == Value.object([("a", Value.tuple([Value.string("x")])), ("b", Value.bool(true))])
+}
+
+test "unknown and marked values have no JSON, and the error says where they are" {
+    let v = Value.object([("a", Value.tuple([Value.bool(true), Value.unknown(.String)]))])
+    let .Err(e) = try v.to_json(v.type_of()) else { assert false; return }
+    assert e.path == Path.new().attribute("a").index(Value.number(Number.from_i64(1))) && e.message == "value is not known"
+    let marked = Value.map([("k", Value.string("x").with_mark("secret"))])?
+    let .Err(f) = try marked.to_json(marked.type_of()) else { assert false; return }
+    assert f.path == Path.new().index(Value.string("k")) && f.message == "value has marks, so it cannot be serialized as JSON"
+}
+
+test "a collection of dynamic values must get values of one type" {
+    let text = "[{\"value\":1,\"type\":\"number\"},{\"value\":true,\"type\":\"bool\"}]"
+    let .Err(e) = try Value.from_json("{\"a\":$text}", Type.object([("a", .List(.Dynamic))])) else { assert false; return }
+    assert e.path == Path.new().attribute("a") && e.message == "all list elements must have the same type"
+}
+
+test "a tuple with too few elements gives an error with its own path" {
+    let ty = Type.object([("a", .Tuple([.Bool, .Bool]))])
+    let .Err(e) = try Value.from_json("{\"a\":[true]}", ty) else { assert false; return }
+    assert e.path == Path.new().attribute("a") && e.message == "not enough tuple elements (need 2)"
+    assert (try Value.from_json("[]", .Tuple([.Bool]))) is .Err(_)
+}
+
+test "a capsule has no JSON" {
+    let v = Value.object([("a", Value.tuple([Value.capsule("door", 7)]))])
+    let .Err(e) = try v.to_json(v.type_of()) else { assert false; return }
+    assert e.path == Path.new().attribute("a").index(Value.number(Number.zero())) && e.message == "cannot JSON-serialize door"
+    let .Err(f) = try Value.from_json("{\"a\":[7]}", v.type_of()) else { assert false; return }
+    assert f.path == e.path && f.message == "unsupported type door"
+    let .Err(g) = try v.type_of().to_json() else { assert false; return }
+    assert "$g" == "type not allowed: door"
+    let replaced = v.transform { _, move x => if (try x.as_capsule("door")) is .Ok(_) { Value.string("front") } else { move x } }?
+    assert replaced.to_json(replaced.type_of())? == "{\"a\":[\"front\"]}"
+}

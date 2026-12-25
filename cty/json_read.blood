@@ -1,0 +1,348 @@
+/// Values from JSON.
+namespace cty
+
+/// Reads the JSON of a value of a type, as [[Value.to_json]] writes it.
+///
+/// A part whose type is dynamic must be null, or an object with the value and its
+/// type. Some JSON values convert to the type: a string to a number or a bool, and
+/// a number or a bool to a string. A string keeps the digits of a number as they
+/// are in the text. An attribute that is missing is null.
+///
+/// A capsule has no JSON, so only null fits a capsule type.
+///
+/// As in Go, the name of an attribute must be in NFC in the text, and text after
+/// the first value does not matter.
+pub fn Value.from_json(text: [u8], ty: Type) -> Value fails { PathError } {
+    let tree = scan_json(text)
+    let table = new_table()
+    // As a value does not have a type with optional attributes, leave them out.
+    let want = add_type(mut table, ty.without_optional_attributes())
+    read_json(text, tree, mut table, want)?
+}
+
+/// Reads JSON without a type, as [[Type.implied_by_json]] gives it. An error in the
+/// syntax has an empty path.
+pub fn Value.from_untyped_json(text: [u8]) -> Value fails { PathError } {
+    let tree = scan_json(text)
+    let table = new_table()
+    let want = implied_type(text, tree, mut table) catch { e => fail PathError { path: Path.new(), message: e.message.clone() } }
+    read_json(text, tree, mut table, want)?
+}
+
+/// The kind of a type with parts, or none for one without.
+@derive(Copy, Eq)
+priv enum JsonShape { List, Set, Tuple, Map, Object }
+
+/// An array or object that the loop reads. `items` and `types` are the contents
+/// and the types of its parts. For an object, they have a place for each
+/// attribute of the type from the start. The types are numbers in the table.
+priv struct OpenJson {
+    shape: JsonShape,
+    want: u64,
+    /// The token of the array or object.
+    token: u64,
+    /// The token of the next element or member.
+    next: u64,
+    /// The name of the last member.
+    name: Option<str>,
+    /// The place of the last member among the attributes of an object.
+    place: u64,
+    names: Vec<str>,
+    items: Vec<Data>,
+    types: Vec<u64>,
+}
+
+/// What an open array or object needs next.
+@derive(Copy)
+priv enum JsonStep {
+    /// The value at this token, with this type.
+    Part { token: u64, want: u64 },
+    /// All parts are there.
+    Finish,
+}
+
+/// Why the JSON does not fit. `inside` says that the problem is in the part that
+/// the innermost array or object is at, and not in the array or object itself.
+priv struct JsonProblem { message: str, inside: bool }
+
+priv fn read_json(text: [u8], tree: JsonTree, mut table: TypeTable, want: u64) -> Value fails { PathError } {
+    let open: Vec<OpenJson> = []
+    let done = start_json(text, tree, mut table, 0, want, mut open) catch { e => fail PathError { path: Path.new(), message: e.message.clone() } }
+    while true {
+        if move done is .Some(result) {
+            let (ty, data) = move result
+            if open.len() == 0 { return Value { ty: type_with_id(table, ty), data: move data } }
+            store_json(mut open[open.len() - 1], ty, move data)
+        }
+        let step = next_json(text, tree, table, mut open[open.len() - 1]) catch { e => fail json_error_at(open, e) }
+        match step {
+            .Part { token, want: part } => {
+                done = start_json(text, tree, mut table, token, part, mut open) catch { e => fail json_error_at(open, JsonProblem { message: e.message.clone(), inside: true }) }
+            },
+            .Finish => {
+                let whole = open.pop() ?? { break }
+                // The array or object is a part of the one around it, if there is one.
+                done = .Some(finish_json(mut table, move whole) catch { e => fail json_error_at(open, JsonProblem { message: e.message.clone(), inside: true }) })
+            },
+        }
+    }
+    Value.null(.Dynamic)
+}
+
+priv fn json_error_at(open: [OpenJson], e: JsonProblem) -> PathError {
+    let steps = Vec.with_capacity<PathStep>(open.len())
+    for i in 0..open.len() {
+        if i + 1 == open.len() && !e.inside { break }
+        if json_path_step(open[i]) is .Some(step) { steps.push(step.clone()) }
+    }
+    PathError { path: Path { steps: move steps }, message: e.message.clone() }
+}
+
+/// The step to the part that the loop is at. As in Go, the key of an element of a
+/// set is unknown, and so is the key of a map if it is not valid. The first name
+/// of an attribute has no step if it is not valid.
+///
+/// The key in a set has the dynamic type, as in [[Type.conformance_errors]],
+/// because the types of all keys in nested sets can need very much memory.
+priv fn json_path_step(v: OpenJson) -> Option<PathStep> {
+    match v.shape {
+        .List | .Tuple => .Some(PathStep.Index(Value.number(Number.from_u64(v.items.len())))),
+        .Set => .Some(PathStep.Index(Value.unknown(.Dynamic))),
+        .Map => .Some(PathStep.Index(match v.name { .Some(name) => Value.string(name), .None => Value.unknown(.String) })),
+        .Object => match v.name { .Some(name) => .Some(PathStep.Attribute(name.clone())), .None => .None },
+    }
+}
+
+/// Starts to read the value at a token. An array or object goes to `open`, and
+/// any other value is the result, with the number of its type.
+priv fn start_json(text: [u8], tree: JsonTree, mut table: TypeTable, first: u64, given: u64, mut open: Vec<OpenJson>) -> Option<(u64, Data)> fails { JsonError } {
+    let at = first
+    let want = given
+    while true {
+        // This is only possible for the outer value.
+        if at >= tree.tokens.len() { fail JsonError { message: failure_text(tree) } }
+        let token = tree.tokens[at]
+        if token.kind == .Null { return .Some((want, Data.Null)) }
+        if !(node_at(table, want) is .Dynamic) { break }
+        let (value, ty) = read_typed_json(text, tree, mut table, at)?
+        at = value
+        want = ty
+    }
+    let token = tree.tokens[at]
+    let types: Vec<u64> = []
+    let items: Vec<Data> = []
+    let shape: JsonShape = match node_at(table, want) {
+        .String | .Number | .Bool | .Dynamic => { return .Some((want, read_simple_json(text, token, node_at(table, want))?)) },
+        .Capsule(name) => fail JsonError { message: "unsupported type $name" },
+        .List(_) => .List,
+        .Set(_) => .Set,
+        .Map(_) => .Map,
+        .Tuple(_) => .Tuple,
+        .Object { types: all, .. } => {
+            types = all.clone()
+            for _ in all { items.push(Data.Null) }
+            .Object
+        },
+    }
+    if shape == .Map || shape == .Object {
+        if token.kind != .Object { fail JsonError { message: "missing expected {" } }
+    } else if token.kind != .Array { fail JsonError { message: "missing expected [" } }
+    open.push(OpenJson { shape, want, token: at, next: at + 1, name: .None, place: 0, names: [], items: move items, types: move types })
+    .None
+}
+
+priv fn failure_text(tree: JsonTree) -> str { match tree.failure { .Some(f) => f.message.clone(), .None => JSON_END.clone() } }
+
+/// The message for a place in the outer array or object where the syntax is
+/// wrong. `what` is what the reader reads.
+priv fn failed_part(tree: JsonTree, what: str) -> str { "failed to read $what: ${failure_text(tree)}" }
+
+/// Whether the syntax is wrong in this place of the array or object at a token.
+priv fn fails_at(tree: JsonTree, token: u64, place: JsonPlace) -> bool {
+    match tree.failure { .Some(f) => token == 0 && f.place == place, .None => false }
+}
+
+/// Reads a string, number or bool.
+priv fn read_simple_json(text: [u8], token: JsonToken, want: Node) -> Data fails { JsonError } {
+    let kind = match want { .String => "string", .Number => "number", _ => "bool" }
+    match token.kind {
+        .Text => {
+            let s = json_string(text, token)
+            if want is .String { return Data.Str(normalize(s)) }
+            return convert_primitive(want, Data.Str(move s)) catch { e => fail JsonError { message: match move e { .Contents(why) => move why, .NoConversion => "$kind is required" } } }
+        },
+        .Number => {
+            let digits = valid_text(text[token.from..token.to])
+            if want is .String { return Data.Str(move digits) }
+            if want is .Number { return Data.Num(Number.parse(digits) ?? { fail JsonError { message: "a number is required" } }) }
+        },
+        .True | .False => {
+            let b = token.kind == .True
+            if want is .String { return Data.Str("$b") }
+            if want is .Bool { return Data.Boolean(b) }
+        },
+        _ => (),
+    }
+    fail JsonError { message: "$kind is required" }
+}
+
+/// Reads the type in an object with a value and its type. The result is the token
+/// of the value, and the number of the type.
+priv fn read_typed_json(text: [u8], tree: JsonTree, mut table: TypeTable, i: u64) -> (u64, u64) fails { JsonError } {
+    if tree.tokens[i].kind != .Object { fail JsonError { message: "missing expected {" } }
+    let end = tree.tokens[i].next
+    let ty: Option<u64> = .None
+    let value: Option<u64> = .None
+    let at = i + 1
+    while at < end {
+        if at + 1 == end { fail JsonError { message: failed_part(tree, "dynamic type descriptor value") } }
+        let key = json_string(text, tree.tokens[at])
+        if key == "type" {
+            ty = .Some(read_type(text, tree, mut table, at + 1, false) catch { e => fail JsonError { message: "failed to decode type for dynamic value: ${e.message}" } })
+        } else if key == "value" {
+            value = .Some(at + 1)
+        } else { fail JsonError { message: "invalid key ${quoted(key)} in dynamically-typed value" } }
+        at = tree.tokens[at + 1].next
+    }
+    if fails_at(tree, i, .Key) { fail JsonError { message: failed_part(tree, "dynamic type descriptor key") } }
+    if fails_at(tree, i, .End) { fail JsonError { message: failure_text(tree) } }
+    let known = ty ?? { fail JsonError { message: "missing type in dynamically-typed value" } }
+    (value ?? { fail JsonError { message: "missing value in dynamically-typed value" } }, known)
+}
+
+/// Finds the next part of an open array or object.
+priv fn next_json(text: [u8], tree: JsonTree, table: TypeTable, mut v: OpenJson) -> JsonStep fails { JsonProblem } {
+    let end = tree.tokens[v.token].next
+    let more = v.next < end
+    if v.shape == .Map || v.shape == .Object { return next_member(text, tree, table, mut v, more)? }
+    let fails_here = !more && fails_at(tree, v.token, .Value)
+    let want: u64 = match node_at(table, v.want) {
+        .Tuple(types) => {
+            if (more || fails_here) && v.items.len() == types.len() { fail JsonProblem { message: "too many tuple elements (need ${types.len()})", inside: false } }
+            if !more && !fails_here && !fails_at(tree, v.token, .End) && v.items.len() < types.len() {
+                fail JsonProblem { message: "not enough tuple elements (need ${types.len()})", inside: false }
+            }
+            if more { types[v.items.len()] } else { 0 }
+        },
+        node => element_of(node) ?? 0,
+    }
+    if fails_here {
+        let what = match v.shape { .List => "list value", .Set => "set value", _ => "tuple value" }
+        fail JsonProblem { message: failed_part(tree, what), inside: true }
+    }
+    if !more {
+        if fails_at(tree, v.token, .End) { fail JsonProblem { message: failure_text(tree), inside: false } }
+        return JsonStep.Finish
+    }
+    let token = v.next
+    v.next = tree.tokens[token].next
+    JsonStep.Part { token, want }
+}
+
+/// [[next_json]] for a map or object.
+priv fn next_member(text: [u8], tree: JsonTree, table: TypeTable, mut v: OpenJson, more: bool) -> JsonStep fails { JsonProblem } {
+    let kind = if v.shape == .Map { "map" } else { "object" }
+    if !more {
+        if fails_at(tree, v.token, .Key) {
+            if v.shape == .Map { v.name = .None }
+            fail JsonProblem { message: failed_part(tree, "$kind key"), inside: true }
+        }
+        if fails_at(tree, v.token, .End) { fail JsonProblem { message: failure_text(tree), inside: false } }
+        return JsonStep.Finish
+    }
+    let name = json_string(text, tree.tokens[v.next])
+    let want: u64 = match node_at(table, v.want) {
+        .Object { names, types, .. } => {
+            v.place = find_normal_name(names, name) ?? { fail JsonProblem { message: "unsupported attribute ${quoted(name)}", inside: false } }
+            types[v.place]
+        },
+        node => element_of(node) ?? 0,
+    }
+    v.name = .Some(move name)
+    let token = v.next + 1
+    if token >= tree.tokens[v.token].next { fail JsonProblem { message: failed_part(tree, "$kind value"), inside: true } }
+    v.next = tree.tokens[token].next
+    JsonStep.Part { token, want }
+}
+
+/// Adds a part that the loop has read.
+priv fn store_json(mut v: OpenJson, ty: u64, move data: Data) {
+    if v.shape == .Object {
+        v.items[v.place] = move data
+        v.types[v.place] = ty
+        return
+    }
+    if v.shape == .Map { v.names.push(v.name.clone() ?? "") }
+    v.items.push(move data)
+    v.types.push(ty)
+}
+
+/// Makes the value from its parts.
+priv fn finish_json(mut table: TypeTable, move v: OpenJson) -> (u64, Data) fails { JsonError } {
+    let OpenJson { shape, want, names, items, types, .. } = move v
+    match shape {
+        .Tuple => {
+            if node_at(table, want) is .Tuple(all) { if all.view_of() == types.view_of() { return (want, Data.Items(move items)) } }
+            (type_id(mut table, .Tuple(move types)), Data.Items(move items))
+        },
+        .Object => {
+            let node: Option<Node> = match node_at(table, want) {
+                .Object { names: all, types: old, .. } => if old.view_of() == types.view_of() { .None } else { .Some(Node.Object { names: all.clone(), types: types.clone(), optional: [] }) },
+                _ => .None,
+            }
+            (match move node { .Some(changed) => type_id(mut table, move changed), .None => want }, Data.Items(move items))
+        },
+        .List => {
+            let element = common_json_type(table, want, types, "list")?
+            (json_collection(mut table, want, element), Data.Items(move items))
+        },
+        .Set => {
+            let element = common_json_type(table, want, types, "set")?
+            (json_collection(mut table, want, element), json_set(table, element, move items))
+        },
+        .Map => {
+            let pairs = Vec.with_capacity<(str, (u64, Data))>(items.len())
+            for item in move items {
+                let i = pairs.len()
+                pairs.push((names[i].clone(), (types[i], move item)))
+            }
+            let (keys, parts) = sorted_members<(u64, Data)>(move pairs)
+            let own = Vec.with_capacity<u64>(parts.len())
+            let all = Vec.with_capacity<Data>(parts.len())
+            for part in move parts {
+                let (ty, data) = move part
+                own.push(ty)
+                all.push(move data)
+            }
+            let element = common_json_type(table, want, own, "map")?
+            (json_collection(mut table, want, element), Data.Entries { keys: move keys, items: move all })
+        },
+    }
+}
+
+/// The type of the elements of a list, set or map. They can differ if the type of
+/// the elements has the dynamic type in it. A null of the dynamic type takes the
+/// type of the others.
+priv fn common_json_type(table: TypeTable, want: u64, types: [u64], kind: str) -> u64 fails { JsonError } {
+    let common: Option<u64> = .None
+    for t in types {
+        if node_at(table, t) is .Dynamic { continue }
+        if common is .Some(c) { if c != t { fail JsonError { message: "all $kind elements must have the same type" } } }
+        common = .Some(t)
+    }
+    if types.len() > 0 && common.is_none() { return types[0] }
+    common ?? (element_of(node_at(table, want)) ?? want)
+}
+
+/// The type `want` with this type for its elements.
+priv fn json_collection(mut table: TypeTable, want: u64, element: u64) -> u64 {
+    if element_of(node_at(table, want)) == .Some(element) { return want }
+    let node: Node = match node_at(table, want) { .List(_) => .List(element), .Map(_) => .Map(element), _ => .Set(element) }
+    type_id(mut table, move node)
+}
+
+/// The contents of a set, whose elements have no marks here.
+priv fn json_set(table: TypeTable, element: u64, move items: Vec<Data>) -> Data {
+    let (members, slots) = make_members(.Numbered { table, id: element }, move items)
+    members_data(move members, move slots)
+}

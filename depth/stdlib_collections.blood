@@ -2,9 +2,9 @@
 /// use.
 namespace depth.stdlib_collections
 
-priv const CHECKS: [str; 14] = [
+priv const CHECKS: [str; 15] = [
     "elements", "elements_equal", "elements_sets", "elements_product", "std_read", "std_contains", "std_lists", "std_flatten", "std_maps", "std_merge",
-    "std_concat", "std_sets", "std_product", "std_errors",
+    "std_concat", "std_set_union", "std_set_rest", "std_product", "std_errors",
 ]
 
 /// Runs a check with a list, a map, a tuple, an object and a set as the outer value. A
@@ -51,7 +51,8 @@ priv fn run(name: str, v: cty.Value, other: cty.Value, unknown: cty.Value) -> bo
     if name == "std_maps" { return maps(v, other)? }
     if name == "std_merge" { return merge(v, other)? }
     if name == "std_concat" { return concat(v, other)? }
-    if name == "std_sets" { return sets(v, other, unknown)? }
+    if name == "std_set_union" { return unions(v, other, unknown)? }
+    if name == "std_set_rest" { return sets(v, other)? }
     if name == "std_product" { return product(v, other)? }
     errors(v)?
 }
@@ -181,14 +182,20 @@ priv fn concat(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, ct
     cty.stdlib.concat([open.clone(), move open])?.count()? == 2
 }
 
-priv fn sets(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+priv fn unions(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
+    let two = cty.Value.set([v.clone(), other.clone()])?
+    let one = cty.Value.set([v.clone()])?
+    let open = cty.Value.set([unknown.clone()])?
+    cty.stdlib.set_union([one.clone(), cty.Value.set([other.clone()])?])? == two && cty.stdlib.set_union([one.clone(), open.clone()])?.is_known()
+        && !cty.stdlib.set_intersection([one.clone(), open.clone()])?.is_known()
+}
+
+priv fn sets(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.ElementsError } {
     let two = cty.Value.set([v.clone(), other.clone()])?
     let one = cty.Value.set([v.clone()])?
     let rest = cty.Value.set([other.clone()])?
-    let open = cty.Value.set([unknown.clone()])?
-    if cty.stdlib.set_union([one.clone(), rest.clone()])? != two || cty.stdlib.set_intersection([two.clone(), one.clone()])? != one { return false }
-    if cty.stdlib.set_subtract(two.clone(), one.clone())? != rest || cty.stdlib.set_symmetric_difference([two.clone(), one.clone()])? != rest { return false }
-    cty.stdlib.set_union([one.clone(), open.clone()])?.is_known() && !cty.stdlib.set_intersection([one.clone(), open.clone()])?.is_known()
+    cty.stdlib.set_intersection([two.clone(), one.clone()])? == one && cty.stdlib.set_subtract(two.clone(), one.clone())? == rest
+        && cty.stdlib.set_symmetric_difference([two.clone(), one.clone()])? == rest
 }
 
 priv fn product(v: cty.Value, other: cty.Value) -> bool fails { cty.CallError, cty.Error, cty.ElementsError } {

@@ -75,11 +75,19 @@ One function parses all binary operators. It keeps the operators that wait for a
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
 
+### Templates
+
+The parser first reads a template as a flat list of parts: texts, interpolations and markers such as `%{ if a }`. It then removes the space that `~` and `<<-` remove, and puts the markers together. The open templates and the open directives are each in a `Vec`.
+
+The evaluator writes the text of a template to one buffer. A template, a directive or a conditional in a template writes to the end of the same buffer. If each one gave a string to the template around it, the time would grow with the depth times the length. An unknown part or an error cuts the buffer at the known start.
+
+A conditional in a template evaluates the text that it does not choose first, and removes it. Its marks count, as in Go.
+
 A part of an expression is an `ExpressionView`, a borrowed expression and the index of a node. The functions that read the structure of a literal give such parts. A copy of a part at each level would need time for the square of the number of levels.
 
 ### Loops
 
-A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A loop in a template can use the same list.
+A `for` expression does not make a child context for each element, because a context borrows its parent and the evaluator cannot keep a list of such contexts. The evaluator has one list with the variables of all open loops, `LoopVariables`. It looks for a name there first, and then in the context of the caller. A `for` directive in a template uses the same list.
 
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
@@ -122,6 +130,14 @@ Parsing and evaluation return a value together with diagnostics (errors and warn
 A diagnostic of an evaluation owns the source range of its expression and a summary of each variable in it. It does not borrow the context, so a caller can keep it. The evaluation makes the summary at once, because only then are the variables of a `for` expression known. The summary never holds the contents of a marked value, which can be a secret.
 
 An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
+
+### Loops in the conditions of loops
+
+As in Go, a `for` expression evaluates its condition once without an element, to find errors that do not depend on one, and then for each element. A splat evaluates the keys after it for each element. If such a part contains another loop with such a part, and so on, a direct evaluation needs time that doubles for each level.
+
+The evaluator thus keeps the result of the first loop in such a part. A number stands for each element of a loop. The key of a result is the node and the numbers of the elements whose variables the node uses. A search of the tree finds these variables before the first such loop, in time that is proportional to the number of nodes. A loop that uses the variables of more than 16 other loops does not keep its result, so a key has a fixed largest size. The evaluator drops all kept results after the outermost loop.
+
+A new kind of loop takes its numbers from `element_numbers` and gives them to `enter_loop`. If it evaluates a part more than once, it also needs a case in `repeated_part`.
 
 ### No stack overflow
 

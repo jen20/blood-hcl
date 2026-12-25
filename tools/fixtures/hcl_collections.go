@@ -93,17 +93,41 @@ func randomCollection(rnd *rand.Rand, names []string, depth int) string {
 	}
 }
 
+// randomLoops gives `for` expressions in the conditions of others, and splats in
+// the keys of others. Go evaluates these parts more than once.
+func randomLoops(rnd *rand.Rand, depth int) string {
+	pick := func(list ...string) string { return list[rnd.Intn(len(list))] }
+	name := func() string { return pick("x", "y", "z", "w") }
+	if depth == 0 {
+		return pick("true", "false", "[1]", "[1]", "x", "y", "z", name()+" == "+name(), name()+" == 1", "nope", "null", "mt", "ub", "us", "[x, y]")
+	}
+	inner := randomLoops(rnd, depth-1)
+	collection := func() string {
+		return pick("[1]", "[1]", "[1, 2]", "l", "["+name()+"]", "["+name()+", 1]", "[true]", "[mka]", "ul", "mset", "bu", "{a = 1}", "mul", name(), "[u]", "[[1]]")
+	}
+	switch rnd.Intn(10) {
+	case 0:
+		return pick("ll", "l", "[[1]]", "[[1, 2], [3]]", "ul", "mtu", "un", "mone", "tt") + pick("[*]", ".*") + "[" + inner + "]" + pick("", "[0]", "[*]")
+	case 1:
+		return "[for " + pick("", "k, ") + name() + " in " + pick(collection(), inner) + ": " + pick(name(), inner) + "]"
+	case 2:
+		return "(" + inner + pick(" ? ", " == [1] ? ") + pick(name(), "1", "nope") + " : " + pick(name(), "1") + ")"
+	default:
+		condition := pick("", name()+" == 1 && ", name()+" == "+name()+" && ", "true || ", name()+" || ", "k == 0 && ", "[x, y] != ") + inner + pick("", " == [1]", " != []", " == [1, 2]", "[0]")
+		if rnd.Intn(4) == 0 {
+			return "{for k, " + name() + " in " + collection() + ": k => " + pick(name(), inner) + " if " + condition + "}"
+		}
+		return "[for " + pick("", "", "k, ") + name() + " in " + collection() + ": " + pick("1", "1", name(), "nope") + " if " + condition + "]"
+	}
+}
+
 // hclCollections writes the results of the operations on tuples, objects,
 // `for` expressions and splats, as hclExpressions does. Each row also has the
 // result of staticText.
 func hclCollections(w *bufio.Writer) error {
-	line := func(fields ...string) { _, _ = fmt.Fprintln(w, strings.Join(fields, "\t")) }
 	all := maps.Clone(expressionVariables)
 	maps.Copy(all, collectionVariables)
 	names := slices.Sorted(maps.Keys(all))
-	for _, name := range names {
-		line("variable", name, all[name])
-	}
 	sources := []string{
 		"[]", "[1]", "[1,]", "[,]", "[1,,2]", "[1 2]", "[1", "[1,", "[", "[1, 2, 3]", "[\n1,\n2\n]", "[1\n2]", "[1\n,2]", "([1])", "[1][0]", "[1, 2].1", "[[1], [2, 3]]", "[a.]", "[a., 2]", "[nope, 1, nope2]", "[(1, 2)]", "[1}", "[1)]", "[mn]", "[[]]", "a[[1]]", "l[[0][0]]", "[# c\n1 # d\n]",
 		"{}", "{a = 1}", "{a: 1}", "{a = 1, b = 2}", "{a = 1\nb = 2}", "{\na = 1\n\n\nb = 2\n}", "{a = 1,\nb = 2,}", "{a = 1,,}", "{a = 1 b = 2}", "{a}", "{a,}", "{a\n}", "{a b}", "{a 1}", "{a =", "{a = 1", "{a", "{", "{a = }", "{= 1}", "{a = 1, a = 2}", "{a = nope, a = 2}", "{a = 1}.a", "{a = 1}[mka]", "{a.b = 1}", "{(o.s) = 1}", "{o.s = 1, nope = nope}", "{(nope) = 1, (nope) = nope2}",
@@ -133,6 +157,27 @@ func hclCollections(w *bufio.Writer) error {
 			b.WriteString(pieces[rnd.Intn(len(pieces))])
 		}
 		sources = append(sources, b.String())
+	}
+	return writeCollections(w, sources)
+}
+
+// hclLoops writes the results of randomLoops, as hclCollections does.
+func hclLoops(w *bufio.Writer) error {
+	rnd := rand.New(rand.NewSource(13))
+	sources := make([]string, 2000)
+	for i := range sources {
+		sources[i] = randomLoops(rnd, 1+rnd.Intn(5))
+	}
+	return writeCollections(w, sources)
+}
+
+// writeCollections writes the variables, and a row for each source.
+func writeCollections(w *bufio.Writer, sources []string) error {
+	line := func(fields ...string) { _, _ = fmt.Fprintln(w, strings.Join(fields, "\t")) }
+	all := maps.Clone(expressionVariables)
+	maps.Copy(all, collectionVariables)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		line("variable", name, all[name])
 	}
 	ctx := collectionContext()
 	seen := map[string]bool{}

@@ -68,7 +68,8 @@ func refinementWords(v cty.Value) string {
 		b.WriteString(boundWord(rng.NumberLowerBound, " >"))
 		b.WriteString(boundWord(rng.NumberUpperBound, " <"))
 	case t == cty.String && rng.StringPrefix() != "":
-		b.WriteString(" ^" + rng.StringPrefix())
+		// A row of a data file is one line, with tabs between its fields.
+		b.WriteString(" ^" + strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(rng.StringPrefix()))
 	case t.IsCollectionType():
 		if n := rng.LengthLowerBound(); n != 0 {
 			fmt.Fprintf(&b, " len>=%d", n)

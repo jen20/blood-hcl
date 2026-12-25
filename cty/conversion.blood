@@ -68,9 +68,23 @@ pub fn Conversion.convert(c: Conversion, move v: Value) -> Value fails { PathErr
     }
 }
 
-/// Go converts the original value again in the second step, which can fail or
-/// panic. The first result can have real types in the place of dynamic ones.
+/// As in Go, the second step converts the original value, and not the result of
+/// the first one. This is a difference for null and unknown values, which lose the
+/// optional attributes of their types in a conversion. Go fails or panics if a
+/// part does not convert in one step. Here, the value then goes through `first`.
+/// The first result can have real types in the place of dynamic ones.
 priv fn convert_through(move v: Value, from: Type, first: Type, to: Type, loose: bool) -> Value fails { PathError } {
+    if v.ty == from {
+        if !v.is_known() || v.is_null() { return convert_missing(move v, to) }
+        let r = new_rules()
+        let source = add_type(mut r.table, from)
+        let target = add_type(mut r.table, to)
+        if parts_convert(mut r, source, target, loose) {
+            let Value { data, .. } = move v
+            let (ty, contents) = convert_parts(mut r, source, target, loose, move data)?
+            return Value { ty: type_with_id(r.table, ty), data: move contents }
+        }
+    }
     let between = convert_between(move v, from, first, loose)?
     if between.ty == to { return between }
     convert_with(move between, to, loose)?
@@ -84,6 +98,11 @@ priv fn convert_between(move v: Value, from: Type, to: Type, loose: bool) -> Val
     if to is .Dynamic { return v }
     if v.is_known() && !v.is_null() { return v.convert(to)? }
     // As in Go, a null or unknown value converts whatever its type is.
+    convert_missing(move v, to)
+}
+
+/// Converts a null or unknown value.
+priv fn convert_missing(move v: Value, to: Type) -> Value {
     let r = new_rules()
     let a = add_type(mut r.table, v.ty)
     let b = add_type(mut r.table, to)

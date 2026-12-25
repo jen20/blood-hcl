@@ -11,7 +11,7 @@ namespace hcl
 /// The node that this one reads from, or none if a chain starts here.
 priv fn chain_source(kind: NodeKind) -> Option<u64> {
     match kind {
-        .Parentheses { inner } => .Some(inner),
+        .Parentheses { inner } | .Interpolation { inner } => .Some(inner),
         .Steps { source, .. } => .Some(source),
         .Index { collection, .. } => .Some(collection),
         _ => .None,
@@ -35,15 +35,14 @@ priv fn apply_chain(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -
     let keys: Vec<Found> = []
     let start = node
     while chain_source(e.nodes[start].kind) is .Some(next) {
-        if !(e.nodes[start].kind is .Parentheses { .. }) { links.push(start) }
+        if !(e.nodes[start].kind is .Parentheses { .. } | .Interpolation { .. }) { links.push(start) }
         if e.nodes[start].kind is .Index { .. } { keys.push(pop_result(mut ev)) }
         start = next
     }
     let .Variable { name, name_span, steps } = e.nodes[start].kind else {
         let base = pop_result(mut ev)
         if links.len() == 0 { return base }
-        let Found { value, problems } = move base
-        return take_links(mut ev, e, scope, links, keys, move value, problems)
+        return take_links(mut ev, e, scope, links, keys, move base)
     }
     let .Some(root) = variable_in(scope, name) else {
         let problems = problem_about(mut ev, e, scope, start, unknown_in(scope, name, mut ev.budget), name_span, .None)
@@ -70,17 +69,18 @@ priv fn Trail.add(mut t: Trail, step: Option<cty.PathStep>) {
 
 /// Follows the steps of the nodes from an owned value, and takes the value at the
 /// end out of it.
-priv fn take_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move base: cty.Value, before: u64) -> Found from {} {
+priv fn take_links(mut ev: Evaluator, e: Expression, scope: Scope, links: [u64], keys: [Found], move start: Found) -> Found from {} {
+    let Found { value: base, problems, is_plain } = move start
     let unknown = cty.Value.unknown(.Dynamic)
     let marks = cty.Marks.new()
-    let problems = before
     let trail = Trail { wanted: true }
     let _ = end_of_links(mut ev, e, scope, links, keys, base.as_view(), unknown.as_view(), mut marks, mut problems, mut trail)
-    if trail.left { return Found { value: unknown.with_marks(move marks), problems } }
+    if trail.left { return Found { value: unknown.with_marks(move marks), problems, is_plain } }
     // The marks on the way are in `marks` already.
     let ignored = cty.Marks.new()
     let end = base.into_end(trail.steps, mut ignored) ?? unknown
-    Found { value: end.with_marks(move marks), problems }
+    // The type of a part has no optional attributes if the whole type has none.
+    Found { value: end.with_marks(move marks), problems, is_plain }
 }
 
 /// Follows the steps of the nodes from a value, and copies the value at the end.

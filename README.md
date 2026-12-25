@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for` and splats. It cannot read strings and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates and heredocs. It cannot read function calls yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -84,7 +84,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 ### Conversions
 
 - The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. If two of them have a problem, the error, or the text of `Type.mismatch`, is always about the first name. Go uses a random order, so its error can be about each of them.
-- If the unification of types makes a list from tuples or a map from objects, the conversion of a tuple or object goes through that list or map. Go calculates the list or map, but then converts the original value again. This can fail or panic if one of the types contains the dynamic type.
+- If the unification of types makes a list from tuples or a map from objects, Go converts a tuple or object twice. The second conversion takes the original value, and it can fail or panic if a part does not convert in one step. Here, such a value goes through the first list or map. All other values give the same result as in Go.
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
 - In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
@@ -176,8 +176,17 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
 - An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value. If many chains such as `(a ? b : c)[0]` are in each other, and each one goes into a list or map, the copies of the types need time for the square of the depth. A `for` expression and a splat also copy the collection and its elements. So many splats in each other, on a value with as many levels, need time for the square of the number of levels.
 - If an element of a splat has an error, Go evaluates the splats in it again to find the type of the result. For splats in splats, this can take exponential time. Here, the result is the same, but the second evaluation leaves out the parts that cannot change it.
+- Go evaluates the condition of a `for` expression once without an element and then for each element, and the key in `list[*][key]` for each element. For loops in such parts of other loops, this takes exponential time. Here, the evaluator uses the result of an inner loop again while the variables that it uses come from the same elements. The results are the same. The time can still be exponential if the inner loops use the variables of many outer loops, or if each loop has two or more elements that the inner loops use.
+- A diagnostic does not show the elements of a marked collection in a `for` expression or a `for` directive. In Go, the elements of such a collection have no marks, so a message can show them. This is a fix of `swift-hcl`.
+- If a loop uses a result again, its diagnostics occur again, as in Go. After about 100,000 such copies, an evaluation gives each diagnostic only once. Go gives all of them, and their number can be exponential.
 - `hcl.ExprList` and `hcl.ExprMap` are `elements` and `pairs` here. They lend each part of an expression as an `ExpressionView`. Use `ExpressionView.to_expression` to keep a part. `as_traversal_pattern` is `hcl.AbsTraversalPatternForExpr`.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
+
+### Templates
+
+- If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
+- A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
+- `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
 
 ## License
 

@@ -71,9 +71,30 @@ priv fn agreed_type(move how: Agreement, move yes: cty.Value, move no: cty.Value
 
 priv fn is_untyped_null(v: cty.Value) -> bool { v.type_of() is .Dynamic && v.is_null() && !v.as_view().is_marked() }
 
+/// What a condition says.
+@derive(Copy, Eq)
+priv enum Answer { Yes, No, Unknown }
+
+/// The answer of a condition, or none if it has an error. `marks` are those of
+/// the condition.
+priv struct Decision { chosen: Option<Answer>, marks: cty.Marks, problems: u64 }
+
+/// Finds which result of the conditional `node` the condition chooses.
+priv fn decide(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, condition: u64, move asked: cty.Value, problems: u64) -> Decision from {} {
+    let (bare, marks) = asked.unmark()
+    let problem = Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }
+    if !bare.is_null() {
+        if !bare.is_known() { return Decision { chosen: .Some(.Unknown), marks, problems } }
+        if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { return Decision { chosen: .Some(if x { .Yes } else { .No }), marks, problems } } }
+        problem = Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }
+    }
+    let found = problem_about(mut ev, e, scope, condition, move problem, e.nodes[condition].span, .Some(node))
+    Decision { chosen: .None, marks, problems: join_problems(mut ev.problems, problems, found) }
+}
+
 priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, condition: u64, yes: u64, no: u64) -> Found from {} {
-    let Found { value: no_value, problems: no_problems } = pop_result(mut ev)
-    let Found { value: yes_value, problems: yes_problems } = pop_result(mut ev)
+    let Found { value: no_value, problems: no_problems, is_plain: no_plain } = pop_result(mut ev)
+    let Found { value: yes_value, problems: yes_problems, is_plain: yes_plain } = pop_result(mut ev)
     let Found { value: asked, problems: test_problems } = pop_result(mut ev)
     let .Some(how) = agree(yes_value, no_value) else {
         let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
@@ -81,29 +102,24 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
         let problems = problem_about(mut ev, e, scope, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
     }
-    if asked.is_null() {
-        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
-        return Found { value: cty.Value.unknown(agreed_type(how, yes_value, no_value)), problems: join_problems(mut ev.problems, test_problems, found) }
-    }
+    let is_plain_type = match how { .Same => true, .TypeOfNo => no_plain, .TypeOfYes => yes_plain, .Dynamic | .Unified(_) => false }
+    let Decision { chosen, marks, problems: found } = decide(mut ev, e, scope, node, condition, move asked, test_problems)
+    let .Some(answer) = chosen else { return Found { value: cty.Value.unknown(agreed_type(how, yes_value, no_value)), problems: found, is_plain: is_plain_type } }
     // All marks count, because the result depends on all three values.
-    let (bare, marks) = asked.unmark()
     let (yes_bare, yes_marks) = yes_value.unmark()
     let (no_bare, no_marks) = no_value.unmark()
     marks.add(yes_marks)
     marks.add(no_marks)
-    if !bare.is_known() { return Found { value: either_of(how, yes_bare, no_bare).with_marks(marks), problems: test_problems } }
-    let chosen: Option<bool> = .None
-    if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { chosen = .Some(x) } }
-    let .Some(is_yes) = chosen else {
-        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }, e.nodes[condition].span, .Some(node))
-        return Found { value: cty.Value.unknown(agreed_type(how, yes_bare, no_bare)), problems: join_problems(mut ev.problems, test_problems, found) }
-    }
+    if answer == .Unknown { return Found { value: either_of(how, yes_bare, no_bare).with_marks(marks), problems: found, is_plain: is_plain_type } }
+    let is_yes = answer == .Yes
     let side = if is_yes { yes } else { no }
-    let problems = join_problems(mut ev.problems, test_problems, if is_yes { yes_problems } else { no_problems })
+    let problems = join_problems(mut ev.problems, found, if is_yes { yes_problems } else { no_problems })
+    // A null from `null_of` has no optional attributes.
+    let is_plain = is_plain_type || how is .TypeOfNo && is_yes || how is .TypeOfYes && !is_yes
     let value = match move how {
         .Same | .Dynamic => if is_yes { yes_bare } else { no_bare },
-        .TypeOfNo => if is_yes { cty.Value.null(no_bare.into_type()) } else { no_bare },
-        .TypeOfYes => if is_yes { yes_bare } else { cty.Value.null(yes_bare.into_type()) },
+        .TypeOfNo => if is_yes { null_of(no_bare, no_plain) } else { no_bare },
+        .TypeOfYes => if is_yes { yes_bare } else { null_of(yes_bare, yes_plain) },
         .Unified(u) => u.convert(if is_yes { 0 } else { 1 }, if is_yes { yes_bare } else { no_bare }) catch {
             err => {
                 let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
@@ -113,7 +129,14 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: 
             }
         },
     }
-    Found { value: value.with_marks(marks), problems }
+    Found { value: value.with_marks(marks), problems, is_plain }
+}
+
+/// A null with the type of a value. As in Go, that type then has no optional
+/// attributes.
+priv fn null_of(move v: cty.Value, is_plain: bool) -> cty.Value from {} {
+    let ty = v.into_type()
+    cty.Value.null(if is_plain || !has_optional(ty) { ty } else { ty.without_optional_attributes() })
 }
 
 /// What two values have in common, apart from their type.
@@ -128,7 +151,10 @@ priv enum Limits {
 priv fn either_of(move how: Agreement, move yes: cty.Value, move no: cty.Value) -> cty.Value {
     let all_null = yes.is_null() && no.is_null()
     let not_null = yes.is_definitely_not_null() && no.is_definitely_not_null()
-    let limits: Limits = if how is .Same { common_limits(yes, no) ?? .None } else { .None }
+    // Two equal types with optional attributes are not `Same`, but still have the
+    // same limits.
+    let is_same_type = how is .Same || how is .Unified(_) && yes.type_of() == no.type_of()
+    let limits: Limits = if is_same_type { common_limits(yes, no) ?? .None } else { .None }
     let ty = agreed_type(how, yes, no)
     if all_null { return cty.Value.null(ty) }
     // The limits contain a value, so they always agree with each other.

@@ -10,13 +10,19 @@ priv struct LoopVariables {
     /// The place in `values` for each name that a loop had.
     names: Map<str, u64>,
     /// The values for each name. The last one is that of the inner loop.
-    values: Vec<Vec<cty.Value>>,
+    values: Vec<Vec<LoopVariable>>,
     scopes: Vec<LoopScope>,
 }
 
-/// The places of the names of one loop in `LoopVariables.values`.
+/// The value of a variable, and the place of its loop in `scopes`.
+priv struct LoopVariable { value: cty.Value, scope: u64 }
+
+/// The places of the names of one loop in `LoopVariables.values`. `element`
+/// stands for the values: see [[element_numbers]]. If `hidden`, a diagnostic must
+/// not show the values, because the collection had marks, and its elements do
+/// not have them.
 @derive(Copy)
-priv struct LoopScope { key: Option<u64>, value: u64 }
+priv struct LoopScope { key: Option<u64>, value: u64, element: u64, hidden: bool }
 
 /// The variables for the evaluation of a node: those of the loops, and then
 /// those of the caller.
@@ -27,14 +33,14 @@ priv fn no_loop_variables() -> LoopVariables { LoopVariables { names: Map.new(),
 
 /// Starts the scope for one element of a loop. A loop without a name for the
 /// key gives none. If both names are the same, only the value counts.
-priv fn enter_loop(mut l: LoopVariables, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value) {
+priv fn enter_loop(mut l: LoopVariables, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value, element: u64, hidden: bool) {
     let own: Option<u64> = .None
     if move key is .Some(k) {
         let (key_name, key_value) = move k
         if key_name != name { own = .Some(add_loop_variable(mut l, key_name, move key_value)) }
     }
     let place = add_loop_variable(mut l, name, move value)
-    l.scopes.push(LoopScope { key: own, value: place })
+    l.scopes.push(LoopScope { key: own, value: place, element, hidden })
 }
 
 /// Ends the last scope that [[enter_loop]] started.
@@ -47,7 +53,7 @@ priv fn leave_loop(mut l: LoopVariables) {
 priv fn add_loop_variable(mut l: LoopVariables, name: str, move v: cty.Value) -> u64 {
     let place = l.names.index_of_opt(name) ?? l.names.ensure(name.clone(), l.values.len())
     if place == l.values.len() { l.values.push([]) }
-    l.values[place].push(move v)
+    l.values[place].push(LoopVariable { value: move v, scope: l.scopes.len() })
     place
 }
 
@@ -61,7 +67,25 @@ priv fn variable_in(scope: Scope, name: str) -> Option<view cty.Value> from { sc
 priv fn loop_variable(l: LoopVariables, name: str) -> Option<view cty.Value> from { l } {
     let .Some(place) = l.names.index_of_opt(name) else { return .None }
     let .Some(all) = l.values.get_view(place) else { return .None }
-    if all.len() == 0 { .None } else { all.get_view(all.len() - 1) }
+    if all.len() == 0 { .None } else { .Some(all[all.len() - 1].value) }
+}
+
+/// The place in `scopes` of the loop that has a variable, or none.
+priv fn loop_of(l: LoopVariables, name: str) -> Option<u64> {
+    let .Some(place) = l.names.index_of_opt(name) else { return .None }
+    let n = l.values[place].len()
+    if n == 0 { .None } else { .Some(l.values[place][n - 1].scope) }
+}
+
+/// Whether a name is the variable of a loop whose values are hidden.
+priv fn is_hidden(l: LoopVariables, name: str) -> bool { if loop_of(l, name) is .Some(place) { l.scopes[place].hidden } else { false } }
+
+/// Whether a diagnostic must not show the elements of the collection at a node.
+/// `marks` are those of the collection.
+priv fn hides_elements(e: Expression, l: LoopVariables, move node: u64, marks: cty.Marks) -> bool {
+    if !marks.is_empty() { return true }
+    while chain_source(e.nodes[node].kind) is .Some(source) { node = source }
+    if e.nodes[node].kind is .Variable { name, .. } { is_hidden(l, name) } else { false }
 }
 
 /// The error about a name that no loop and no context has. The search for a

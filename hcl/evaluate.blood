@@ -6,7 +6,10 @@
 namespace hcl
 
 /// The result of a node. `problems` is a number from [[Problems]].
-priv struct Found { value: cty.Value, problems: u64 }
+///
+/// `is_plain` is true if the type is known to have no optional attributes. A
+/// conditional then does not look at it again for each level.
+priv struct Found { value: cty.Value, problems: u64, is_plain: bool = false }
 
 /// A step of the evaluation of a node.
 @derive(Copy)
@@ -15,12 +18,18 @@ priv enum EvalStep {
     Prepare(u64),
     /// Takes the results of those nodes from the list, and adds its own.
     Apply(u64),
+    /// Adds to the text of a template.
+    Text(TextStep),
     /// Goes on with a `for` expression after the evaluation of a part of it.
     For { node: u64, stage: ForStage },
     /// Starts a splat after the evaluation of its source.
     StartSplat { node: u64 },
     /// Goes on with a splat after the evaluation for an element.
     Splat { node: u64 },
+    /// Keeps the last result for the next evaluation of the same node.
+    Keep { place: u64 },
+    /// Drops the results that the evaluator kept.
+    Forget,
 }
 
 /// What the evaluation of the nodes shares.
@@ -40,6 +49,9 @@ priv struct Evaluator {
     /// The number of open splats whose diagnostics do not count. A diagnostic
     /// then needs no variables.
     quiet: u64,
+    reuse: Reuse,
+    /// The text of the templates that the evaluator is in.
+    writer: TextWriter,
 }
 
 /// The start of [[Evaluator.budget]]. A node costs 1. Each byte in the source of
@@ -56,12 +68,13 @@ pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> f
 
 /// Evaluates the part of an expression at a node.
 priv fn evaluate(e: Expression, root: u64, ctx: EvalContext) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET(), fors: [], splats: [], items: [], quiet: 0 }
+    let ev = Evaluator { results: [], problems: Problems { items: [], shared: false }, budget: DESCRIPTION_BUDGET(), fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), writer: text_writer() }
     let loops = no_loop_variables()
     let steps: Vec<EvalStep> = [EvalStep.Prepare(root)]
     while (try steps.pop()) is .Ok(step) {
         match step {
             .Prepare(node) => {
+                if reuse_result(mut ev, e, root, loops, node, mut steps) { continue }
                 steps.push(step_after(e.nodes[node].kind, node))
                 prepare(e, node, mut steps)
             },
@@ -72,6 +85,9 @@ priv fn evaluate(e: Expression, root: u64, ctx: EvalContext) -> Outcome<cty.Valu
             .For { node, stage } => step_for(mut ev, mut loops, e, ctx, node, stage, mut steps),
             .StartSplat { node } => start_splat_loop(mut ev, e, Scope { ctx, loops }, node, mut steps),
             .Splat { node } => step_splat(mut ev, e, node, mut steps),
+            .Text(next) => write_text(mut ev, mut loops, e, ctx, next, mut steps),
+            .Keep { place } => keep_result(mut ev, place),
+            .Forget => forget_results(mut ev.reuse),
         }
     }
     let Found { value, problems } = pop_result(mut ev)
@@ -88,7 +104,8 @@ priv fn step_after(kind: NodeKind, node: u64) -> EvalStep {
 priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
     match e.nodes[node].kind {
         .Literal(_) | .SyntaxError { .. } | .Item => (),
-        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => prepare_chain(e, node, mut steps),
+        .Variable { .. } | .Parentheses { .. } | .Interpolation { .. } | .Steps { .. } | .Index { .. } => prepare_chain(e, node, mut steps),
+        .Template { .. } | .ForDirective { .. } => steps.push(EvalStep.Text(.Write(node))),
         .Unary { operand, .. } => steps.push(EvalStep.Prepare(operand)),
         .Binary { left, right, .. } => { steps.push(EvalStep.Prepare(right)); steps.push(EvalStep.Prepare(left)) },
         .Conditional { condition, yes, no } => { steps.push(EvalStep.Prepare(no)); steps.push(EvalStep.Prepare(yes)); steps.push(EvalStep.Prepare(condition)) },
@@ -111,7 +128,8 @@ priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Foun
             for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
             Found { value: cty.Value.unknown(.Dynamic), problems }
         },
-        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, scope, node),
+        .Variable { .. } | .Parentheses { .. } | .Interpolation { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, scope, node),
+        .Template { .. } | .ForDirective { .. } => take_text(mut ev),
         .Unary { op, operand, .. } => apply_unary_node(mut ev, e, scope, node, op, operand),
         .Binary { op, left, right } => apply_binary_node(mut ev, e, scope, node, op, left, right),
         .Conditional { condition, yes, no } => apply_conditional(mut ev, e, scope, node, condition, yes, no),
@@ -160,7 +178,7 @@ priv fn summary_at(scope: Scope, t: Traversal, mut budget: u64) -> Option<ValueS
     let marks = cty.Marks.new()
     let end = follow(root.as_view(), t.steps, unknown.as_view(), mut marks) catch { FailedStep { .. } => { return .None } }
     let bare = end.unmark(mut marks)
-    if !marks.is_empty() { return .Some(.Marked) }
+    if !marks.is_empty() || is_hidden(scope.loops, t.root) { return .Some(.Marked) }
     let summary = summary_of(bare)
     let text = match summary { .Null(s) => s.len(), .Unknown(s) => s.len(), .Capsule(s) => s.len(), .Primitive(v) => (v.as_str() ?? "").len(), .Collection { type_name, .. } => type_name.len(), _ => 0 }
     budget = budget.saturating_sub(text)
@@ -187,7 +205,12 @@ priv fn summary_of(move v: cty.ValueView) -> ValueSummary from {} {
 /// Many nodes add their diagnostics to those of their operands, and others drop
 /// them. So a list of diagnostics is only a number, and two lists make a new one
 /// in constant time. The number 0 is the empty list, and `n` is the item `n - 1`.
-priv struct Problems { items: Vec<ProblemItem> }
+priv struct Problems {
+    items: Vec<ProblemItem>,
+    /// Whether a list can contain an item twice, because the evaluator used a
+    /// result again.
+    shared: bool,
+}
 
 priv enum ProblemItem { One(Diagnostic), Two { first: u64, second: u64 } }
 
@@ -208,12 +231,31 @@ priv fn add_problem(mut p: Problems, first: u64, move d: Diagnostic) -> u64 {
     join_problems(mut p, first, second)
 }
 
+/// The most items that a list gives more than once. A loop that uses a result
+/// again gives its diagnostics again. For loops in loops, the number of times
+/// can grow exponentially.
+priv fn MOST_REPEATS() -> u64 { 100000 }
+
 /// Takes the diagnostics of a list out, in order.
 priv fn take_problems(mut p: Problems, list: u64) -> Vec<Diagnostic> from {} {
     let out: Vec<Diagnostic> = []
     let work: Vec<u64> = [list]
+    // Without repeats, there is no need for copies.
+    let seen: Vec<bool> = if p.shared { [false for _ in 0..p.items.len()] } else { [] }
+    let repeats = MOST_REPEATS()
     while (try work.pop()) is .Ok(n) {
         if n == 0 { continue }
+        if p.shared {
+            if std.mem.replace(mut seen[n - 1], true) {
+                if repeats == 0 { continue }
+                repeats = repeats - 1
+            }
+            match p.items[n - 1] {
+                .One(d) => out.push(d.clone()),
+                .Two { first, second } => { work.push(second); work.push(first) },
+            }
+            continue
+        }
         match move std.mem.replace(mut p.items[n - 1], .Two { first: 0, second: 0 }) {
             .One(d) => out.push(d),
             .Two { first, second } => { work.push(second); work.push(first) },

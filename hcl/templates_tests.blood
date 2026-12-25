@@ -1,0 +1,113 @@
+namespace hcl
+
+test "templates and heredocs agree with Go" {
+    provide { std.sys.Host } {
+        let variables = std.sys.Fs.read_text("hcl/testdata/expressions.tsv")?
+        let root = EvalContext.of(fixture_variables(variables)?)
+        let middle = EvalContext.child(root, Map.new())
+        let own: Map<str, cty.Value> = Map.new()
+        let _ = own.insert("half", value_of_program("n:0.5")?)
+        let _ = own.insert("inner", cty.Value.string("in"))
+        let ctx = middle.child(move own)
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/templates.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[2])?
+            let start = read_pos(f[1])
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            let got = ""
+            if f[0] == "quoted" || f[0] == "bare" {
+                let t = Token { kind: if f[0] == "quoted" { .QuotedLit } else { .StringLit }, span: Span { start, end: after_text(start, src) }, from: 0 }
+                let result = t.decoded(src, "f") ?? { fail cty.Error.NoSuchElement }
+                got = "${show_diagnostics(result.diagnostics)}\t${std.text.to_hex(std.bytes.of_str(result.value))}"
+            } else if f[0] == "attribute" {
+                let result = parse_at(src, "f", start)
+                let .Some(a) = result.value.attribute("a") else { fail cty.Error.NoSuchElement }
+                got = "${show_diagnostics(result.diagnostics)}\t${show_expression(a.expression(), ctx)?}"
+            } else {
+                let result = if f[0] == "template" { parse_template(src, "f", start) } else { parse_expression(src, "f", start) }
+                got = "${show_diagnostics(result.diagnostics)}\t${show_expression(result.value, ctx)?}"
+            }
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
+            }
+        }
+        assert wrong == 0
+        assert rows == 6071
+    }
+}
+
+priv fn text_of_template(text: str, ctx: EvalContext) -> cty.Value from {} fails { Diagnostics } {
+    let bytes: [u8] = text
+    parse_template(bytes, "main.tmpl", .initial()).get()?.value(ctx).get()?
+}
+
+test "a caller fills in a template from a file" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("name", cty.Value.string("web"))
+    let _ = all.insert("ports", numbers([80, 443])?)
+    let ctx = EvalContext.of(move all)
+    let source = """
+        server $${name} {
+        %{ for i, p in ports ~}
+          listen $${p}; # $${i}
+        %{ endfor ~}
+        %{ if name == "db" }no%{ else }yes%{ endif }
+        }
+        """
+    assert text_of_template(source, ctx)? == cty.Value.string("server web {\n  listen 80; # 0\n  listen 443; # 1\nyes\n}")
+    // With only one interpolation, the value keeps its type.
+    assert text_of_template("$${ports}", ctx)? == numbers([80, 443])?
+}
+
+test "the positions in a template start where the caller says" {
+    let start = Pos { line: 7, column: 12, byte: 100 }
+    let result = parse_template(b"a ${b c}", "main.tf.json", start)
+    assert "${result.diagnostics}".starts_with("main.tf.json:7,18-19: Extra characters after interpolation expression; ")
+    let e = parse_template(b"a ${b}", "main.tf.json", start).get()?
+    assert "${e.range()}" == "main.tf.json:7,12-18"
+    assert "${e.variables()[0].range()}" == "main.tf.json:7,16-17"
+}
+
+test "only text in quotes is a string literal" {
+    for text in ["\"\"", "\"a\"", "\"a\\n$$$${b}\"", "<<A\nb\nA\n"] { assert parsed(text)?.is_string_literal() }
+    for text in ["a", "1", "(\"a\")", "\"$${\"a\"}\"", "\"$${1}\"", "\"a$${b}\"", "\"%{ if a }b%{ endif }\""] { assert !parsed(text)?.is_string_literal() }
+}
+
+test "a loop hides variables only in its own body" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("x", cty.Value.string("out"))
+    let _ = all.insert("l", numbers([1, 2])?)
+    let good = parsed("\"$${x}%{ for x in l }$${x}%{ endfor }$${x}\"")?
+    assert good.value(EvalContext.of(move all)).get()? == cty.Value.string("out12out")
+    let names: Vec<str> = []
+    for t in good.variables() { names.push(t.root.clone()) }
+    assert std.text.join(names, " ") == "x l x"
+}
+
+test "a diagnostic does not show the elements of a marked collection" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("secrets", cty.Value.list([cty.Value.string("password")])?.with_mark("sensitive"))
+    let result = parsed("\"%{ for s in secrets }$${s + 1}%{ endfor }\"")?.value(EvalContext.of(move all))
+    let .Some(evaluated) = result.diagnostics.items[0].evaluated else { fail cty.Error.Null }
+    assert evaluated.variables[0].traversal.root == "s"
+    assert show_summary(evaluated.variables[0].value)? == "marked"
+}
+
+/// Evaluates in time that grows with the number of levels. If each level doubled
+/// the time, 40 levels would need more steps than any limit.
+@budget(max_steps: 60000000)
+priv fn evaluate_without_doubling(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} { e.value(ctx) }
+
+test "a for directive in the condition of a loop does not double the time" {
+    let open = "[for x in [1] : \"a\" if \"%{ for y in [1] }$${"
+    let close = "}%{ endfor }\" != \"\"][0]"
+    let text = ""
+    for _ in 0..40 { text.push(open) }
+    text.push("\"b\"")
+    for _ in 0..40 { text.push(close) }
+    assert evaluate_without_doubling(parsed(text)?, EvalContext.new()).get()? == cty.Value.string("a")
+}

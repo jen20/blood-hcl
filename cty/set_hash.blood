@@ -61,10 +61,12 @@ priv enum TextUse {
     Order,
     /// The digest of an element of a set.
     Element,
-    /// A digest that is the same for all contents that are equal for `==`. That
-    /// is not so for the other two, because equal numbers can have a different
-    /// value.
-    Key,
+    /// The key of a path. The text is the same for all contents that are equal
+    /// for `==`. That is not so for the two above, because equal numbers can have
+    /// a different value.
+    Path,
+    /// The key of an element of a set: see [[member_key]].
+    Member,
 }
 
 /// Receives the text of contents in parts.
@@ -73,7 +75,7 @@ priv struct HashText { purpose: TextUse, text: str, digest: Digest }
 priv fn new_text(purpose: TextUse) -> HashText { HashText { purpose, text: "", digest: Digest { crc: 0, len: 0 } } }
 
 priv fn write_part(mut out: HashText, s: str) {
-    if out.purpose == .Order { out.text.push(s); return }
+    if out.purpose != .Element { out.text.push(s); return }
     out.digest = Digest { crc: std.hash.crc32_from(out.digest.crc, s), len: out.digest.len + s.len() }
 }
 
@@ -99,7 +101,7 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Null => write_part(mut out, "~"),
         .Unknown(_) => write_part(mut out, "?"),
         .Str(s) => write_part(mut out, quoted(s)),
-        .Num(n) => write_part(mut out, if out.purpose == .Key { key_text(n) } else { number_short_text(n) }),
+        .Num(n) => write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { number_short_text(n) }),
         .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
         .Items(_) => { write_part(mut out, if is_list { "[" } else { "<" }); return true },
         .Entries { .. } => { write_part(mut out, "{"); return true },
@@ -112,9 +114,36 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
     false
 }
 
-/// The same text for numbers that are equal. Only the whole numbers that can be
-/// an index have a text of their own.
-priv fn key_text(n: Number) -> str { match n.to_i64() { .Some(i) => "$i", .None => "#" } }
+/// A text that is the same for numbers that are equal, and only for them. As for
+/// `==`, that is the exact value of a whole number, and the shortest decimal
+/// text of any other number.
+priv fn key_text(n: Number) -> str {
+    if n.is_zero() { return "0" }
+    let sign = if n.is_negative() { "-" } else { "" }
+    if n.is_infinite() { return "${sign}inf" }
+    if n.is_integer() { return "$sign${trim_mantissa(n).to_str()}p${n.exp}" }
+    let d = decimal_shortest(n)
+    "$sign${std.text.from_utf8_lossy(d.digits)}e${d.exp}"
+}
+
+/// A key for a text. Nobody can find many texts with the same key, but that is
+/// easy for a CRC-32. So input cannot make a search slow.
+priv fn text_key(text: str) -> u64 {
+    let hash = std.hash.blake3(text)
+    let key: u64 = 0
+    for i in 0..8 { key = key << 8 | hash[i].to_u64() }
+    key
+}
+
+/// A key that is the same for two elements of a set if they are equal and have
+/// the same hash. The elements in a set in the element can have any order
+/// there, so their text is in the order of the slots.
+priv fn member_key(ty: Type, data: Data) -> u64 {
+    let out = new_text(.Member)
+    write_text(ty, data, mut out, WHOLE_TEXT)
+    // Zero says that a slot has no key.
+    std.num.max(text_key(out.text), 1)
+}
 
 priv fn close_text(f: HashFrame, mut out: HashText) {
     write_part(mut out, match f.data {
@@ -123,6 +152,9 @@ priv fn close_text(f: HashFrame, mut out: HashText) {
         _ => "]",
     })
 }
+
+/// A limit that is longer than any text.
+priv const WHOLE_TEXT: u64 = 18446744073709551615
 
 /// Writes the text that go-cty makes for a value in a set. It stops soon after
 /// `limit` bytes. Marks are not a part of the text.
@@ -144,9 +176,17 @@ priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
             write_part(mut out, quoted(keys[f.next]))
             write_part(mut out, ":")
         }
-        let child = bare(items[f.next])
+        let place = f.next
+        if out.purpose == .Member { if f.data is .Members { slots, .. } {
+            let slot = slots.all[f.next]
+            place = slot.at
+            write_part(mut out, "${slot.digest.crc}:")
+            // The key stands for the text, so sets in sets take no more time.
+            if slot.key != 0 { write_part(mut out, "${slot.key};"); continue }
+        } }
+        let child = bare(items[place])
         // Contents of the dynamic type are null or unknown, so they are complete.
-        let child_type = type_at(f.ty, f.next)
+        let child_type = type_at(f.ty, place)
         let is_list = match child_type { .Some(t) => t is .List(_), .None => false }
         let open = open_text(is_list, child, mut out)
         if open { if child_type is .Some(t) { frames.push(HashFrame { ty: t, data: child, next: 0 }); continue } }

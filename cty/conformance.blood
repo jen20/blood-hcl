@@ -1,0 +1,83 @@
+/// The conformance of a type to another type.
+namespace cty
+
+/// Two types that a loop still has to compare. The step is the one from the
+/// types around them, whose path has `depth` steps.
+@derive(Copy)
+priv struct ConformStep { given: view Type, want: view Type, depth: u64, step: StepKind }
+
+@derive(Copy)
+priv enum StepKind {
+    Root,
+    Place(u64),
+    /// The place of an attribute name in the type `around`.
+    Name { around: view Type, at: u64 },
+    /// Any element of a list, map or set.
+    AnyNumber,
+    AnyString,
+    AnyElement,
+}
+
+priv fn step_of(kind: StepKind) -> Option<PathStep> {
+    match kind {
+        .Root => .None,
+        .Place(i) => .Some(.Index(Value.number(Number.from_u64(i)))),
+        .Name { around, at } => match around.attribute_names() { .Some(names) => .Some(.Attribute(names[at].clone())), .None => .None },
+        .AnyNumber => .Some(.Index(Value.unknown(.Number))),
+        .AnyString => .Some(.Index(Value.unknown(.String))),
+        .AnyElement => .Some(.Index(Value.unknown(.Dynamic))),
+    }
+}
+
+/// The ways in which the type does not conform to `want`. There are none if it
+/// conforms: if the types are equal, where [[Type.Dynamic]] in `want` stands for
+/// any type. No conversion counts, and neither do optional attributes.
+///
+/// The path of an error goes through the types. A step into a list, map or set
+/// has an unknown key, which stands for each element.
+pub fn Type.conformance_errors(given: Type, want: Type) -> Vec<PathError> {
+    let errors: Vec<PathError> = []
+    let path = Path.new()
+    let steps: Vec<ConformStep> = [ConformStep { given, want, depth: 0, step: .Root }]
+    while steps.len() > 0 {
+        let at = steps.pop() ?? { break }
+        path.steps.truncate(at.depth)
+        if step_of(at.step) is .Some(step) { path.steps.push(move step) }
+        let messages: Vec<str> = []
+        compare_step(at, path.steps.len(), mut messages, mut steps)
+        for message in move messages { errors.push(PathError { path: path.clone(), message: move message }) }
+    }
+    errors
+}
+
+/// Finds the errors of the types themselves, and adds the pairs of types in them.
+/// The first pair goes last, so that `pop` gives it first.
+priv fn compare_step(at: ConformStep, depth: u64, mut messages: Vec<str>, mut steps: Vec<ConformStep>) from { steps, at } {
+    let first = steps.len()
+    match at.want {
+        .Dynamic => { return },
+        .List(w) => if at.given is .List(g) { steps.push(ConformStep { given: g, want: w, depth, step: .AnyNumber }); return },
+        .Map(w) => if at.given is .Map(g) { steps.push(ConformStep { given: g, want: w, depth, step: .AnyString }); return },
+        .Set(w) => if at.given is .Set(g) { steps.push(ConformStep { given: g, want: w, depth, step: .AnyElement }); return },
+        .Tuple(ws) => if at.given is .Tuple(gs) {
+            if gs.len() != ws.len() { messages.push("${ws.len()} elements are required, but got ${gs.len()}"); return }
+            for i in 0..ws.len() { let k = ws.len() - 1 - i; steps.push(ConformStep { given: gs[k], want: ws[k], depth, step: .Place(k) }) }
+            return
+        },
+        .Object { names, types, .. } => if at.given is .Object { names: others, types: gs, .. } {
+            for name in others { if find_normal_name(names, name).is_none() { messages.push("unsupported attribute ${quoted(name)}") } }
+            for name in names { if find_normal_name(others, name).is_none() { messages.push("missing required attribute ${quoted(name)}") } }
+            for i in 0..names.len() {
+                let k = names.len() - 1 - i
+                if find_normal_name(others, names[k]) is .Some(g) {
+                    steps.push(ConformStep { given: gs[g], want: types[k], depth, step: .Name { around: at.want, at: k } })
+                }
+            }
+            return
+        },
+        .String => if at.given is .String { return },
+        .Number => if at.given is .Number { return },
+        .Bool => if at.given is .Bool { return },
+    }
+    if steps.len() == first { messages.push("${at.want.name()} required, but received ${at.given.name()}") }
+}

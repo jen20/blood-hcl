@@ -1,0 +1,132 @@
+/// Types by number, for operations that look at the same types many times.
+namespace cty
+
+/// A type in a [[TypeTable]]. It has the numbers of the types in it.
+@derive(Eq, Hash)
+priv enum Node {
+    String,
+    Number,
+    Bool,
+    Dynamic,
+    List(u64),
+    Map(u64),
+    Set(u64),
+    Tuple(Vec<u64>),
+    /// The parts are in the same order as in [[Type]].
+    Object { names: Vec<str>, types: Vec<u64>, optional: Vec<str> },
+}
+
+/// Gives each different type one number. Two types in the table are equal if
+/// their numbers are, so a comparison needs no look at the types in them.
+priv struct TypeTable {
+    /// The number of a type is its place. The values have no meaning.
+    nodes: Map<Node, bool>,
+    /// The type that [[type_with_id]] made last, with its number.
+    last: Option<(u64, Type)>,
+}
+
+priv fn new_table() -> TypeTable { TypeTable { nodes: Map.new(), last: .None } }
+
+priv fn node_at(t: TypeTable, id: u64) -> view Node from { t } {
+    let nodes = t.nodes.keys_view()
+    nodes[id]
+}
+
+/// The number of a type whose parts are in the table.
+priv fn type_id(mut t: TypeTable, move node: Node) -> u64 { t.nodes.ensure(move node, true) }
+
+/// Takes the last `n` numbers. The first number is the last one in `done`.
+priv fn pop_ids(mut done: Vec<u64>, n: u64) -> Vec<u64> {
+    let ids = Vec.with_capacity<u64>(n)
+    for _ in 0..n { ids.push(done.pop() ?? 0) }
+    ids
+}
+
+/// Adds a type and all types in it.
+priv fn add_type(mut t: TypeTable, ty: Type) -> u64 {
+    let steps: Vec<RebuildStep> = [RebuildStep.Visit { ty }]
+    let done: Vec<u64> = []
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        match move step {
+            .Visit { ty: at } => {
+                steps.push(RebuildStep.Close { ty: at })
+                push_rebuild_steps(at, mut steps)
+            },
+            .Close { ty: at } => {
+                let node: Node = match at {
+                    .String => .String,
+                    .Number => .Number,
+                    .Bool => .Bool,
+                    .Dynamic => .Dynamic,
+                    .List(_) => .List(done.pop() ?? 0),
+                    .Map(_) => .Map(done.pop() ?? 0),
+                    .Set(_) => .Set(done.pop() ?? 0),
+                    .Tuple(types) => .Tuple(pop_ids(mut done, types.len())),
+                    .Object { names, types, optional } => .Object { names: names.clone(), types: pop_ids(mut done, types.len()), optional: optional.clone() },
+                }
+                done.push(type_id(mut t, move node))
+            },
+        }
+    }
+    done.pop() ?? 0
+}
+
+@derive(Copy)
+priv enum IdStep { Visit(u64), Close(u64) }
+
+priv fn push_ids(node: Node, mut steps: Vec<IdStep>) {
+    match node {
+        .List(e) => steps.push(IdStep.Visit(e)),
+        .Map(e) => steps.push(IdStep.Visit(e)),
+        .Set(e) => steps.push(IdStep.Visit(e)),
+        .Tuple(types) => for e in types { steps.push(IdStep.Visit(e)) },
+        .Object { types, .. } => for e in types { steps.push(IdStep.Visit(e)) },
+        _ => (),
+    }
+}
+
+/// Makes the type with a number. If the type that this made last is a part of
+/// it and came back with [[keep_type]], that part needs no work. So a loop
+/// from the inner sets of a value to the outer ones looks at each level once.
+priv fn type_with_id(mut t: TypeTable, id: u64) -> Type {
+    let last: Option<(u64, Type)> = .None
+    std.mem.swap(mut t.last, mut last)
+    let steps: Vec<IdStep> = [IdStep.Visit(id)]
+    let done: Vec<Type> = []
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        match step {
+            .Visit(at) => {
+                let ready = match last { .Some((known, _)) => known == at, .None => false }
+                if ready {
+                    let taken: Option<(u64, Type)> = .None
+                    std.mem.swap(mut last, mut taken)
+                    if move taken is .Some((_, ty)) { done.push(move ty) }
+                    continue
+                }
+                steps.push(IdStep.Close(at))
+                push_ids(node_at(t, at), mut steps)
+            },
+            .Close(at) => {
+                let ty: Type = match node_at(t, at) {
+                    .String => .String,
+                    .Number => .Number,
+                    .Bool => .Bool,
+                    .Dynamic => .Dynamic,
+                    .List(_) => .List(done.pop() ?? Type.Dynamic),
+                    .Map(_) => .Map(done.pop() ?? Type.Dynamic),
+                    .Set(_) => .Set(done.pop() ?? Type.Dynamic),
+                    .Tuple(types) => .Tuple(pop_types(mut done, types.len())),
+                    .Object { names, types, optional } => .Object { names: names.clone(), types: pop_types(mut done, types.len()), optional: optional.clone() },
+                }
+                done.push(move ty)
+            },
+        }
+    }
+    done.pop() ?? Type.Dynamic
+}
+
+/// Gives a type back to the table, so that the next [[type_with_id]] can
+/// use it.
+priv fn keep_type(mut t: TypeTable, id: u64, move ty: Type) { t.last = .Some((id, move ty)) }

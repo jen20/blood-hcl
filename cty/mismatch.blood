@@ -1,0 +1,132 @@
+/// The reason why a type does not convert to another type.
+namespace cty
+
+/// The next step of a message.
+priv enum Reason {
+    /// The whole rest of the message.
+    Text(str),
+    /// This text, and then the reason for two types in the types.
+    Inner { prefix: str, from: u64, to: u64 },
+}
+
+/// The message about two types without a conversion.
+priv fn mismatch_text(mut r: Rules, from: u64, to: u64) -> str {
+    let out = ""
+    let a = from
+    let b = to
+    while true {
+        match mismatch(mut r, a, b) {
+            .Text(text) => { out.push(text); break },
+            .Inner { prefix, from: x, to: y } => {
+                out.push(prefix)
+                a = x
+                b = y
+            },
+        }
+    }
+    out
+}
+
+/// Whether the types have no conversion.
+priv fn no_conversion(mut r: Rules, from: u64, to: u64, loose: bool) -> bool { solve(mut r, .Convert { from, to, loose }) is .No }
+
+priv fn mismatch(mut r: Rules, from: u64, to: u64) -> Reason {
+    if node_of(r, from) is .Object { .. } && node_of(r, to) is .Object { .. } { return object_mismatch(mut r, from, to) }
+    if element_of(node_of(r, to)) is .Some(want) {
+        let is_map = node_of(r, to) is .Map(_)
+        let kind = if is_map { "map" } else if node_of(r, to) is .Set(_) { "set" } else { "list" }
+        let same_kind = if is_map { node_of(r, from) is .Map(_) } else { node_of(r, from) is .List(_) | .Set(_) }
+        if same_kind { return .Inner { prefix: "incorrect $kind element type: ", from: element_of(node_of(r, from)) ?? want, to: want } }
+        let structure = if is_map { node_of(r, from) is .Object { .. } } else { node_of(r, from) is .Tuple(_) }
+        if structure {
+            if node_of(r, want) is .Dynamic { return .Text("all $kind elements must have the same type") }
+            return part_mismatch(mut r, from, want)
+        }
+        if element_of(node_of(r, from)).is_some() || parts_of(node_of(r, from)).is_some() { return .Text("${name_of(r, to, true)} required") }
+    }
+    if says_both(node_of(r, from), node_of(r, to)) { return .Text("${name_of(r, to, false)} required, but have ${name_of(r, from, false)}") }
+    .Text("${name_of(r, to, true)} required")
+}
+
+/// Whether the names of both types help. The rules for strings that become
+/// numbers or bools are not only about types, so naming both would mislead.
+priv fn says_both(from: Node, to: Node) -> bool {
+    let from_primitive = from is .String | .Number | .Bool
+    let to_primitive = to is .String | .Number | .Bool
+    from_primitive != to_primitive || to is .String || to is .Bool && from is .Number || to is .Number && from is .Bool || from is .Tuple(_) && to is .Object { .. }
+}
+
+priv fn name_of(r: Rules, id: u64, constraint: bool) -> str {
+    // Only the names of the lists, maps and sets around a type are in its name.
+    let out = ""
+    let at = id
+    while true {
+        let node = node_of(r, at)
+        out.push(match node {
+            .List(_) => "list of ",
+            .Map(_) => "map of ",
+            .Set(_) => "set of ",
+            .Tuple(_) => "tuple",
+            .Object { .. } => "object",
+            .String => "string",
+            .Number => "number",
+            .Bool => "bool",
+            .Dynamic => if !constraint { "dynamic" } else if out == "" { "any type" } else { "any single type" },
+        })
+        at = element_of(node) ?? { break }
+    }
+    out
+}
+
+/// Missing attributes are the most important, and then an attribute without even
+/// an unsafe conversion.
+priv fn object_mismatch(mut r: Rules, from: u64, to: u64) -> Reason {
+    let missing: Vec<str> = []
+    // The name of each common attribute, and its two types.
+    let common: Vec<(str, u64, u64)> = []
+    if node_of(r, from) is .Object { names: given, types: given_types, .. } {
+        if node_of(r, to) is .Object { names, types, optional } {
+            for i in 0..names.len() {
+                if find_normal_name(given, names[i]) is .Some(at) {
+                    if given_types[at] != types[i] { common.push((names[i].clone(), given_types[at], types[i])) }
+                } else if find_normal_name(optional, names[i]).is_none() { missing.push(quoted(names[i])) }
+            }
+        }
+    }
+    if missing.len() == 1 { return .Text("attribute ${missing[0]} is required") }
+    if missing.len() == 2 { return .Text("attributes ${missing[0]} and ${missing[1]} are required") }
+    if missing.len() > 0 {
+        let last = missing.pop() ?? ""
+        return .Text("attributes ${std.text.join(missing, ", ")}, and $last are required")
+    }
+    for loose in [true, false] {
+        for c in common {
+            if no_conversion(mut r, c.1, c.2, loose) { return .Inner { prefix: "attribute ${quoted(c.0)}: ", from: c.1, to: c.2 } }
+        }
+    }
+    .Text("incorrect object attributes")
+}
+
+/// The first part of a tuple or object that does not convert to the type.
+priv fn part_mismatch(mut r: Rules, from: u64, want: u64) -> Reason {
+    let parts: Vec<u64> = match parts_of(node_of(r, from)) { .Some(types) => types.to_vec(), .None => [] }
+    for i in 0..parts.len() {
+        if parts[i] == want || !no_conversion(mut r, parts[i], want, true) { continue }
+        let name = match node_of(r, from) { .Object { names, .. } => quoted(names[i]), _ => "$i" }
+        return .Inner { prefix: "element $name: ", from: parts[i], to: want }
+    }
+    .Text("all elements must be ${name_of(r, want, true)}")
+}
+
+/// The reason why values of this type do not convert to the other type, such as
+/// `attribute "port": number required, but have bool`. It is for the user of a
+/// configuration.
+///
+/// This does not find out if there is a conversion. If there is one, the text
+/// makes no sense. [[Value.convert]] has this text in its errors.
+pub fn Type.mismatch(from: Type, to: Type) -> str {
+    let r = new_rules()
+    let a = add_type(mut r.table, from)
+    let b = add_type(mut r.table, to)
+    mismatch_text(mut r, a, b)
+}

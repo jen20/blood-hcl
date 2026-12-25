@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations and walks of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions and walks of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -80,6 +80,14 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 - An operand that is null or has a different type gives an error where Go panics. For the remainder of null and zero, Go gives null, and here it is an error.
 - Zero times an unknown number is zero only if the number has two finite bounds, because zero times infinity does not exist. Go gives zero for its own `Zero` object, but not for other zeros.
+
+### Conversions
+
+- The attributes of objects and the elements of maps convert in the order of their names, and so do the errors about them. Go uses a random order, so if two attributes have a problem, the error can be about each of them.
+- If the unification of types makes a list from tuples or a map from objects, the conversion of a tuple or object goes through that list or map. Go calculates the list or map, but then converts the original value again. This can fail or panic if one of the types contains the dynamic type.
+- A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
+- A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
+- In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
 
 ### Native syntax
 

@@ -75,10 +75,11 @@ priv fn prepare_body<F: Functions, B: AnyBody>(mut r: Reading<F>, mut body: B, s
 
 priv fn answer<F: Functions>(move q: Question, ctx: EvalContext, functions: F) -> QuestionAnswer from {} {
     let Question { expression, always_describes } = move q
-    let result = expression.value_with<F>(ctx, functions)
+    let lost = false
+    let result = evaluate_noting<F>(expression.as_view(), ctx, functions, mut lost)
     let budget = DESCRIPTION_BUDGET()
     let evaluated: Option<EvaluatedExpression> = if always_describes || !is_plain(result.value) { .Some(describe_expression(expression, scope_for(expression, ctx), expression.root, mut budget)) } else { .None }
-    let shares_marks = always_describes && result.value.contains_marks()
+    let shares_marks = always_describes && (lost || result.value.contains_marks())
     QuestionAnswer { expression, result, evaluated, shares_marks }
 }
 

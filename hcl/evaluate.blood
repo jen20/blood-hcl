@@ -113,6 +113,13 @@ pub fn ExpressionView.value_with<F: Functions>(move v: ExpressionView, ctx: Eval
 priv struct Caller { e: view Expression, root: u64, context: view EvalContext, first: u64, first_loop: u64, within: Option<u64>, call: u64 }
 
 priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> Outcome<cty.Value> from {} {
+    let lost = false
+    evaluate_noting<F>(root, ctx, f, mut lost)
+}
+
+/// The same as [[evaluate]]. It also sets `lost` if [[Evaluator.lost_marks]] is
+/// true at the end.
+priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F, mut lost: bool) -> Outcome<cty.Value> from {} {
     if !fits_context(root.tree, ctx) { return wrong_context(root.tree) }
     let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
     let no_variables = EvalContext.new()
@@ -174,6 +181,7 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
     }
     let Found { value, problems } = pop_result(mut ev)
     if root.tree.placement.len() > 0 { value = value.with_marks(marks_around(root.tree)) }
+    if ev.lost_marks { lost = true }
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
 }
 

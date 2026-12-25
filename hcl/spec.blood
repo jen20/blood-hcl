@@ -301,6 +301,9 @@ pub fn Spec.as_view(s: Spec) -> SpecView from { s } { SpecView { of: s, node: to
 pub trait SpecActions {
     /// Runs the function of a [[Spec.call]]. For functions of a
     /// [[cty.FunctionSet]], use [[cty.call_named]].
+    ///
+    /// If the value has marks, or can have a name from a marked key, the
+    /// diagnostic does not show the message of the error.
     fn call(mut _a: Self, name: str, move _v: cty.Value) -> cty.Value from {} fails { cty.CallError } { fail cty.CallError.failed("there is no function with the name \"$name\"") }
 
     /// The type of the result of [[SpecActions.call]] for a value of this type.
@@ -317,12 +320,18 @@ pub trait SpecActions {
 
     /// Checks the value for a [[Spec.validate]]. A diagnostic without a subject
     /// gets the source of the value.
+    ///
+    /// The decoder does not change the text of the diagnostics. So the text must
+    /// not have contents of the value if it has marks.
     fn validate(mut _a: Self, _name: str, _v: cty.Value) -> Diagnostics from {} { Diagnostics.new() }
 
     /// Decodes the expression of an attribute whose type is the capsule type with
     /// this name, or gives none if the decoder must evaluate it as any other. This
     /// is what the package `customdecode` of Go does. For example, it can keep a
     /// copy of the expression in a table and give a capsule with the index.
+    ///
+    /// The decoder does not change the text of the diagnostics. So the text must
+    /// not have contents of values with marks, such as the variables of the context.
     fn decode_expression(mut _a: Self, _type_name: str, _e: Expression, _ctx: EvalContext) -> Option<Outcome<cty.Value>> from {} { .None }
 }
 

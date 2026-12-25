@@ -63,6 +63,14 @@ priv struct DecodeState {
     /// Whether the value of a variable has marks at any depth, by its name. This
     /// has only the variables that [[attribute_uses_marks]] needed.
     marked_variables: Map<str, bool>,
+    /// What is left for the search for marks in values. See [[MARK_BUDGET]].
+    mark_budget: u64,
+    /// Whether a function had a value with marks. The type of its result can then
+    /// have a name from a marked key, also if the result has no marks.
+    lost_marks: bool,
+    /// Whether any body, or any expression in one, has marks. It is none until an
+    /// error needs it.
+    any_marks: Option<bool>,
 }
 
 /// Whether an expression uses a variable with marks at any depth. The name of an
@@ -82,6 +90,32 @@ priv fn attribute_uses_marks(in: DecodeInput, e: Expression, mut st: DecodeState
     false
 }
 
+/// Whether a mark can be anywhere in the decode.
+priv fn any_uses_marks(in: DecodeInput, mut st: DecodeState) -> bool {
+    if st.lost_marks { return true }
+    if st.any_marks is .Some(known) { return known }
+    let found = false
+    for i in 0..in.bodies.len() {
+        let b = in.bodies[i]
+        if !b.marks.is_empty() { found = true }
+        for a in b.attributes { if !found && attribute_uses_marks(in, a.expression, mut st) { found = true } }
+        if found { break }
+    }
+    for n in in.spec.nodes {
+        if found { break }
+        if n is .Expression { expression } { found = attribute_uses_marks(in, expression, mut st) }
+    }
+    st.any_marks = .Some(found)
+    found
+}
+
+/// Whether a value for a function of the caller has marks at any depth.
+priv fn note_marks(mut st: DecodeState, v: cty.Value) -> bool {
+    let found = v.as_view().contains_marks_within(mut st.mark_budget)
+    if found { st.lost_marks = true }
+    found
+}
+
 /// Finds the source of a value. It is none for a constant.
 priv fn range_of(in: DecodeInput, p: Place) -> Option<Range> from {} {
     match p {
@@ -98,7 +132,7 @@ priv fn definition_of(b: ReadBody) -> Range from {} { b.definition.in_file(b.fil
 
 /// Decodes all the bodies, and gives the result of the first one.
 priv fn decode_bodies<F: Functions, A: SpecActions>(in: DecodeInput, f: F, mut a: A, move problems: Problems) -> Outcome<cty.Value> from {} {
-    let state = DecodeState { problems, of_bodies: [], results: [], types: no_types(), budget: DESCRIPTION_BUDGET(), marked_variables: .new() }
+    let state = DecodeState { problems, of_bodies: [], results: [], types: no_types(), budget: DESCRIPTION_BUDGET(), marked_variables: .new(), mark_budget: MARK_BUDGET, lost_marks: false, any_marks: .None }
     for _ in 0..in.bodies.len() { state.of_bodies.push(.None) }
     let at = in.bodies.len()
     // The bodies in a body come after it.
@@ -193,7 +227,7 @@ priv fn decode_node<F: Functions, A: SpecActions>(in: DecodeInput, body: u64, no
         },
         .Constant { value } => Decoded { value: value.clone(), problems: 0, failed: false, place: .Nowhere, exact: true },
         .Expression { expression } => {
-            let Outcome { value, diagnostics } = expression.value_with<F>(in.context, f)
+            let Outcome { value, diagnostics } = evaluate_noting<F>(expression.as_view(), in.context, f, mut st.lost_marks)
             let failed = diagnostics.has_errors()
             Decoded { value, problems: add_problems(mut st.problems, 0, move diagnostics), failed, place: .Expression { node }, exact: false }
         },
@@ -231,17 +265,16 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
             return Decoded { value, problems: add_problems(mut st.problems, 0, move diagnostics), failed, place, exact }
         }
     }
-    let Outcome { value, diagnostics } = e.value_with<F>(in.context, f)
+    let Outcome { value, diagnostics } = evaluate_noting<F>(e.as_view(), in.context, f, mut st.lost_marks)
     let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: diagnostics.has_errors(), place, exact: !(how.ty is .Dynamic) }
     out.problems = add_problems(mut st.problems, 0, move diagnostics)
     if how.ty is .Dynamic { out.value = move value; return out }
     let has_marks = value.contains_marks()
     out.value = value.convert(how.ty) catch {
         err => {
-            let hides = has_marks || attribute_uses_marks(in, e, mut st)
+            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in, e, mut st) }
             let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
-            // Without the reason, this is what the type says.
-            let reason = if hides { "${how.ty.constraint_name()} required" } else { "$err" }
+            let reason = shown_reason(shows, err, how.ty)
             let detail = if how.of_block { "Invalid value for attribute of \"${how.name}\" block: $reason." } else { "Inappropriate value for attribute \"${how.name}\": $reason." }
             let evaluated = describe_expression(e, scope_for(e, in.context), e.root, mut st.budget)
             let range = e.range()
@@ -512,6 +545,7 @@ priv fn finish_node<A: SpecActions>(in: DecodeInput, body: u64, node: u64, mut a
         .Evaluate { expression, variable, .. } => {
             let inner = st.results.pop() ?? no_result(missing)
             if inner.failed { return fail_around<A>(in, node, inner, false, mut a, mut st) }
+            let _ = note_marks(mut st, inner.value)
             let Outcome { value, diagnostics } = A.evaluate(mut a, expression, variable, move inner.value)
             let failed = diagnostics.has_errors()
             Decoded { value, problems: add_problems(mut st.problems, inner.problems, move diagnostics), failed, place: inner.place, exact: false }
@@ -521,9 +555,12 @@ priv fn finish_node<A: SpecActions>(in: DecodeInput, body: u64, node: u64, mut a
             if inner.failed { return fail_around<A>(in, node, inner, false, mut a, mut st) }
             let place = inner.place
             let problems = inner.problems
+            let has_marks = note_marks(mut st, inner.value)
             let value = A.call(mut a, function, move inner.value) catch {
                 err => {
-                    let error = schema_error("Transform function failed", "Decoder transform returned an error: $err.", range_of(in, place))
+                    let shows = Reveal { is_secret: has_marks || any_uses_marks(in, mut st) }
+                    let reason = call_error_text(shown_call_error(shows, move err))
+                    let error = schema_error("Transform function failed", "Decoder transform returned an error: $reason.", range_of(in, place))
                     return failed_result<A>(in, node, add_problem(mut st.problems, problems, move error), place, mut a, mut st)
                 }
             }
@@ -610,8 +647,8 @@ pub struct PartialValue<B> {
 }
 
 /// The error for a specification that is not valid.
-priv fn invalid_spec(err: SpecError, move place: Option<Range>) -> Outcome<cty.Value> from {} {
-    let error = schema_error("Invalid specification", "The application has a wrong description of this body: $err.", move place)
+priv fn invalid_spec(wrong: SpecError, move place: Option<Range>) -> Outcome<cty.Value> from {} {
+    let error = schema_error("Invalid specification", "The application has a wrong description of this body: $wrong.", move place)
     Outcome { value: cty.Value.unknown(.Dynamic), diagnostics: Diagnostics { items: [move error] } }
 }
 

@@ -1,0 +1,51 @@
+/// Checks of dynamic blocks and of transforms of bodies.
+namespace fuzz
+
+/// Leaves each body as it is. The compiler needs the type of the body in the struct.
+priv struct Unchanged<B> { like: Option<B> }
+
+impl<B: hcl.AnyBody + std.Clone> hcl.ext.BodyTransformer<B> for Unchanged<B> { fn transform(_t: Unchanged<B>, move body: B) -> B { body } }
+
+/// The value and the text of the diagnostics.
+priv fn result_of<B: hcl.AnyBody + std.Clone>(spec: hcl.Spec, move body: B, ctx: hcl.EvalContext) -> (cty.Value, str) {
+    let hcl.Outcome { value, diagnostics } = spec.decode_with(move body, ctx, functions(), mut Actions {})
+    let writer = hcl.DiagnosticWriter.new(.None, false)
+    (value, writer.text(diagnostics))
+}
+
+/// Decodes a body with dynamic blocks in all the ways that there are. `has_dynamic`
+/// says whether the source can have such a block.
+priv fn problem_in_dynamic<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move body: B, files: hcl.DiagnosticWriter, has_dynamic: bool) -> Option<str> from {} {
+    let ctx = hcl.EvalContext.of(variables())
+    let spec = some_spec(mut t)
+    let which: hcl.ext.DynamicVariables = if t.bool() { .All } else { .ExpansionOnly }
+    let _ = hcl.ext.dynamic_variables<B>(body.clone(), spec, which)
+    let expanded = result_of(spec, hcl.ext.expand(body.clone()), ctx)
+    if expanded.1.contains(SECRET) { return .Some("a diagnostic about a dynamic block shows the secret") }
+    let unchanged: Unchanged<hcl.ext.Expanded<B, hcl.ext.AnyCollection>> = Unchanged { like: .None }
+    if result_of(spec, hcl.ext.transform_bodies(hcl.ext.expand(body.clone()), move unchanged), ctx) != expanded { return .Some("a transform that changes nothing gives another result") }
+    if !has_dynamic {
+        let plain = result_of(spec, body.clone(), ctx)
+        // Only an expanded body knows the type `dynamic`, and suggests it.
+        if plain.0 != expanded.0 || plain.1 != expanded.1.replace(" Did you mean \"dynamic\"?", "") { return .Some("an expansion changes a body without dynamic blocks") }
+    }
+    let made = hcl.decode_with<Tree, hcl.ext.Expanded<B, hcl.ext.AnyCollection>, hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>>>(hcl.ext.expand(body.clone()), ctx, functions())
+    if problem_in_text(made.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    problem_in_spec(mut t, hcl.ext.expand(move body), files)
+}
+
+pub fn check_dynamic(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.hcl", hcl.SourceFile.new(source))
+    let hcl.Outcome { value: body, .. } = hcl.parse(source, "main.hcl")
+    problem_in_dynamic<hcl.Body>(mut t, move body, files, std.text.from_utf8_lossy(source).contains("dynamic"))
+}
+
+pub fn check_json_dynamic(mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    let files = hcl.DiagnosticWriter.new(.None, false)
+    files.add("main.json", hcl.SourceFile.new(source))
+    let hcl.Outcome { value: body, .. } = hcl.parse_json(source, "main.json")
+    let text = std.text.from_utf8_lossy(source)
+    // An escape sequence can hide the word.
+    problem_in_dynamic<hcl.JsonBody>(mut t, move body, files, text.contains("dynamic") || text.contains("\\"))
+}

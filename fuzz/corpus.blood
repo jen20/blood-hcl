@@ -174,10 +174,48 @@ pub fn text_corpus(size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.Io
     Corpus { seeds, rows, words: bytes_of(TEXT_WORDS) }
 }
 
+/// Adds texts with dynamic blocks. Each one is there several times, so that half of
+/// the cases or more start from one.
+pub fn with_dynamic(move c: Corpus, texts: [str], words: [str]) -> Corpus {
+    let Corpus { seeds, words: all, .. } = move c
+    let count = seeds.len()
+    while seeds.len() < count * 2 { seeds.append_move(bytes_of(texts)) }
+    all.append_move(bytes_of(words))
+    all.append_move(bytes_of(words))
+    Corpus { seeds, words: all }
+}
+
+pub const DYNAMIC: [str; 7] = [
+    "dynamic \"service\" {\n  for_each = l\n  labels = [service.value, \"web\"]\n  content {\n    image = service.key\n    a = service.value\n  }\n}\nname = \"n\"\n",
+    "dynamic \"b\" {\n  for_each = m\n  iterator = it\n  content {\n    a = it.value\n    dynamic \"b\" {\n      for_each = [it.key, 2]\n      content {\n        a = \"$${b.value}$${it.key}\"\n      }\n    }\n  }\n}\n",
+    "dynamic \"nested\" {\n  for_each = [secret]\n  labels = [nested.value]\n  content {\n    a = nested.value + 1\n    x = nope\n  }\n}\n",
+    "dynamic \"check\" {\n  for_each = us\n  labels = [check.value]\n  content {\n    port = check.value\n  }\n}\ncheck \"a\" {\n  port = 1\n}\n",
+    "dynamic \"block\" {\n  for_each = o\n  labels = [block.key]\n  content {\n    content {\n      value = block.value\n    }\n    dynamic \"content\" {\n      for_each = { (block.key) = secret }\n      content {\n        x = content.value\n      }\n    }\n  }\n}\n",
+    "dynamic \"a\" {\n  for_each = z\n  content {}\n}\ndynamic \"a\" {\n  for_each = d\n  content {}\n}\ndynamic \"c\" {\n  for_each = secret\n  labels = u\n  content {}\n}\n",
+    "b {\n  dynamic \"b\" {\n    for_each = [for x in l : { k = x }]\n    content {\n      a = b.value.k\n    }\n  }\n}\ndynamic {}\ndynamic \"x\" {}\n",
+]
+
+pub const DYNAMIC_WORDS: [str; 12] = [
+    "dynamic \"b\" {\n", "dynamic \"service\" {\n", "for_each = ", "for_each = [secret]\n", "content {\n", "content {}\n", "labels = [", "iterator = it\n", "it.key", "b.value", "it.value", "for_each = l\n",
+]
+
+pub const JSON_DYNAMIC: [str; 4] = [
+    "{\"dynamic\": {\"service\": {\"for_each\": [\"a\", 2], \"labels\": [\"$${service.key}\", \"w\"], \"content\": {\"a\": \"$${service.value}\"}}}}",
+    "{\"dynamic\": {\"b\": [{\"for_each\": \"$${m}\", \"iterator\": \"it\", \"content\": {\"a\": \"$${it.value}\", \"dynamic\": {\"b\": {\"for_each\": {\"x\": \"$${it.key}\"}, \"content\": [{\"a\": \"$${b.value}\"}]}}}}]}}",
+    "{\"dynamic\": [{\"nested\": {\"for_each\": [\"$${secret}\"], \"content\": {\"a\": \"$${nested.value + 1}\"}}}, {\"check\": {\"for_each\": \"$${us}\", \"labels\": [\"$${check.value}\"], \"content\": null}}]}",
+    "{\"block\": {\"l\": {\"dynamic\": {\"c\": {\"for_each\": \"$${o}\", \"content\": {\"x\": \"$${c.key}\"}}}}}, \"dynamic\": {\"x\": {}}}",
+]
+
+pub const JSON_DYNAMIC_WORDS: [str; 9] = [
+    "\"dynamic\": {", "\"for_each\": ", "\"content\": {", "\"labels\": [", "\"iterator\": \"it\"", "\"$${it.key}\"", "\"$${b.value}\"", "\"$${secret}\"", "\"b\": {",
+]
+
 /// Only the short texts for a target. This needs no files.
 pub fn short_corpus(target: str) -> Corpus {
     let (seeds, words) = match target {
         "native" | "format" | "edit" | "specs" | "structs" => (bytes_of(NATIVE), bytes_of(NATIVE_WORDS)),
+        "dynamic" => { return with_dynamic(short_corpus("native"), DYNAMIC, DYNAMIC_WORDS) },
+        "json_dynamic" => { return with_dynamic(short_corpus("json"), JSON_DYNAMIC, JSON_DYNAMIC_WORDS) },
         "json" | "json_specs" | "json_structs" => (bytes_of(JSON), bytes_of(JSON_WORDS)),
         "template" => (bytes_of(TEMPLATES), bytes_of(NATIVE_WORDS)),
         "cty_json" => (bytes_of(CTY_JSON), bytes_of(JSON_WORDS)),

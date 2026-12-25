@@ -40,3 +40,7 @@ test "changed copies of real files: specifications for JSON" { provide { std.sys
 test "changed copies of real files: structs" { provide { std.sys.Host } { assert_target("structs")? } }
 
 test "changed copies of real files: structs from JSON" { provide { std.sys.Host } { assert_target("json_structs")? } }
+
+test "changed copies of real files: dynamic blocks" { provide { std.sys.Host } { assert_target("dynamic")? } }
+
+test "changed copies of real files: dynamic blocks in JSON" { provide { std.sys.Host } { assert_target("json_dynamic")? } }

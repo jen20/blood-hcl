@@ -6,14 +6,16 @@
 /// `run.sh` runs as many as you want, with a small stack.
 namespace fuzz
 
-pub const TARGETS: [str; 14] = [
-    "native", "json", "expression", "template", "types", "cty_json", "msgpack", "functions", "format", "edit", "specs", "json_specs", "structs", "json_structs",
+pub const TARGETS: [str; 16] = [
+    "native", "json", "expression", "template", "types", "cty_json", "msgpack", "functions", "format", "edit", "specs", "json_specs", "structs", "json_structs", "dynamic", "json_dynamic",
 ]
 
 /// The texts for a target.
 pub fn corpus_for(target: str, size: Size) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     match target {
         "native" | "format" | "edit" | "specs" | "structs" => native_corpus(size)?,
+        "dynamic" => with_dynamic(native_corpus(size)?, DYNAMIC, DYNAMIC_WORDS),
+        "json_dynamic" => with_dynamic(json_corpus(size)?, JSON_DYNAMIC, JSON_DYNAMIC_WORDS),
         "json" | "json_specs" | "json_structs" => json_corpus(size)?,
         "template" => template_corpus(size)?,
         "cty_json" => cty_json_corpus(size)?,
@@ -40,6 +42,8 @@ pub fn check(target: str, mut t: std.Tape, source: [u8]) -> Option<str> from {} 
         "json_specs" => check_json_specs(mut t, source),
         "structs" => check_structs(source, "main.hcl"),
         "json_structs" => check_structs(source, "main.json"),
+        "dynamic" => check_dynamic(mut t, source),
+        "json_dynamic" => check_json_dynamic(mut t, source),
         _ => .Some("there is no target with the name $target"),
     }
 }

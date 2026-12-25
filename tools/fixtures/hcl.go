@@ -44,6 +44,10 @@ func hclFixtures(dir string) error {
 		"diagnostics.tsv":                    hclDiagnostics,
 		"tree.tsv":                           hclTree,
 		"specs.tsv":                          hclSpecs,
+		"json.tsv":                           hclJSON,
+		"json_bodies.tsv":                    hclJSONBodies,
+		"json_specs.tsv":                     hclJSONSpecs,
+		"json_texts.tsv":                     hclJSONTexts,
 		"../ext/testdata/user_functions.tsv": hclUserFunctions,
 		"../write/testdata/layouts.tsv":      hclLayouts,
 	} {

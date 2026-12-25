@@ -177,6 +177,14 @@ priv fn show_spec<B: AnyBody + std.Clone, A: SpecActions>(spec: Spec, move body:
     std.text.join(cells, "\t")
 }
 
+/// Builds the specification of a program.
+priv fn spec_of(mut m: SpecMachine, program: str) -> Spec from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    for word in program.split(" ") {
+        if word.starts_with("=") { let spec = m.next(word[1..].clone())?; m.specs.push(move spec) } else { step_machine(mut m.data, word)? }
+    }
+    m.pop()
+}
+
 test "specifications agree with Go" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("hcl/testdata/specs.tsv")?
@@ -191,10 +199,7 @@ test "specifications agree with Go" {
                 machine.expressions.push(parse_expression(bytes, "spec", .initial()).get()?)
             }
             if f[0] != "spec" { continue }
-            for word in f[1].split(" ") {
-                if word.starts_with("=") { let spec = machine.next(word[1..].clone())?; machine.specs.push(move spec) } else { step_machine(mut machine.data, word)? }
-            }
-            let spec = machine.pop()
+            let spec = spec_of(mut machine, f[1])?
             let source: [u8] = f[2].replace("|", "\n")
             let body = parse(source, "f").value
             let want = std.text.join(f[3..].to_vec(), "\t")

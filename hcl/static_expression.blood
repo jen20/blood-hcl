@@ -26,10 +26,11 @@ pub fn ExpressionView.to_expression(move v: ExpressionView) -> Expression from {
     let errors: Option<(u64, u64)> = .None
     while (try work.pop()) is .Ok(i) {
         from = std.num.min(from, i)
-        if e.nodes[i].kind is .SyntaxError { first, end } {
+        if errors_of(e.nodes[i].kind) is .Some((first, end)) {
             let (low, high) = errors ?? (first, end)
             errors = .Some((std.num.min(low, first), std.num.max(high, end)))
         }
+        if e.nodes[i].kind is .JsonString(one) { if one[0].call is .Some(call) { work.push(call) } }
         if e.nodes[i].kind is .ObjectKey { wrapped, .. } { work.push(wrapped) } else { children(e.nodes[i].kind, mut work) }
     }
     let (first, end) = errors ?? (0, 0)
@@ -38,6 +39,15 @@ pub fn ExpressionView.to_expression(move v: ExpressionView) -> Expression from {
     let nodes = Vec.with_capacity<Node>(v.node - from + 1)
     for i in from..=v.node { nodes.push(moved_node(e.nodes[i], from, first)) }
     Expression { filename: e.filename.clone(), nodes: move nodes, root: v.node - from, errors: move own }
+}
+
+/// The errors that a node names, as a part of `Expression.errors`.
+priv fn errors_of(kind: NodeKind) -> Option<(u64, u64)> {
+    match kind {
+        .SyntaxError { first, end } => .Some((first, end)),
+        .JsonString(one) => if one[0].end > one[0].first { .Some((one[0].first, one[0].end)) } else { .None },
+        _ => .None,
+    }
 }
 
 /// See [[Expression.range]].
@@ -56,8 +66,14 @@ pub fn Expression.elements(e: view Expression) -> Vec<ExpressionView> from { e }
 /// See [[Expression.elements]].
 pub fn ExpressionView.elements(move v: ExpressionView) -> Vec<ExpressionView> from { v } fails { Diagnostics } { elements_at(v.tree, v.node)? }
 
+/// The elements of a tuple or of a JSON array.
+priv fn elements_in(kind: NodeKind) -> Option<[u64]> from { kind } { match kind { .Tuple { elements } => .Some(elements), .JsonArray { elements } => .Some(elements), _ => .None } }
+
+/// The keys and values of an object.
+priv fn items_in(kind: NodeKind) -> Option<[u64]> from { kind } { match kind { .Object { items } => .Some(items), .JsonObject { items } => .Some(items), _ => .None } }
+
 priv fn elements_at(e: Expression, at: u64) -> Vec<ExpressionView> from { e } fails { Diagnostics } {
-    let .Tuple { elements } = e.nodes[unwrapped(e, at)].kind else { fail wrong_form(start_range_at(e, at), "A list of expressions in brackets is necessary here.") }
+    let .Some(elements) = elements_in(e.nodes[unwrapped(e, at)].kind) else { fail wrong_form(start_range_at(e, at), "A list of expressions in brackets is necessary here.") }
     let out = Vec.with_capacity<ExpressionView>(elements.len())
     for node in elements { out.push(ExpressionView { tree: e, node }) }
     out
@@ -75,7 +91,7 @@ pub fn Expression.pairs(e: view Expression) -> Vec<ExpressionPair> from { e } fa
 pub fn ExpressionView.pairs(move v: ExpressionView) -> Vec<ExpressionPair> from { v } fails { Diagnostics } { pairs_at(v.tree, v.node)? }
 
 priv fn pairs_at(e: Expression, at: u64) -> Vec<ExpressionPair> from { e } fails { Diagnostics } {
-    let .Object { items } = e.nodes[unwrapped(e, at)].kind else { fail wrong_form(start_range_at(e, at), "Keys and values in braces are necessary here.") }
+    let .Some(items) = items_in(e.nodes[unwrapped(e, at)].kind) else { fail wrong_form(start_range_at(e, at), "Keys and values in braces are necessary here.") }
     let out = Vec.with_capacity<ExpressionPair>(items.len() / 2)
     for i in 0..items.len() / 2 { out.push(ExpressionPair { key: ExpressionView { tree: e, node: items[2 * i] }, value: ExpressionView { tree: e, node: items[2 * i + 1] } }) }
     out
@@ -84,11 +100,13 @@ priv fn pairs_at(e: Expression, at: u64) -> Vec<ExpressionPair> from { e } fails
 /// The expression as a traversal, without an evaluation. It fails for an
 /// expression that is more than a name and steps with literal keys.
 ///
-/// Here `true`, `false` and `null` are names, and not values.
+/// Here `true`, `false` and `null` are names, and not values. In the JSON syntax, the
+/// traversal is the text of a string, such as `"var.name"`.
 pub fn Expression.as_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().as_traversal()? }
 
 /// See [[Expression.as_traversal]].
 pub fn ExpressionView.as_traversal(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+    if json_traversal(v.tree, v.node, false) is .Some(t) { return t }
     if static_traversal(v.tree.nodes, v.tree.filename, v.node) is .Some(t) { return t }
     fail wrong_form(v.range(), "A static variable reference is necessary here: a name, and then only attributes and literal keys.")
 }
@@ -107,16 +125,20 @@ pub fn Expression.as_traversal_pattern(e: Expression) -> Traversal from {} fails
 
 /// See [[Expression.as_traversal_pattern]].
 pub fn ExpressionView.as_traversal_pattern(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+    if json_traversal(v.tree, v.node, true) is .Some(t) { return t }
     if static_pattern(v.tree, unwrapped(v.tree, v.node)) is .Some(t) { return t }
     fail wrong_form(v.range(), "A static variable reference or a pattern is necessary here: a name, and then only attributes, literal keys and [*].")
 }
 
 /// The name, if the expression is only a name. A caller can use this for its
 /// own keywords. `true`, `false` and `null` are also names here.
-pub fn Expression.keyword(e: Expression) -> Option<str> from {} { keyword_of(e.nodes, e.root) }
+pub fn Expression.keyword(e: Expression) -> Option<str> from {} { e.as_view().keyword() }
 
 /// See [[Expression.keyword]].
-pub fn ExpressionView.keyword(move v: ExpressionView) -> Option<str> from {} { keyword_of(v.tree.nodes, v.node) }
+pub fn ExpressionView.keyword(move v: ExpressionView) -> Option<str> from {} {
+    if json_traversal(v.tree, v.node, false) is .Some(t) { return if t.steps.len() == 0 { .Some(t.root.clone()) } else { .None } }
+    keyword_of(v.tree.nodes, v.node)
+}
 
 priv fn wrong_form(move range: Range, detail: str) -> Diagnostics from {} {
     Diagnostics { items: [Diagnostic { severity: .Error, summary: "Invalid expression", detail: detail.clone(), subject: .Some(move range), context: .None }] }

@@ -15,13 +15,15 @@ pub struct StaticCall {
 }
 
 /// The expression as a function call, without an evaluation. It fails for
-/// another expression, also for a call in parentheses.
+/// another expression, also for a call in parentheses. In the JSON syntax, the call is
+/// the text of a string, such as `"list(string)"`.
 pub fn Expression.as_call(e: Expression) -> StaticCall fails { Diagnostics } { e.as_view().as_call()? }
 
 /// See [[Expression.as_call]].
 pub fn ExpressionView.as_call(move v: ExpressionView) -> StaticCall fails { Diagnostics } {
     let e = v.tree
     let at = unwrapped(e, v.node)
+    if e.nodes[at].kind is .JsonString(one) { at = one[0].call ?? at }
     let whole = e.nodes[at].span
     let .Some(call) = call_at(e, at) else {
         fail wrong_form(v.start_range(), "A function call is necessary here.")

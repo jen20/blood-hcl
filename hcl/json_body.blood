@@ -1,0 +1,299 @@
+/// Configurations in the JSON syntax.
+///
+/// A property of a JSON object can be an attribute or blocks. Only the schema that
+/// reads the body decides this.
+namespace hcl
+
+/// The contents of a configuration in the JSON syntax, or of a block in it.
+///
+/// Read it with a schema, as [[AnyBody]] describes. A property with the name `//`
+/// is a comment, unless the schema has that name.
+pub struct JsonBody { priv filename: str, priv node: JsonNode }
+
+/// Parses a configuration in the JSON syntax: an object, or an array of objects
+/// that are read as one. If there are errors, the body has the parts that could be
+/// read.
+///
+/// The diagnostics use the file name. The function does not open a file. See
+/// [[parse]] for the native syntax.
+pub fn parse_json(src: [u8], filename: str) -> Outcome<JsonBody> from {} { parse_json_at(src, filename, .initial()) }
+
+/// Parses a configuration that is a part of a larger file. `start` is the position
+/// of its first byte.
+pub fn parse_json_at(src: [u8], filename: str, start: Pos) -> Outcome<JsonBody> from {} {
+    let Outcome { value: node, diagnostics } = parse_json_tree(src, filename, start)
+    if !(node.data is .Object { .. } | .Array { .. }) {
+        diagnostics.items.push(schema_error("Root value must be object", "A configuration in JSON must be an object or an array of objects.", .Some(node.span.in_file(filename))))
+        // Without contents, a read does not give the same error again.
+        node = JsonNode { span: Span { start: Pos.initial(), end: Pos.initial() }, data: .Object { members: [], close: .None } }
+    }
+    Outcome { value: JsonBody { filename: filename.clone(), node }, diagnostics }
+}
+
+/// Parses one JSON value as an expression. `start` is the position of its first
+/// byte. See [[EvalContext.literal]] for the meaning of the strings in it.
+pub fn parse_json_expression(src: [u8], filename: str, start: Pos) -> Outcome<Expression> from {} {
+    let Outcome { value: node, diagnostics } = parse_json_tree(src, filename, start)
+    Outcome { value: json_expression(filename, move node), diagnostics }
+}
+
+/// The path to the innermost object or array that contains the byte, such as
+/// `resource.server[0]`. It is none if only the outermost one does.
+pub fn JsonBody.context_at(b: JsonBody, byte: u64) -> Option<str> from {} {
+    let out = ""
+    let at: view JsonNode = b.node
+    while json_part_at(at, byte) is .Some(i) {
+        if at.data is .Object { members, .. } {
+            if out != "" { out.push(".") }
+            out.push(members[i].name)
+        } else { out.push("[$i]") }
+        at = json_part(at, i)
+    }
+    if out == "" { .None } else { .Some(out) }
+}
+
+/// The index of the member or element that contains the byte and is an object or
+/// array.
+priv fn json_part_at(n: JsonNode, byte: u64) -> Option<u64> {
+    let count: u64 = match n.data { .Object { members, .. } => members.len(), .Array { elements } => elements.len(), _ => 0 }
+    let i = last_from(count, byte, |i| json_part(n, i).span.start.byte) ?? { return .None }
+    let part = json_part(n, i)
+    if part.span.contains(byte) && part.data is .Object { .. } | .Array { .. } { .Some(i) } else { .None }
+}
+
+priv fn json_part(n: JsonNode, i: u64) -> view JsonNode from { n } {
+    match n.data { .Object { members, .. } => members[i].value, .Array { elements } => elements[i], _ => n }
+}
+
+impl AnyBody for JsonBody {
+    fn content(move b: JsonBody, schema: BodySchema) -> Outcome<Content<JsonBody>> {
+        let Outcome { value: Partial { content, rest }, diagnostics } = JsonBody.partial_content(move b, schema)
+        // As in Go, the errors about the shape of the body come again.
+        check_json_shape(rest, mut diagnostics)
+        let found = no_names()
+        for a in content.attributes { let _ = add_name(mut found, a.name) }
+        let names: Vec<str> = []
+        for a in schema.attributes { if find_name(found, a.name).is_none() { names.push(a.name.clone()) } }
+        for block in schema.blocks { names.push(block.type_name.clone()) }
+        let JsonBody { filename, node } = move rest
+        let members = json_members(move node)
+        for m in move members {
+            if m.name == "//" { continue }
+            let detail = "An argument or a block with the name \"${m.name}\" cannot be here."
+            if similar_name(m.name, names) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+            diagnostics.items.push(json_name_error("Extraneous JSON object property", move detail, m.name_span, filename))
+        }
+        Outcome { value: move content, diagnostics }
+    }
+
+    fn partial_content(move b: JsonBody, schema: BodySchema) -> Outcome<Partial<JsonBody>> {
+        let diagnostics = Diagnostics.new()
+        let end = b.missing_item_range()
+        check_json_shape(b, mut diagnostics)
+        let JsonBody { filename, node } = move b
+        let r = JsonReader { filename: filename.clone(), attributes: no_names(), blocks: no_names(), labels: [], found: no_names(), content: Content { attributes: [], blocks: [] }, diagnostics: move diagnostics }
+        for a in schema.attributes { let _ = add_name(mut r.attributes, a.name) }
+        for block in schema.blocks {
+            let i = add_name(mut r.blocks, block.type_name)
+            // As in Go, the last one with a name counts.
+            if i < r.labels.len() { r.labels[i] = block.label_names.clone() } else { r.labels.push(block.label_names.clone()) }
+        }
+        let rest = take_from_json(mut r, move node)
+        for a in schema.attributes { if a.required && find_name(r.found, a.name).is_none() { r.diagnostics.items.push(missing_attribute(a.name, end.clone())) } }
+        let JsonReader { content, diagnostics: all, .. } = move r
+        Outcome { value: Partial { content, rest: JsonBody { filename, node: move rest } }, diagnostics: all }
+    }
+
+    fn just_attributes(move b: JsonBody) -> Outcome<Vec<Attribute>> {
+        let diagnostics = Diagnostics.new()
+        let out: Vec<Attribute> = []
+        let JsonBody { filename, node } = move b
+        if !(node.data is .Object { .. }) {
+            diagnostics.items.push(schema_error("Incorrect JSON value type", "The arguments of this block must be in a JSON object.", .Some(json_start(node).in_file(filename))))
+            return Outcome { value: move out, diagnostics }
+        }
+        let found = no_names()
+        let members = json_members(move node)
+        for m in move members {
+            if m.name == "//" { continue }
+            if find_name(found, m.name) is .Some(i) {
+                diagnostics.items.push(schema_error("Duplicate attribute definition", "The argument \"${m.name}\" already has a value at ${out[i].range()}.", .Some(m.name_span.in_file(filename))))
+                continue
+            }
+            let _ = add_name(mut found, m.name)
+            out.push(json_attribute(filename, move m))
+        }
+        Outcome { value: move out, diagnostics }
+    }
+
+    fn missing_item_range(b: JsonBody) -> Option<Range> {
+        if b.node.data is .Object { close, .. } { return if close is .Some(s) { .Some(s.in_file(b.filename)) } else { .None } }
+        .Some(json_start(b.node).in_file(b.filename))
+    }
+}
+
+/// An error about the name of a property.
+priv fn json_name_error(move summary: str, move detail: str, name: Span, filename: str) -> Diagnostic from {} {
+    let d = schema_error(move summary, move detail, .Some(name.in_file(filename)))
+    d.context = .Some(name.in_file(filename))
+    d
+}
+
+/// Reports what is not an object where a body needs objects. A body that is null is
+/// empty.
+priv fn check_json_shape(b: JsonBody, mut diagnostics: Diagnostics) { check_json_objects(b.filename, b.node, "for arguments and blocks", mut diagnostics) }
+
+/// `purpose` says what the objects are for.
+priv fn check_json_objects(filename: str, node: JsonNode, purpose: str, mut diagnostics: Diagnostics) {
+    if node.data is .Object { .. } || is_json_null(node) { return }
+    if node.data is .Array { elements } {
+        for e in elements {
+            if e.data is .Object { .. } { continue }
+            diagnostics.items.push(schema_error("Incorrect JSON value type", "There must be a JSON object here, $purpose.", .Some(json_start(e).in_file(filename))))
+        }
+        return
+    }
+    diagnostics.items.push(schema_error("Incorrect JSON value type", "There must be a JSON object or an array of JSON objects here, $purpose.", .Some(json_start(node).in_file(filename))))
+}
+
+priv fn is_json_null(node: JsonNode) -> bool { if node.data is .Scalar { value } { value.is_null() } else { false } }
+
+/// The members of an object, or of all the objects in an array.
+priv fn json_members(move node: JsonNode) -> Vec<JsonMember> from {} {
+    if !(node.data is .Object { .. } | .Array { .. }) { return [] }
+    let JsonNode { data, .. } = move node
+    match move data {
+        .Object { members, .. } => members,
+        .Array { elements } => {
+            let out: Vec<JsonMember> = []
+            for e in move elements {
+                if !(e.data is .Object { .. }) { continue }
+                let JsonNode { data: inner, .. } = move e
+                if move inner is .Object { members, .. } { out.append_move(move members) }
+            }
+            out
+        },
+        _ => [],
+    }
+}
+
+/// The state of a read with a schema.
+priv struct JsonReader {
+    filename: str,
+    /// The names of the attributes and of the types of blocks in the schema.
+    attributes: NameIndex,
+    blocks: NameIndex,
+    /// The names of the labels for each type.
+    labels: Vec<Vec<str>>,
+    /// The names of the attributes in `content`.
+    found: NameIndex,
+    content: Content<JsonBody>,
+    diagnostics: Diagnostics,
+}
+
+/// Takes the members that the schema names, and gives the node without them.
+priv fn take_from_json(mut r: JsonReader, move node: JsonNode) -> JsonNode from {} {
+    if node.data is .Object { .. } { return take_from_object(mut r, move node) }
+    if !(node.data is .Array { .. }) { return node }
+    let JsonNode { span, data } = move node
+    let rest: Vec<JsonNode> = []
+    if move data is .Array { elements } { for e in move elements { rest.push(take_from_object(mut r, move e)) } }
+    JsonNode { span, data: .Array { elements: move rest } }
+}
+
+/// Does the same for an object, and gives another value back as it is.
+priv fn take_from_object(mut r: JsonReader, move node: JsonNode) -> JsonNode from {} {
+    if !(node.data is .Object { .. }) { return node }
+    let JsonNode { span, data } = move node
+    let rest: Vec<JsonMember> = []
+    let end: Option<Span> = .None
+    if move data is .Object { members, close } {
+        end = close
+        for m in move members {
+            if find_name(r.attributes, m.name).is_some() {
+                take_json_attribute(mut r, move m)
+            } else if find_name(r.blocks, m.name) is .Some(i) {
+                take_json_blocks(mut r, move m, i)
+            } else { push_exact(mut rest, move m) }
+        }
+    }
+    JsonNode { span, data: .Object { members: move rest, close: end } }
+}
+
+priv fn take_json_attribute(mut r: JsonReader, move m: JsonMember) {
+    if find_name(r.found, m.name) is .Some(i) {
+        let detail = "The argument \"${m.name}\" already has a value at ${r.content.attributes[i].range()}."
+        r.diagnostics.items.push(json_name_error("Duplicate argument", move detail, m.name_span, r.filename))
+        return
+    }
+    let _ = add_name(mut r.found, m.name)
+    push_exact(mut r.content.attributes, json_attribute(r.filename, move m))
+}
+
+/// JSON has no equals sign, so its span is the empty one after the name.
+priv fn json_attribute(filename: str, move m: JsonMember) -> Attribute from {} {
+    let JsonMember { name, name_span, value } = move m
+    let span = name_span.to(value.span)
+    Attribute { name, expression: json_expression(filename, move value), span, name_span, equals_span: name_span.at_end() }
+}
+
+/// A value that has blocks, and the label that is its name. `level` is the number
+/// of its labels.
+priv struct LabeledJson { node: JsonNode, level: u64, label: Option<Label> }
+
+/// Adds the blocks in a property. There is one level of objects for each label, and
+/// then an object for one block or an array for several.
+///
+/// The number of levels is that of the labels in the schema. These can be many, so
+/// the values that wait are in a list.
+priv fn take_json_blocks(mut r: JsonReader, move m: JsonMember, kind: u64) {
+    let JsonMember { name, name_span, value } = move m
+    let labels: Vec<Label> = []
+    let work: Vec<LabeledJson> = [LabeledJson { node: move value, level: 0, label: .None }]
+    while (try work.pop()) is .Ok(next) {
+        let LabeledJson { node, level, label: own } = move next
+        if move own is .Some(l) {
+            labels.truncate(level - 1)
+            labels.push(l)
+        }
+        if level == r.labels[kind].len() {
+            add_json_blocks(mut r, move node, name, name_span, labels)
+            continue
+        }
+        let label = r.labels[kind][level].clone()
+        check_json_objects(r.filename, node, "with a property for each $label of a block of the type \"$name\"", mut r.diagnostics)
+        let start = json_start(node)
+        let members = json_members(move node)
+        if members.len() == 0 {
+            r.diagnostics.items.push(schema_error("Missing block label", "There must be a property here. Its name is the $label of a block of the type \"$name\".", .Some(start.in_file(r.filename))))
+        }
+        // The last one in the list is the next one to read.
+        while (try members.pop()) is .Ok(one) {
+            let JsonMember { name: text, name_span: span, value: inner } = move one
+            work.push(LabeledJson { node: move inner, level: level + 1, label: .Some(Label { text, span }) })
+        }
+    }
+}
+
+/// Adds the blocks of a value that has all its labels. As in Go, the error for an
+/// element that is not an object comes when its body is read.
+priv fn add_json_blocks(mut r: JsonReader, move node: JsonNode, type_name: str, type_span: Span, labels: [Label]) {
+    if is_json_null(node) { return }
+    let definition = json_start(node)
+    if node.data is .Object { .. } {
+        push_exact(mut r.content.blocks, json_block(r.filename, move node, type_name, type_span, definition, labels))
+        return
+    }
+    if !(node.data is .Array { .. }) {
+        r.diagnostics.items.push(schema_error("Incorrect JSON value type", "There must be a JSON object or a JSON array here, for the contents of the blocks of the type \"$type_name\".", .Some(definition.in_file(r.filename))))
+        return
+    }
+    let JsonNode { data, .. } = move node
+    if move data is .Array { elements } { for e in move elements { push_exact(mut r.content.blocks, json_block(r.filename, move e, type_name, type_span, definition, labels)) } }
+}
+
+priv fn json_block(filename: str, move node: JsonNode, type_name: str, type_span: Span, definition_span: Span, labels: [Label]) -> Block<JsonBody> from {} {
+    let open_brace_span = json_start(node)
+    let close_brace_span = if node.data is .Object { close: .Some(s), .. } { s } else { node.span }
+    Block { type_name: type_name.clone(), labels: [l.clone() for l in labels], body: JsonBody { filename: filename.clone(), node: move node }, filename: filename.clone(), definition_span, type_span, open_brace_span, close_brace_span }
+}

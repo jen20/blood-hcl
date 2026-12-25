@@ -1,0 +1,329 @@
+/// The JSON syntax of HCL: parse it with and without errors, read it with a schema
+/// and with a specification, and evaluate and take apart its expressions.
+namespace depth.hcl_json
+
+/// The layers of a deep expression.
+priv const LAYERS: [str; 3] = ["arrays", "objects", "mixed"]
+
+priv const OPERATIONS: [str; 7] = ["value", "literal", "copy", "parts", "variables", "static", "tree"]
+
+/// The kinds of strings whose templates or calls are deep.
+priv const STRINGS: [str; 3] = ["parentheses", "collections", "calls"]
+
+priv const ERRORS: [str; 9] = ["unclosed_arrays", "unclosed_objects", "wrong_arrays", "wrong_objects", "recovered_arrays", "recovered_objects", "names", "many_errors", "deep_after_error"]
+
+priv const BODIES: [str; 14] = [
+    "content", "partial", "attributes", "merged", "spec", "context", "text", "array_blocks", "labels", "label_lists", "null_blocks", "wide_body", "wide_blocks", "wide_errors",
+]
+
+priv const WIDE: [str; 6] = ["wide_array", "wide_object", "same_names", "long_string", "long_number", "long_words"]
+
+priv fn all_checks() -> Vec<str> {
+    let out: Vec<str> = []
+    for layers in LAYERS { for operation in OPERATIONS { out.push("${layers}_$operation") } }
+    for kind in STRINGS { for operation in OPERATIONS { out.push("${kind}_$operation") } }
+    for name in ERRORS { out.push(name.clone()) }
+    for name in BODIES { out.push(name.clone()) }
+    for name in WIDE { out.push(name.clone()) }
+    out
+}
+
+priv fn repeat(mut out: Vec<u8>, text: str, n: u64) { for _ in 0..n { out.push_str(text) } }
+
+/// `n` copies of `open`, then `middle`, then `n` copies of `close`.
+priv fn nested(open: str, middle: str, close: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    repeat(mut out, open, n)
+    out.push_str(middle)
+    repeat(mut out, close, n)
+    out
+}
+
+priv fn around(first: str, inner: Vec<u8>, last: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(first)
+    out.append_copy(inner)
+    out.push_str(last)
+    out
+}
+
+/// The source with these layers, and the number of levels in it.
+priv fn source_of(kind: str, n: u64) -> (Vec<u8>, u64) {
+    match kind {
+        "arrays" => (nested("[", "\"$${v}\"", "]", n), n),
+        "objects" => (nested("{\"$${k}\":", "\"$${v}\"", "}", n), n),
+        "mixed" => (nested("[{\"$${k}\":", "\"$${v}\"", "}]", n / 2), n / 2 * 2),
+        "parentheses" => (around("\"$${", nested("(", "v", ")", n), "}\""), 0u64),
+        "collections" => (around("\"$${", nested("[", "v", "]", n), "}\""), 0u64),
+        _ => (around("\"", nested("f(", "v", ")", n), "\""), 0u64),
+    }
+}
+
+priv fn context() -> hcl.EvalContext {
+    let all: Map<str, cty.Value> = .new()
+    all.insert("v", cty.Value.bool(true))
+    all.insert("k", cty.Value.string("name"))
+    hcl.EvalContext.of(move all)
+}
+
+priv fn parsed(src: [u8]) -> hcl.Expression from {} { hcl.parse_json_expression(src, "f", .initial()).value }
+
+/// Adds the elements of an array, or the keys and values of an object. Tells
+/// whether there are any.
+priv fn add_inside(move v: hcl.ExpressionView, mut work: Vec<hcl.ExpressionView>) -> bool from { work, v } {
+    let all = v.elements() ?? { [] }
+    if all.len() > 0 {
+        for x in move all { work.push(x) }
+        return true
+    }
+    let pairs = v.pairs() ?? { [] }
+    let any = pairs.len() > 0
+    for x in move pairs {
+        let hcl.ExpressionPair { key, value } = x
+        work.push(key)
+        work.push(value)
+    }
+    any
+}
+
+/// Adds the template of a string.
+priv fn add_template(move v: hcl.ExpressionView, mut work: Vec<hcl.ExpressionView>) from { work, v } { if v.kind() is .JsonString { template: .Some(t), .. } { work.push(t) } }
+
+/// The number of arrays and objects. Each has one element here.
+priv fn levels_of(e: hcl.Expression) -> u64 {
+    let levels: u64 = 0
+    let work: Vec<hcl.ExpressionView> = [e.as_view()]
+    while (try work.pop()) is .Ok(v) { if add_inside(v, mut work) { levels = levels + 1 } }
+    levels
+}
+
+/// The number of nodes in the tree up to the templates, and how many of them are
+/// JSON.
+priv fn nodes_in(e: hcl.Expression) -> (u64, u64) {
+    let count: u64 = 0
+    let json: u64 = 0
+    let work: Vec<hcl.ExpressionView> = [e.as_view()]
+    while (try work.pop()) is .Ok(v) {
+        count = count + 1
+        if v.is_json() {
+            json = json + 1
+            add_template(v, mut work)
+            let _ = add_inside(v, mut work)
+        }
+    }
+    (count, json)
+}
+
+priv fn check_expression(kind: str, operation: str, n: u64) -> bool {
+    let (src, levels) = source_of(kind, n)
+    let result = hcl.parse_json_expression(src, "f", .initial())
+    if result.diagnostics.items.len() != 0 { return false }
+    let e = move result.value
+    match operation {
+        "value" => {
+            let v = e.value(context())
+            v.diagnostics.items.len() == 0 && v.value.is_known()
+        },
+        "literal" => {
+            let v = e.value(hcl.EvalContext.literal())
+            v.diagnostics.items.len() == 0 && v.value.is_known()
+        },
+        "copy" => {
+            let copy = e.clone()
+            let same = copy.as_view().to_expression()
+            levels_of(copy) == levels && levels_of(same) == levels && e.is_json() && same.range().end == e.range().end
+        },
+        "parts" => levels_of(e) == levels,
+        "variables" => {
+            let used = e.variables().len()
+            used == (match kind { "calls" => 0u64, "objects" => n + 1, "mixed" => n / 2 + 1, _ => 1u64 })
+        },
+        "static" => {
+            let has_call = (try e.as_call()) is .Ok(_)
+            has_call == (kind == "calls") && (try e.as_traversal()) is .Err(_) && (try e.as_traversal_pattern()) is .Err(_) && e.keyword().is_none() && e.start_range().start.byte == 0
+        },
+        _ => {
+            let (count, json) = nodes_in(e)
+            count > levels && json > levels
+        },
+    }
+}
+
+/// The number of errors in a source. An evaluation, a copy and a body must work also
+/// after errors.
+priv fn errors_in(src: [u8]) -> u64 {
+    let result = hcl.parse_json_expression(src, "f", .initial())
+    let copy = result.value.clone()
+    let _ = copy.value(context())
+    let body = hcl.parse_json(src, "f")
+    let _ = body.value.clone().just_attributes()
+    if body.diagnostics.items.len() < result.diagnostics.items.len() { return 0 }
+    result.diagnostics.items.len()
+}
+
+priv fn check_errors(name: str, n: u64) -> bool {
+    match name {
+        "unclosed_arrays" => errors_in(nested("[", "1", "", n)) == n,
+        "unclosed_objects" => errors_in(nested("{\"a\":", "1", "", n)) == n,
+        "wrong_arrays" => errors_in(nested("[", "1", "}", n)) > 0,
+        "wrong_objects" => errors_in(nested("{\"a\":", "1", "]", n)) > 0,
+        // Each level has an error, after which the parser goes on.
+        "recovered_arrays" => errors_in(nested("[", "1", " 1]", n)) > 0,
+        "recovered_objects" => errors_in(nested("{\"a\":", "1", " 1}", n)) > 0,
+        // A name that is an object is an error.
+        "names" => errors_in(nested("{", "\"a\"", ":1}", n)) > 0,
+        "many_errors" => errors_in(around("[", nested("\"\\q\",", "1", "", n), "]")) == n,
+        _ => errors_in(around("{\"a\" 1, \"b\":", nested("{\"a\":[", "1", "]}", n), "")) > 0,
+    }
+}
+
+priv fn schema(attributes: [str], labels: [str]) -> hcl.BodySchema {
+    let block = hcl.BlockSchema { type_name: "b", label_names: labels.to_vec() }
+    hcl.BodySchema { attributes: [hcl.AttributeSchema { name: a.clone(), required: false } for a in attributes], blocks: [move block] }
+}
+
+/// Blocks in blocks, each with a label and an attribute.
+priv fn blocks(n: u64) -> Vec<u8> { nested("{\"a\":1,\"b\":{\"x\":", "{\"c\":1}", "}}", n) }
+
+/// Reads all the bodies. Gives the number of blocks, of attributes and of
+/// diagnostics.
+priv fn read_levels<B: hcl.AnyBody>(move root: B, partial: bool) -> (u64, u64, u64) {
+    let all = schema(["a", "c"], ["name"])
+    let some = schema(["c"], ["name"])
+    let bodies: Vec<B> = [move root]
+    let count: u64 = 0
+    let attributes: u64 = 0
+    let errors: u64 = 0
+    while (try bodies.pop()) is .Ok(body) {
+        if body.missing_item_range().is_none() { errors = errors + 1 }
+        let content = if partial {
+            let hcl.Outcome { value: hcl.Partial { content, rest }, .. } = B.partial_content(move body, some)
+            let last = B.just_attributes(move rest)
+            attributes = attributes + last.value.len()
+            errors = errors + last.diagnostics.items.len()
+            move content
+        } else {
+            let hcl.Outcome { value, diagnostics } = B.content(move body, all)
+            errors = errors + diagnostics.items.len()
+            move value
+        }
+        attributes = attributes + content.attributes.len()
+        for b in move content.blocks {
+            count = count + 1
+            let hcl.Block { body: inner, .. } = move b
+            bodies.push(move inner)
+        }
+    }
+    (count, attributes, errors)
+}
+
+/// The number of blocks of a body with these labels, and of its diagnostics.
+priv fn read_once(src: [u8], labels: [str]) -> (u64, u64) {
+    let hcl.Outcome { value, diagnostics } = hcl.parse_json(src, "f").value.content(schema(["a", "c"], labels))
+    (value.blocks.len(), diagnostics.items.len())
+}
+
+priv fn check_body(name: str, n: u64) -> bool {
+    let src = blocks(n)
+    let body = hcl.parse_json_at(src, "f", .initial()).get() ?? { return false }
+    let expected = (n, n + 1, 0u64)
+    match name {
+        "content" => read_levels(move body, false) == expected,
+        "partial" => read_levels(body.clone(), true) == expected,
+        "attributes" => {
+            // The blocks are attributes too.
+            let all = body.just_attributes().value
+            all.len() == 2 && all[1].expression().value(hcl.EvalContext.new()).value.is_known()
+        },
+        "merged" => {
+            let bodies: Vec<hcl.JsonBody> = [body.clone(), move body]
+            // Both files have the attribute `a`.
+            read_levels(hcl.Merged.new(move bodies), true) == (2 * n, 2 * n + 1, 1u64)
+        },
+        "spec" => {
+            let spec = hcl.Spec.attribute("c", .Number)
+            for _ in 0..n { spec = hcl.Spec.block("b", hcl.Spec.tuple([hcl.Spec.label(0, "name"), hcl.Spec.attribute("a", .Number), move spec])) }
+            // The root has `a` too.
+            spec = hcl.Spec.tuple([hcl.Spec.attribute("a", .Number), move spec])
+            let whole = spec.decode(move body, hcl.EvalContext.new())
+            whole.diagnostics.items.len() == 0 && whole.value.is_known()
+        },
+        "context" => {
+            // The innermost value is in the path.
+            let path = body.context_at(16 * n + 1) ?? { return false }
+            path.len() == 4 * n - 1
+        },
+        _ => {
+            let file = hcl.SourceFile.new(src).with_json(body.clone())
+            let w = hcl.DiagnosticWriter.new(.None, false)
+            w.add("f", move file)
+            let found = (move body).content(schema([], ["name"])).diagnostics
+            found.items.len() == 1 && w.text(found).len() > 0
+        },
+    }
+}
+
+priv fn check_blocks(name: str, n: u64) -> bool {
+    match name {
+        // Only two levels of arrays have a meaning. The others are errors.
+        "array_blocks" => read_once(around("{\"b\":", nested("[", "{}", "]", n), "}"), []) == (1u64, 0u64),
+        "labels" => {
+            let names: Vec<str> = ["l" for _ in 0..n]
+            let hcl.Outcome { value, diagnostics } = hcl.parse_json(around("{\"b\":", nested("{\"x\":", "{}", "}", n), "}"), "f").value.content(schema([], names))
+            value.blocks.len() == 1 && value.blocks[0].labels.len() == n && diagnostics.items.len() == 0
+        },
+        "label_lists" => read_once(around("{\"b\":[", nested("{\"x\":[{},{}]},1,", "{}", "", n), "]}"), ["name"]) == (2 * n, n),
+        "null_blocks" => read_once(around("[", nested("{\"b\":null},", "{\"b\":{}}", "", n), "]"), []) == (1u64, 0u64),
+        "wide_blocks" => read_once(around("{\"b\":[", nested("{\"a\":1},", "{}", "", n), "]}"), []) == (n + 1, 0u64),
+        "wide_errors" => read_once(around("{\"a\":1", nested(",\"a\":1,\"bb\":1,\"b\":1", "", "", n), "}"), ["name"]) == (0u64, 4 * n),
+        _ => {
+            let src = "{"
+            for i in 0..n { src.push("\"a$i\":\"$${v}\",") }
+            src.push("\"a\":1}")
+            let bytes: [u8] = src
+            let body = hcl.parse_json(bytes, "f").value
+            body.context_at(n).is_none() && body.just_attributes().value.len() == n + 1
+        },
+    }
+}
+
+priv fn check_wide(name: str, n: u64) -> bool {
+    match name {
+        "wide_array" => {
+            let e = parsed(around("[", nested("\"$${v}\",", "1", "", n), "]"))
+            let inside = e.elements() ?? { return false }
+            inside.len() == n + 1 && e.variables().len() == n && e.value(context()).value.is_known()
+        },
+        "wide_object" => {
+            let src = "{"
+            for i in 0..n { src.push("\"$${k}$i\":$i,") }
+            src.push("\"a\":1}")
+            let bytes: [u8] = src
+            let v = parsed(bytes).value(context())
+            v.diagnostics.items.len() == 0 && v.value.is_known()
+        },
+        "same_names" => parsed(around("{\"a\":1", nested(",\"a\":1", "", "", n), "}")).value(context()).diagnostics.items.len() == n,
+        "long_string" => {
+            let text = around("\"", nested("\\u00e9 a.b $", "\"", "", n), "")
+            let e = parsed(text)
+            e.is_string_literal() && (cty.read_json_string(text) ?? { return false }).len() == 8 * n && e.value(context()).value.is_known()
+        },
+        "long_number" => {
+            let digits = nested("1", "", "", n)
+            let ok = (try cty.Number.parse_json(digits)) is .Ok(_)
+            ok && parsed(digits).value(context()).value.is_known()
+        },
+        // Letters are one keyword, and other characters are errors.
+        _ => errors_in(nested("x", "", "", n)) == 1 && errors_in(nested("- ", "", "", n)) == 1 && errors_in(nested("\u{e9}", "", "", n)) == 1,
+    }
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    for kind in LAYERS { if name.starts_with("${kind}_") { return check_expression(kind, name[kind.len() + 1..], n) } }
+    for kind in STRINGS { if name.starts_with("${kind}_") { return check_expression(kind, name[kind.len() + 1..], n) } }
+    for other in ERRORS { if other == name { return check_errors(name, n) } }
+    for other in WIDE { if other == name { return check_wide(name, n) } }
+    if name is "content" | "partial" | "attributes" | "merged" | "spec" | "context" | "text" { check_body(name, n) } else { check_blocks(name, n) }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(all_checks(), check) } }

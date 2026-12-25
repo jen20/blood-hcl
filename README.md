@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions and walks of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions and capsules of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -88,6 +88,20 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A conversion gives an error for a value that does not have the type that the conversion is for. In Go, the result is not defined, and it can be a panic.
 - A null or unknown value of any type goes through an unsafe conversion from the dynamic type, even if its own type does not convert. Go does the same, but it panics if the value does not fit a tuple type.
 - In the path of an error about the conformance of types, the key of a step into a set is an unknown value of the dynamic type. In Go, it has the type of the elements, which would need memory for the square of the depth of nested sets.
+
+### Functions
+
+- A function is a type that implements the trait `Function`, and not a value. A set of functions implements the trait `FunctionSet`.
+- The index in an argument error always counts from the first argument of the call. If a variadic argument has the wrong type, Go counts from the first variadic argument.
+- A function that gives a result of the wrong type, or a result that does not agree with its refinements, gives an error. In Go, a wrong refinement panics.
+- Go changes a panic in a function to an error. Blood cannot do this, so a function must not trap.
+- `with_descriptions` gives an error if the number of descriptions is wrong. Go panics.
+
+### Capsules
+
+- A capsule holds the name of its type and a number, which is the place of the data in a table of the caller. In Go, it holds a pointer to the data.
+- Two capsule types with the same name are equal. In Go, each call of `cty.Capsule` makes a different type.
+- A capsule type has no operations of its own. Two capsules of one type are equal if their numbers are, and a capsule converts to no other type. The [design](docs/design.md) says what a caller can do instead.
 
 ### Native syntax
 

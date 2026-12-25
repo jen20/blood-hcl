@@ -131,6 +131,14 @@ func (m *machine) step(word string) {
 			pushType(cty.ObjectWithOptionalAttrs(all, optional))
 			return
 		}
+		if name, ok := strings.CutPrefix(word, "capsule/"); ok {
+			pushType(capsuleType(name))
+			return
+		}
+		if text, ok := strings.CutPrefix(word, "c:"); ok {
+			push(capsuleOf(text))
+			return
+		}
 		if text, ok := strings.CutPrefix(word, "s:"); ok {
 			push(cty.StringVal(text))
 			return
@@ -220,6 +228,8 @@ func programForType(t cty.Type) string {
 			}
 		}
 		return b.String() + "object/" + strings.Join(attrs, ",")
+	case t.IsCapsuleType():
+		return "capsule/" + t.FriendlyName()
 	default:
 		return t.FriendlyName()
 	}
@@ -256,6 +266,8 @@ func programFor(v cty.Value) string {
 		return "n:" + v.AsBigFloat().Text('f', -1)
 	case t == cty.Bool:
 		return strconv.FormatBool(v.True())
+	case t.IsCapsuleType():
+		return capsuleWord(v)
 	case t.IsListType() && v.LengthInt() == 0:
 		return programForType(t.ElementType()) + " emptylist"
 	case t.IsMapType() && v.LengthInt() == 0:

@@ -1,0 +1,108 @@
+/// Sets of functions with names.
+///
+/// A set lists its functions in one method, [[FunctionSet.list]]. A wrapper
+/// lists its own functions, and then those of the set in it:
+///
+/// ```blood
+/// pub struct Extended<S> { inner: S, doors: Vec<str> }
+///
+/// impl<S: cty.FunctionSet> cty.FunctionSet for Extended<S> {
+///     fn list(s: Extended<S>, mut l: cty.Lookup) {
+///         l.add("open", Open { count: s.doors.len() })
+///         l.add("now", cty.Unpredictable { inner: Now {} })
+///         S.list(s.inner, mut l)
+///     }
+/// }
+/// ```
+///
+/// The first function with a name counts. So the wrapper can replace a function
+/// if it lists its own first, or keep all functions of the set if it lists them
+/// last.
+namespace cty
+
+/// Functions that a caller can find by their names.
+pub trait FunctionSet {
+    /// Gives each function to [[Lookup.add]]. The functions and their order must
+    /// always be the same.
+    fn list(s: Self, mut l: Lookup)
+}
+
+/// The set without functions.
+@derive(Copy)
+pub struct NoFunctions { unused: u8 = 0 }
+
+impl FunctionSet for NoFunctions { fn list(_s: NoFunctions, mut _l: Lookup) {} }
+
+/// A search in a set. [[FunctionSet.list]] gives it the functions, and it uses
+/// the one that it is for.
+pub struct Lookup {
+    priv name: str,
+    priv task: LookupTask,
+    priv found: Option<LookupResult>,
+    /// All names, if the search is for them.
+    priv names: Map<str, bool>,
+}
+
+/// What to do with the function.
+priv enum LookupTask { Names, Signature, Type(Vec<Value>), Call(Vec<Value>) }
+
+priv enum LookupResult { Signature(Signature), Type(Type), Value(Value), Error(CallError) }
+
+/// Adds a function to the set that this search goes through.
+pub fn Lookup.add<F: Function>(mut l: Lookup, name: str, f: F) {
+    if l.task is .Names { let _ = l.names.ensure_str(name, true); return }
+    if l.found.is_some() || l.name != name { return }
+    let task: LookupTask = .Signature
+    std.mem.swap(mut l.task, mut task)
+    l.found = .Some(match move task {
+        .Type(args) => match try call_type<F>(f, move args) { .Ok(ty) => LookupResult.Type(move ty), .Err(e) => LookupResult.Error(move e) },
+        .Call(args) => match try call<F>(f, move args) { .Ok(v) => LookupResult.Value(move v), .Err(e) => LookupResult.Error(move e) },
+        _ => LookupResult.Signature(F.signature(f)),
+    })
+}
+
+/// Whether the search still needs a function with this name. A set that has to
+/// do work to make a function can ask this first.
+pub fn Lookup.needs(l: Lookup, name: str) -> bool { l.task is .Names || l.found.is_none() && l.name == name }
+
+priv fn look_up<S: FunctionSet>(s: S, name: str, move task: LookupTask) -> Option<LookupResult> from {} {
+    let l = Lookup { name: name.clone(), task: move task, found: .None, names: Map.new() }
+    S.list(s, mut l)
+    let Lookup { found, .. } = move l
+    found
+}
+
+/// The names of the functions in a set, in the order of their bytes.
+pub fn function_names<S: FunctionSet>(s: S) -> Vec<str> from {} {
+    let l = Lookup { name: "", task: .Names, found: .None, names: Map.new() }
+    S.list(s, mut l)
+    let names = l.names.keys()
+    names.sort()
+    names
+}
+
+/// The signature of the function with this name, or none if the set has no such
+/// function.
+pub fn find_signature<S: FunctionSet>(s: S, name: str) -> Option<Signature> from {} {
+    match look_up<S>(s, name, .Signature) { .Some(.Signature(found)) => .Some(move found), _ => .None }
+}
+
+/// Calls the function with this name as [[call]] does. The result is none if the
+/// set has no such function.
+pub fn call_named<S: FunctionSet>(s: S, name: str, move args: Vec<Value>) -> Option<Value> from {} fails { CallError } {
+    match look_up<S>(s, name, .Call(move args)) {
+        .Some(.Value(v)) => .Some(move v),
+        .Some(.Error(e)) => fail e,
+        _ => .None,
+    }
+}
+
+/// The type of the result of the function with this name, as [[call_type]] gives
+/// it. The result is none if the set has no such function.
+pub fn call_type_named<S: FunctionSet>(s: S, name: str, move args: Vec<Value>) -> Option<Type> from {} fails { CallError } {
+    match look_up<S>(s, name, .Type(move args)) {
+        .Some(.Type(ty)) => .Some(move ty),
+        .Some(.Error(e)) => fail e,
+        _ => .None,
+    }
+}

@@ -21,6 +21,8 @@ priv enum Data {
     Str(str),
     Num(Number),
     Boolean(bool),
+    /// The number of a capsule. Its name is in the type.
+    Capsule(u64),
     /// The elements of a list or tuple, or the attributes of an object in the
     /// order of the names in its type.
     Items(Vec<Data>),

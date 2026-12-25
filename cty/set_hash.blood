@@ -143,6 +143,9 @@ priv fn open_text(is_list: bool, d: Data, mut out: HashText) -> bool {
         .Str(s) => write_part(mut out, quoted(s)),
         .Num(n) => write_part(mut out, if out.purpose is .Path | .Member { key_text(n) } else { number_short_text(n) }),
         .Boolean(b) => write_part(mut out, if b { "T" } else { "F" }),
+        // Go has no number to write. So the order of capsules in a set is the one in
+        // which they came.
+        .Capsule(id) => write_part(mut out, if out.purpose is .Path | .Member { "«$id»" } else { "«?»" }),
         .Items(_) => { write_part(mut out, if is_list { "[" } else { "<" }); return true },
         .Entries { .. } => { write_part(mut out, "{"); return true },
         .Members { digest, .. } => {

@@ -6,10 +6,115 @@ namespace hcl.ext
 /// A function that takes an expression.
 @derive(Copy, Eq, Show)
 pub enum ExpressionFunction {
-    /// The value of the first argument that has no error.
+    /// The value of the first argument that has no error, as in
+    /// `try(config.port, 80)`. If all of them have errors, these errors are the
+    /// causes of the error of the call.
+    ///
+    /// If the value has something unknown in it, the result is an unknown value of
+    /// the dynamic type. The argument could still get an error when that becomes
+    /// known, and then the result comes from the next one.
     Try,
-    /// Whether the argument has no error.
+    /// Whether the argument has no error, as in `can(config.port)`. This is unknown
+    /// if the value has something unknown in it.
     Can,
-    /// The value converted to a type: `convert(value, list(string))`.
+    /// The value converted to a type constraint, as in
+    /// `convert(value, list(string))`. See [[type_constraint]].
     Convert,
+}
+
+/// Adds functions that take expressions to other functions:
+///
+/// ```blood
+/// let functions = hcl.ext.WithFunctions { functions: [("try", .Try), ("can", .Can)], inner: hcl.OnValues { set: cty.stdlib.Stdlib {} } }
+/// let result = e.value_with(ctx, functions)
+/// ```
+///
+/// Each function has the name that the caller gives it. It hides a function of
+/// `inner` with the same name. The evaluator evaluates each argument of `try` and
+/// `can` at most once.
+pub struct WithFunctions<F> { pub functions: Vec<(str, ExpressionFunction)>, pub inner: F }
+
+priv fn function_named(all: [(str, ExpressionFunction)], name: str) -> Option<ExpressionFunction> {
+    for one in all { if one.0 == name { return .Some(one.1) } }
+    .None
+}
+
+impl<F: hcl.Functions> hcl.Functions for WithFunctions<F> {
+    fn signature(f: WithFunctions<F>, name: str, within: Option<u64>) -> Option<cty.Signature> {
+        let .Some(own) = function_named(f.functions, name) else { return F.signature(f.inner, name, within) }
+        .Some(match own {
+            .Try => cty.Signature { variadic: .Some(cty.Parameter { name: "expressions", ty: hcl.expression_type() }) },
+            .Can => cty.Signature { parameters: [cty.Parameter { name: "expression", ty: hcl.expression_type() }] },
+            .Convert => cty.Signature { parameters: [value_parameter(), cty.Parameter { name: "type", ty: hcl.expression_type() }] },
+        })
+    }
+    fn names(f: WithFunctions<F>, within: Option<u64>) -> Option<Vec<str>> {
+        let all = F.names(f.inner, within) ?? []
+        for one in f.functions { all.push(one.0.clone()) }
+        .Some(all)
+    }
+    fn call(f: WithFunctions<F>, site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer fails { cty.CallError } {
+        let .Some(own) = function_named(f.functions, site.name()) else { return F.call(f.inner, site, move state)? }
+        match own {
+            .Try => try_next(move state)?,
+            .Can => can(move state),
+            .Convert => convert(site, move state)?,
+        }
+    }
+    fn body(f: WithFunctions<F>, id: u64) -> Option<hcl.FunctionBody> { F.body(f.inner, id) }
+}
+
+/// Gives the last value if it has no error, and otherwise asks for the next one.
+priv fn try_next(move state: hcl.CallState) -> hcl.CallAnswer from {} fails { cty.CallError } {
+    let n = state.outcomes.len()
+    if n > 0 {
+        if !state.outcomes[n - 1].diagnostics.has_errors() {
+            let .Some(hcl.Outcome { value, .. }) = state.outcomes.try_pop() else { fail cty.CallError.failed("there is no value") }
+            return hcl.CallAnswer.Value(if value.is_wholly_known() { move value } else { cty.Value.unknown(.Dynamic) })
+        }
+    }
+    if state.args.len() == 0 { fail cty.CallError.failed("at least one argument is necessary") }
+    if n < state.args.len() { return hcl.CallAnswer.Evaluate { index: n, variables: Map.new(), state } }
+    let causes: Vec<hcl.Diagnostic> = []
+    let outcomes = std.mem.take(mut state.outcomes)
+    for one in move outcomes {
+        let hcl.Outcome { diagnostics: hcl.Diagnostics { items }, .. } = move one
+        for d in move items { causes.push(move d) }
+    }
+    hcl.CallAnswer.Failed { message: "each argument has an error, and at least one must have none.", causes: hcl.Diagnostics { items: move causes } }
+}
+
+priv fn can(move state: hcl.CallState) -> hcl.CallAnswer from {} {
+    let .Some(hcl.Outcome { value, diagnostics }) = state.outcomes.try_pop() else { return hcl.CallAnswer.Evaluate { index: 0, variables: Map.new(), state } }
+    if diagnostics.has_errors() { return hcl.CallAnswer.Value(cty.Value.bool(false)) }
+    hcl.CallAnswer.Value(if value.is_wholly_known() { cty.Value.bool(true) } else { cty.Value.unknown(.Bool) })
+}
+
+priv fn value_parameter() -> cty.Parameter { cty.Parameter { name: "value", ty: .Dynamic, allow_null: true, allow_dynamic: true } }
+
+priv fn convert(site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer from {} fails { cty.CallError } {
+    let .Some(e) = site.expression(1) else {
+        // An element of the argument before `...` has only a value.
+        return hcl.CallAnswer.BadArgument(hcl.Diagnostics { items: [problem("The type must be an argument of its own, and not a part of the one before \"...\".", site.argument_range(1), .None)] })
+    }
+    let hcl.Outcome { value: ty, diagnostics } = type_constraint(e)
+    if diagnostics.has_errors() { return hcl.CallAnswer.BadArgument(move diagnostics) }
+    let args = std.mem.take(mut state.args)
+    args.truncate(1)
+    hcl.CallAnswer.Value(cty.call(Conversion { ty: move ty }, move args)?)
+}
+
+/// The function `convert` after its type is known.
+priv struct Conversion { ty: cty.Type }
+
+impl cty.Function for Conversion {
+    fn signature(_f: Conversion) -> cty.Signature { cty.Signature { parameters: [value_parameter()] } }
+    fn return_type(f: Conversion, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let v = args[0].clone().convert(f.ty) catch { err => fail cty.CallError.argument(0, "$err") }
+        v.into_type()
+    }
+    fn run(_f: Conversion, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let v = args.pop() ?? { fail cty.CallError.failed("there is no value") }
+        v.convert(ty) catch { err => fail cty.CallError.argument(0, "$err") }
+    }
 }

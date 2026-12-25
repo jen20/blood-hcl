@@ -1,0 +1,119 @@
+namespace hcl.ext
+
+/// The functions of functions.tsv besides `try`, `can` and `convert`. They are a
+/// part of valueFunctions in tools/fixtures/hcl_functions.go.
+@derive(Copy)
+priv struct PlainFunctions { unused: u8 = 0 }
+
+@derive(Copy, Eq)
+priv enum PlainKind { Add, Fail, Same, Strict }
+
+@derive(Copy)
+priv struct PlainFunction { kind: PlainKind }
+
+impl cty.FunctionSet for PlainFunctions {
+    fn list(_s: PlainFunctions, mut l: cty.Lookup) {
+        l.add("add", PlainFunction { kind: .Add })
+        l.add("fail", PlainFunction { kind: .Fail })
+        l.add("same", PlainFunction { kind: .Same })
+        l.add("strict", PlainFunction { kind: .Strict })
+    }
+}
+
+impl cty.Function for PlainFunction {
+    fn signature(f: PlainFunction) -> cty.Signature {
+        match f.kind {
+            .Add => cty.Signature { parameters: [cty.Parameter { name: "a", ty: .Number }, cty.Parameter { name: "b", ty: .Number }] },
+            .Fail => cty.Signature {},
+            .Same => cty.Signature { parameters: [cty.Parameter { name: "v", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true, allow_marked: true }] },
+            .Strict => cty.Signature { parameters: [cty.Parameter { name: "v", ty: .Dynamic }] },
+        }
+    }
+    fn return_type(f: PlainFunction, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match f.kind { .Add => .Number, .Fail => .Bool, _ => args[0].type_of().to_owned() }
+    }
+    fn run(f: PlainFunction, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match f.kind {
+            .Add => args[0].add(args[1])?,
+            .Fail => fail cty.CallError.failed("failed"),
+            _ => args.pop() ?? cty.Value.null(.Dynamic),
+        }
+    }
+}
+
+priv fn all_functions() -> WithFunctions<hcl.OnValues<PlainFunctions>> {
+    WithFunctions { functions: [("try", .Try), ("can", .Can), ("convert", .Convert)], inner: hcl.OnValues { set: PlainFunctions {} } }
+}
+
+test "try, can and convert agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/ext/testdata/functions.tsv")?
+        let variables: Map<str, cty.Value> = Map.new()
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+        }
+        let root = hcl.EvalContext.of(move variables)
+        let own: Map<str, cty.Value> = Map.new()
+        own.insert("half", value_of_program("n:0.5")?)
+        own.insert("inner", cty.Value.string("in"))
+        let ctx = root.child(move own)
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] != "value" { continue }
+            let src = std.text.from_hex(f[2])?
+            let result = hcl.parse_expression(src, "f", read_pos(f[1])?).value.value_with(ctx, all_functions())
+            let problems = show_problems(result.diagnostics)
+            rows = rows + 1
+            if problems == f[4] && result.value == value_of_program(f[5])? { continue }
+            wrong = wrong + 1
+            if wrong <= 12 { let _ = dbg("${std.text.from_utf8_lossy(src)}\n  want ${f[4]} ${f[5]}\n  got  $problems ${result.value.type_of()}") }
+        }
+        assert wrong == 0
+        assert rows > 3500
+    }
+}
+
+priv fn evaluated(text: str) -> hcl.Outcome<cty.Value> from {} {
+    let src: [u8] = text
+    hcl.parse_expression(src, "f", .initial()).value.value_with(hcl.EvalContext.of(Map.new()), all_functions())
+}
+
+test "try has the errors of all arguments as causes" {
+    let found = evaluated("try(nope, try(other), fail())").diagnostics
+    assert found.items.len() == 1
+    let causes = found.items[0].causes() ?? { fail cty.Error.Null }
+    assert causes.len() == 3
+    assert causes[0].summary == "Unknown variable"
+    assert causes[1].first_cause().summary == "Unknown variable"
+    assert causes[2].summary == "Error in function call"
+    let none = evaluated("try()").diagnostics
+    assert "$none" == "f:1,1-5: Error in function call; The call of the function \"try\" failed: at least one argument is necessary."
+}
+
+/// In Go, each level of `try` evaluates its argument two times.
+@budget(max_steps: 4000000)
+priv fn quick_value(e: hcl.Expression) -> cty.Value { e.value_with(hcl.EvalContext.new(), all_functions()).value }
+
+test "try, can and convert evaluate each argument once" {
+    let text = "1"
+    for _ in 0..200 { text = "try(nope, convert(try($text), number))" }
+    let src: [u8] = text
+    assert quick_value(hcl.parse_expression(src, "f", .initial()).value) == value_of_program("n:1")?
+}
+
+test "a function has the name that the caller gives it" {
+    let e = hcl.parse_expression(b"attempt(nope, to(1, string))", "f", .initial()).value
+    let functions = WithFunctions { functions: [("attempt", .Try), ("to", .Convert)], inner: hcl.NoFunctions {} }
+    assert e.value_with(hcl.EvalContext.new(), functions).get()? == cty.Value.string("1")
+    let other = hcl.parse_expression(b"tro(1)", "f", .initial()).value
+    let found = other.value_with(hcl.EvalContext.new(), functions).diagnostics
+    assert found.items[0].summary == "Call to unknown function"
+}
+
+test "an error in the type of convert has the source of the type" {
+    let found = evaluated("convert(1, list(nope))").diagnostics
+    assert "$found" == "f:1,17-21: Invalid type specification; The keyword \"nope\" is not a type."
+}

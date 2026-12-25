@@ -1,0 +1,261 @@
+/// The rows of hcl/write/testdata/encodings.tsv, which
+/// tools/fixtures/hclwrite_values.go describes. The structs are the same as there.
+namespace hcl.write
+
+@derive(hcl.Decode)
+priv struct GoCheck { @hcl.Decode(label) kind: str, path: str = "" }
+
+@derive(hcl.Decode)
+priv struct GoService {
+    @hcl.Decode(label) name: str,
+    port: u16,
+    host: str = "",
+    note: Option<str>,
+    tags: Vec<str> = [],
+    @hcl.Decode(block, name: "check") checks: Vec<GoCheck>,
+    @hcl.Decode(block) backup: Option<GoCheck>,
+}
+
+@derive(hcl.Decode)
+priv struct GoTree { value: i64 = 0, @hcl.Decode(block) child: Vec<GoTree>, @hcl.Decode(block) next: Option<Box<GoTree>> }
+
+@derive(cty.Convertible)
+priv struct GoInner { a: i64, b: Option<str> }
+
+@derive(hcl.Decode)
+priv struct GoValues {
+    @hcl.Decode(label) name: str,
+    @hcl.Decode(label) kind: str,
+    on: bool = false,
+    port: u16 = 0,
+    ratio: f64 = 0.0,
+    note: Option<str>,
+    tags: Vec<str> = [],
+    any: cty.Value,
+    inner: Option<GoInner>,
+    @hcl.Decode(block) check: Vec<GoCheck>,
+    @hcl.Decode(block, name: "main") main_check: Option<Box<GoCheck>>,
+    table: Map<str, i64> = Map.new(),
+    lists: Map<str, Vec<i64>> = Map.new(),
+    @hcl.Decode(block) tree: GoTree,
+    more: Option<bool>,
+    @hcl.Decode(block) last: Vec<GoCheck>,
+}
+
+@derive(hcl.Decode)
+priv struct GoList { @hcl.Decode(block) item: Vec<GoValues>, end: Option<str> }
+
+priv fn decoded<T: hcl.Decode + std.Storable>(src: [u8]) -> T from {} fails { hcl.Diagnostics } {
+    let body = hcl.parse(src, "").get()?
+    hcl.decode<T, hcl.Body>(move body, .new()).get()?
+}
+
+/// The file and the block for the struct in a source.
+priv fn encoded<T: hcl.Decode + std.Storable>(src: [u8]) -> (str, str) from {} fails { hcl.Diagnostics, hcl.EncodeError, EditError } {
+    let x = decoded<T>(src)?
+    let file = File.from_struct<T>(x)?
+    let whole = std.text.from_utf8_lossy(file.to_formatted_bytes())
+    // A decode of the result gives an equal struct, so it has the same source.
+    let again = File.from_struct<T>(decoded<T>(file.to_bytes())?)?
+    assert "$again" == "$file"
+    let outside = File.new()
+    let block = outside.append_struct<T>(outside.body(), "b", x)?
+    let text = std.text.from_utf8_lossy(outside.to_formatted_bytes())
+    let body = outside.block_body(block)?
+    outside.set_contents<T>(body, x)?
+    assert text == std.text.from_utf8_lossy(outside.to_formatted_bytes())
+    (whole, text)
+}
+
+test "the source of a struct agrees with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/encodings.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[1])?
+            let (file, block) = match f[0] {
+                "service" => encoded<GoService>(src)?,
+                "tree" => encoded<GoTree>(src)?,
+                "values" => encoded<GoValues>(src)?,
+                _ => encoded<GoList>(src)?,
+            }
+            assert file == std.text.from_utf8_lossy(read_hex(f[2])?)
+            assert block == std.text.from_utf8_lossy(read_hex(f[3])?)
+            rows = rows + 1
+        }
+        assert rows == 240
+    }
+}
+
+@derive(hcl.Decode, Eq)
+priv struct Shared { place: Option<str>, @hcl.Decode(block) disk: Vec<Disk> }
+
+@derive(hcl.Decode, Eq)
+priv struct Disk { @hcl.Decode(label) name: str, size: Option<u64> = .Some(8), @hcl.Decode(remain) tags: Map<str, str> }
+
+@derive(hcl.Decode, Eq)
+priv struct Server {
+    @hcl.Decode(label) name: str,
+    @hcl.Decode(name: "is-on") on: bool,
+    ratio: f64,
+    count: i64,
+    names: Vec<Option<str>>,
+    limits: Map<str, f64>,
+    note: Option<str> = .Some("none"),
+    @hcl.Decode(block, name: "disk-1") first: Option<Disk>,
+    @hcl.Decode(remain) shared: Shared,
+    zone: str = "a",
+    @hcl.Decode(skip) cache: u64 = 7,
+}
+
+@derive(hcl.Decode, Eq)
+priv struct Servers { @hcl.Decode(block) server: Vec<Server> }
+
+priv fn random_text(mut r: Random) -> str {
+    let parts: Vec<str> = ["", "a", "for", "é", "$${", "$$$${", "%%{", "%{ if a }", "\"", "\\", "\n", "\r\n", "\t", "\u{0}", "\u{A0}", "\u{FEFF}", "\u{FFFD}", "\u{1F600}", "\u{E0001}", "\u{301}", " ", "#", "<<E\n", "\u{2028}"]
+    let out = ""
+    for _ in 0..next(mut r, 5) { out.push(parts[next(mut r, parts.len())]) }
+    normal(out)
+}
+
+priv fn random_float(mut r: Random) -> f64 {
+    let all: Vec<f64> = [0.0, -0.5, 0.1, 1e300, -1e-300, 5e-324, 1.7976931348623157e308, 1234567.875]
+    all[next(mut r, all.len())]
+}
+
+priv fn random_disk(mut r: Random) -> Disk {
+    let tags: Map<str, str> = .new()
+    for i in 0..next(mut r, 3) { tags.insert("t$i", random_text(mut r)) }
+    let name = random_text(mut r)
+    let size: Option<u64> = match next(mut r, 3) { 0 => .None, 1 => .Some(std.u64.MAX), _ => .Some(8) }
+    Disk { name, size, tags }
+}
+
+priv fn random_option(mut r: Random) -> Option<str> { if next(mut r, 3) == 0 { .None } else { .Some(random_text(mut r)) } }
+
+priv fn random_server(mut r: Random) -> Server {
+    let names: Vec<Option<str>> = []
+    for _ in 0..next(mut r, 4) { names.push(random_option(mut r)) }
+    let limits: Map<str, f64> = .new()
+    // A map value has its keys in order.
+    for i in 0..next(mut r, 4) { limits.insert("$i${random_text(mut r)}", random_float(mut r)) }
+    let disk: Vec<Disk> = []
+    for _ in 0..next(mut r, 3) { disk.push(random_disk(mut r)) }
+    let first: Option<Disk> = if next(mut r, 2) == 0 { .None } else { .Some(random_disk(mut r)) }
+    let count: i64 = [std.i64.MIN, -1, 0, std.i64.MAX][next(mut r, 4)]
+    let place = random_option(mut r)
+    let note = random_option(mut r)
+    let ratio = random_float(mut r)
+    Server { name: random_text(mut r), on: next(mut r, 2) == 0, ratio, count, names, limits, note, first, shared: Shared { place, disk }, zone: random_text(mut r) }
+}
+
+test "a decode of an encoded struct gives the same struct" {
+    for seed in [1u64, 2, 3, 4, 5] {
+        let r = Random { state: seed }
+        for _ in 0..60 {
+            let x = Servers { server: [] }
+            for _ in 0..next(mut r, 4) { x.server.push(random_server(mut r)) }
+            let file = File.from_struct<Servers>(x) catch { e => { assert "$e" == ""; return } }
+            assert "$file${decoded<Servers>(file.to_bytes())? == x}" == "${file}true"
+            assert "$file${decoded<Servers>(file.to_formatted_bytes())? == x}" == "${file}true"
+        }
+    }
+}
+
+test "what each field writes" {
+    let tags: Map<str, str> = .new()
+    tags.insert("b", "x")
+    tags.insert("a", "y")
+    let disk = Disk { name: "d", size: .None, tags }
+    let x = Server { name: "s", on: true, ratio: 0.5, count: -1, names: [.None], limits: .new(), note: .None, first: .None, shared: Shared { place: .Some("r"), disk: [move disk] } }
+    let file = File.from_struct<Servers>(Servers { server: [move x] })?
+    let want = """
+
+        server "s" {
+          is-on  = true
+          ratio  = 0.5
+          count  = -1
+          names  = [null]
+          limits = {}
+          note   = null
+          place  = "r"
+
+          disk "d" {
+            size = null
+            b    = "x"
+            a    = "y"
+          }
+
+          zone = "a"
+        }
+
+        """
+    assert std.text.from_utf8_lossy(file.to_formatted_bytes()).trim() == want.trim()
+}
+
+@derive(hcl.Decode)
+priv struct Raw { a: hcl.Expression, b: Option<hcl.Attribute>, c: i64, @hcl.Decode(body) all: Map<str, i64>, @hcl.Decode(remain) rest: Map<str, hcl.Expression>, @hcl.Decode(definition_range) at: Option<hcl.Range> }
+
+test "a field without a value writes nothing" {
+    let x: Raw = decoded<Raw>(b"a = 1\nb = 2\nc = 3\nd = 4\n")?
+    assert "${File.from_struct<Raw>(x)?}" == "c = 3\n"
+}
+
+@derive(hcl.Decode)
+priv struct Names { a: Option<i64>, @hcl.Decode(block, name: "b c") bad: Vec<Disk>, @hcl.Decode(block) disk: Vec<Disk>, @hcl.Decode(remain) rest: Map<str, cty.Value> }
+
+@derive(hcl.Decode)
+priv struct Rest { @hcl.Decode(block) disk: Vec<Disk>, @hcl.Decode(remain) shared: Shared }
+
+priv fn encode_failure<T: hcl.Decode + std.Storable>(x: T) -> str { match try File.from_struct<T>(x) { .Ok(_) => "none", .Err(e) => "$e" } }
+
+priv fn with_rest(name: str, move v: cty.Value) -> Names {
+    let rest: Map<str, cty.Value> = .new()
+    rest.insert(name.clone(), move v)
+    Names { a: .None, bad: [], disk: [], rest }
+}
+
+test "a struct that has no source" {
+    let one = cty.Value.bool(true)
+    assert encode_failure<Names>(with_rest("d", one.clone())) == "none"
+    // A decode would give this value to the field `a`.
+    assert encode_failure<Names>(with_rest("a", one.clone())) == "a: another field of the struct has this name"
+    assert encode_failure<Names>(with_rest("d e", one.clone())) == "d e: the name is not an identifier"
+    let secret = encode_failure<Names>(with_rest("d", cty.Value.string("hunter2").with_mark("m")))
+    assert secret == "d: a value with marks cannot be written as source"
+    let bad = with_rest("d", one.clone())
+    bad.bad.push(Disk { name: "x", size: .None, tags: .new() })
+    assert encode_failure<Names>(bad) == "b c: the name is not an identifier"
+
+    let tags: Map<str, str> = .new()
+    tags.insert("size", "x")
+    let inner = with_rest("d", one.clone())
+    inner.disk.push(Disk { name: "x", size: .None, tags: .new() })
+    inner.disk.push(Disk { name: "y", size: .None, tags })
+    let .Err(error) = try File.from_struct<Names>(inner) else { assert false; return }
+    assert "$error" == "disk[1].size: another field of the struct has this name"
+    assert error.blocks == [hcl.BlockStep { type_name: "disk", index: 1 }]
+    assert encode_failure<Rest>(Rest { disk: [], shared: Shared { place: .None, disk: [Disk { name: "x", size: .None, tags: .new() }] } }) == "disk: another field of the struct has this name"
+
+    let path = cty.Path.new().index(cty.Value.number(.from_u64(1)))
+    let .Err(unknown) = try File.from_struct<Names>(with_rest("d", cty.Value.tuple([one, cty.Value.unknown(.Bool)]))) else { assert false; return }
+    assert unknown.reason == .Value { error: cty.PathError { path, message: "an unknown value cannot be written as source" } }
+    assert encode_failure<GoValues>(GoValues { name: "", kind: "", ratio: std.f64.INFINITY, note: .None, any: cty.Value.bool(true), inner: .None, check: [], main_check: .None, tree: GoTree { child: [], next: .None }, more: .None, last: [] }) == "ratio: an infinity cannot be written as source"
+}
+
+test "an encode that fails changes nothing" {
+    let src = "a = 1 # x\nb {\n  c = 2\n}\n"
+    let file = read(src)?
+    let bad = with_rest("d", cty.Value.unknown(.Bool))
+    let results: [Option<()>; 2] = [try file.set_contents<Names>(file.body(), bad), try file.set_contents<Names>(file.body(), with_rest("x y", cty.Value.bool(true)))]
+    let blocks: [Option<BlockId>; 2] = [try file.append_struct<Names>(file.body(), "x", bad), try file.append_struct<Names>(file.body(), "x y", with_rest("d", cty.Value.bool(true)))]
+    assert results[0].is_none() && results[1].is_none() && blocks[0].is_none() && blocks[1].is_none()
+    assert "$file" == src
+    let block = file.blocks(file.body())?[0]
+    let inside = file.block_body(block)?
+    file.set_contents<Names>(inside, with_rest("d", cty.Value.bool(true)))?
+    assert "$file" == "a = 1 # x\nb {\n  d = true\n}\n"
+    file.remove_block(block)?
+    let gone: Option<()> = try file.set_contents<Names>(inside, with_rest("d", cty.Value.bool(true)))
+    assert gone.is_none()
+}

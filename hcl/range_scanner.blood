@@ -6,6 +6,7 @@ namespace hcl
 ///
 /// Lines count newlines, and columns count characters, as in the parser. The
 /// positions are right only if the parts do not split a character.
+/// A position that would be larger than the largest `u64` stays there.
 @derive(Copy)
 pub struct RangeScanner { priv src: [u8], priv at: u64, priv next: Pos }
 
@@ -45,7 +46,7 @@ pub fn RangeScanner.next(mut s: RangeScanner, split: |[u8]| -> Option<Split>) ->
     while at < advance {
         let to = next_grapheme(rest[..advance], at)
         let newline = rest[at] == '\r' || rest[at] == '\n'
-        s.next = Pos { line: if newline { s.next.line + 1 } else { s.next.line }, column: if newline { 1 } else { s.next.column + 1 }, byte: s.next.byte + (to - at) }
+        s.next = Pos { line: if newline { s.next.line.saturating_add(1) } else { s.next.line }, column: if newline { 1 } else { s.next.column.saturating_add(1) }, byte: s.next.byte.saturating_add(to - at) }
         if at < length { end = s.next }
         at = to
     }

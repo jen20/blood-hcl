@@ -212,3 +212,38 @@ test "causes on one long line do not repeat it without a limit" {
     assert text.contains("  on f line 1, column 5000\n\n")
     assert text.ends_with("Cause (level 5000): Error: S\n\nD\n\n")
 }
+
+priv const LAST: u64 = 18446744073709551615
+
+test "a diagnostic can be at the largest position" {
+    let w = DiagnosticWriter.new(.Some(LAST), true)
+    w.add("f", SourceFile.new(b"a = 1\n"))
+    let ends: [Pos; 5] = [.initial(), Pos { line: 1, column: 7, byte: 6 }, Pos { line: LAST, column: LAST, byte: LAST - 1 }, Pos { line: LAST, column: LAST, byte: LAST }, Pos { line: 1, column: 1, byte: LAST }]
+    for start in ends {
+        for end in ends {
+            for context in ends {
+                let around: [Option<Range>; 3] = [.None, .Some(Range { filename: "f", start: context, end: context }), .Some(Range { filename: "f", start: .initial(), end: context })]
+                for c in around {
+                    let text = ""
+                    w.write(Diagnostic { severity: .Error, summary: "S", detail: "D", subject: .Some(Range { filename: "f", start, end }), context: c.clone() }, mut text)
+                    assert text.contains("  on f line ${start.line}:\n") && text.ends_with("\n\nD\n\n")
+                }
+            }
+        }
+    }
+    let empty = Range { filename: "f", start: ends[3], end: ends[3] }
+    let text = ""
+    w.write(Diagnostic { severity: .Error, summary: "S", detail: "", subject: .Some(empty), context: .None }, mut text)
+    assert text.ends_with("  on f line $LAST:\n\n")
+}
+
+test "a scanner stops counting at the largest position" {
+    let s = RangeScanner.new(b"ab\ncd\n\ne", Pos { line: LAST - 1, column: LAST - 1, byte: LAST - 3 })
+    let parts: Vec<str> = []
+    while s.next(split_line) is .Some(part) { parts.push("${hex_of(part.bytes)} ${part.span.start.line} ${part.span.end.byte}") }
+    assert std.text.join(parts, ";") == "6162 ${LAST - 1} ${LAST - 1};6364 $LAST $LAST; $LAST $LAST;65 $LAST $LAST"
+    assert s.position() == Pos { line: LAST, column: 2, byte: LAST }
+    let huge = RangeScanner.new(b"abc", .initial())
+    let part = huge.next({ _ => Option.Some(Split { length: LAST, advance: LAST }) }) ?? { fail std.Malformed { at: 0 } }
+    assert part.bytes == b"abc"
+}

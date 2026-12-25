@@ -22,19 +22,19 @@ priv fn agree(yes: cty.Value, no: cty.Value) -> Option<Agreement> from {} {
 
 priv fn is_untyped_null(v: cty.Value) -> bool { v.type_of() is .Dynamic && v.is_null() && !v.as_view().is_marked() }
 
-priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64, condition: u64, yes: u64, no: u64) -> Found from {} {
+priv fn apply_conditional(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, condition: u64, yes: u64, no: u64) -> Found from {} {
     let Found { value: no_value, problems: no_problems } = pop_result(mut ev)
     let Found { value: yes_value, problems: yes_problems } = pop_result(mut ev)
     let Found { value: asked, problems: test_problems } = pop_result(mut ev)
     let .Some(agreed) = agree(yes_value, no_value) else {
         let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
         let span = e.nodes[yes].span.to(e.nodes[no].span)
-        let problems = problem_about(mut ev, e, ctx, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
+        let problems = problem_about(mut ev, e, scope, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
     }
     let Agreement { ty, unified } = move agreed
     if asked.is_null() {
-        let found = problem_about(mut ev, e, ctx, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
+        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
         return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
     }
     // All marks count, because the result depends on all three values.
@@ -47,7 +47,7 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, no
     let chosen: Option<bool> = .None
     if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { chosen = .Some(x) } }
     let .Some(is_yes) = chosen else {
-        let found = problem_about(mut ev, e, ctx, condition, Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }, e.nodes[condition].span, .Some(node))
+        let found = problem_about(mut ev, e, scope, condition, Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }, e.nodes[condition].span, .Some(node))
         return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
     }
     let side = if is_yes { yes } else { no }
@@ -56,7 +56,7 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, no
     let value = convert_result(unified, if is_yes { 0 } else { 1 }, result, ty) catch {
         err => {
             let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
-            let found = problem_about(mut ev, e, ctx, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
+            let found = problem_about(mut ev, e, scope, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
             problems = join_problems(mut ev.problems, problems, found)
             cty.Value.unknown(ty)
         }

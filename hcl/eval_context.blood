@@ -51,8 +51,13 @@ priv fn allows_variables(c: EvalContext) -> bool {
 /// The error about a name that no context has, as a summary and a detail.
 priv fn unknown_variable(c: EvalContext, name: str) -> Problem {
     if !allows_variables(c) { return Problem { summary: "Variables not allowed", detail: "This expression cannot use variables." } }
+    missing_variable(name, similar_variable(c, name))
+}
+
+/// The error about an unknown name, with a similar one if there is one.
+priv fn missing_variable(name: str, similar: Option<str>) -> Problem {
     let detail = "There is no variable with the name \"$name\"."
-    if similar_variable(c, name) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+    if similar is .Some(other) { detail.push(" Did you mean \"$other\"?") }
     Problem { summary: "Unknown variable", detail }
 }
 

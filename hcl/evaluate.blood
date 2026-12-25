@@ -35,6 +35,7 @@ priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
 /// has the variables of the expression that it is about.
 pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} {
     let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET() }
+    let loops = no_loop_variables()
     let steps: Vec<EvalStep> = [EvalStep.Prepare(e.root)]
     while (try steps.pop()) is .Ok(step) {
         match step {
@@ -43,7 +44,7 @@ pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> f
                 prepare(e, node, mut steps)
             },
             .Apply(node) => {
-                let found = apply(mut ev, e, ctx, node)
+                let found = apply(mut ev, e, Scope { ctx, loops }, node)
                 ev.results.push(move found)
             },
         }
@@ -64,7 +65,7 @@ priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
 }
 
 /// Makes the result of a node from the results of the nodes that it needs.
-priv fn apply(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> Found from {} {
+priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Found from {} {
     match e.nodes[node].kind {
         .Literal(v) => Found { value: v.clone(), problems: 0 },
         .SyntaxError { first, end } => {
@@ -72,10 +73,10 @@ priv fn apply(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> 
             for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
             Found { value: cty.Value.unknown(.Dynamic), problems }
         },
-        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, ctx, node),
-        .Unary { op, operand, .. } => apply_unary_node(mut ev, e, ctx, node, op, operand),
-        .Binary { op, left, right } => apply_binary_node(mut ev, e, ctx, node, op, left, right),
-        .Conditional { condition, yes, no } => apply_conditional(mut ev, e, ctx, node, condition, yes, no),
+        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, scope, node),
+        .Unary { op, operand, .. } => apply_unary_node(mut ev, e, scope, node, op, operand),
+        .Binary { op, left, right } => apply_binary_node(mut ev, e, scope, node, op, left, right),
+        .Conditional { condition, yes, no } => apply_conditional(mut ev, e, scope, node, condition, yes, no),
     }
 }
 
@@ -84,28 +85,28 @@ priv fn pop_result(mut ev: Evaluator) -> Found from {} { ev.results.pop() ?? Fou
 
 /// Makes a diagnostic about `about`, with the variables in it, and gives its
 /// number. The context is the source of the node `around`.
-priv fn problem_about(mut ev: Evaluator, e: Expression, ctx: EvalContext, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
+priv fn problem_about(mut ev: Evaluator, e: Expression, scope: Scope, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
     let Problem { summary, detail } = move problem
     let context: Option<Range> = if around is .Some(n) { .Some(node_range(e, n)) } else { .None }
-    let evaluated = describe_expression(e, ctx, about, mut ev.budget)
+    let evaluated = describe_expression(e, scope, about, mut ev.budget)
     new_problem(mut ev.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(subject.in_file(e.filename)), context, evaluated: .Some(evaluated) })
 }
 
 /// The expression at a node and the values of the variables in it.
-priv fn describe_expression(e: Expression, ctx: EvalContext, node: u64, mut budget: u64) -> EvaluatedExpression from {} {
+priv fn describe_expression(e: Expression, scope: Scope, node: u64, mut budget: u64) -> EvaluatedExpression from {} {
     let variables: Vec<EvaluatedVariable> = []
     for i in variable_nodes(e, node, mut budget) {
         if budget == 0 { break }
         let .Some(traversal) = variable_of(e, i) else { continue }
-        let .Some(value) = summary_at(ctx, traversal, mut budget) else { continue }
+        let .Some(value) = summary_at(scope, traversal, mut budget) else { continue }
         variables.push(EvaluatedVariable { traversal, value })
     }
     EvaluatedExpression { range: node_range(e, node), variables: move variables }
 }
 
 /// The summary of the value of a variable, or none if it has an error.
-priv fn summary_at(ctx: EvalContext, t: Traversal, mut budget: u64) -> Option<ValueSummary> from {} {
-    let .Some(root) = ctx.variable(t.root) else { return .None }
+priv fn summary_at(scope: Scope, t: Traversal, mut budget: u64) -> Option<ValueSummary> from {} {
+    let .Some(root) = variable_in(scope, t.root) else { return .None }
     let unknown = cty.Value.unknown(.Dynamic)
     let marks = cty.Marks.new()
     let end = follow(root.as_view(), t.steps, unknown.as_view(), mut marks) catch { FailedStep { .. } => { return .None } }

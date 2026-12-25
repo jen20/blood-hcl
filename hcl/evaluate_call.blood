@@ -228,6 +228,11 @@ priv fn run_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scop
     match move answer {
         .Value(v) => ev.results.push(Found { value: move v, problems: 0 }),
         .Failed { message, causes } => fail_with_causes(mut ev, e, scope, node, message, causes),
+        .BadArgument(Diagnostics { items }) => {
+            let all: u64 = 0
+            for d in move items { all = add_problem(mut ev.problems, all, move d) }
+            ev.results.push(unknown_with(all))
+        },
         .Evaluate { index, variables, state: next } => evaluate_argument<F>(mut ev, e, mut scope, mut steps, f, node, within, index, variables, next),
         .Body { id, state: next } => {
             let CallState { args, .. } = move next

@@ -46,7 +46,7 @@ pub fn RangeScanner.next(mut s: RangeScanner, split: |[u8]| -> Option<Split>) ->
     while at < advance {
         let to = next_grapheme(rest[..advance], at)
         let newline = rest[at] == '\r' || rest[at] == '\n'
-        s.next = Pos { line: if newline { s.next.line.saturating_add(1) } else { s.next.line }, column: if newline { 1 } else { s.next.column.saturating_add(1) }, byte: s.next.byte.saturating_add(to - at) }
+        s.next = if newline { next_line(s.next, to - at) } else { forward(s.next, 1, to - at) }
         if at < length { end = s.next }
         at = to
     }

@@ -111,7 +111,7 @@ priv fn characters_in(text: [u8]) -> u64 {
 priv fn without_characters(text: Vec<u8>, span: Span, n: u64) -> TemplatePart {
     let at: u64 = 0
     for _ in 0..n { at = next_grapheme(text, at) }
-    let start = Pos { line: span.start.line, column: span.start.column + n, byte: span.start.byte + at }
+    let start = forward(span.start, n, at)
     .Text { text: text[at..].to_vec(), span: Span { start, end: span.end } }
 }
 

@@ -6,12 +6,12 @@ namespace hcl
 priv fn parse_quoted_label(mut p: Parser) -> Label from {} {
     let open = read(mut p).span
     let text: Vec<u8> = []
-    let end = open
-    while end == open {
+    let end: Option<Span> = .None
+    while end.is_none() {
         let t = read(mut p)
         let around = Option.Some(open.to(t.span))
         match t.kind {
-            .CQuote => end = t.span,
+            .CQuote => end = .Some(t.span),
             .QuotedLit => unescape(mut p, t, mut text),
             .TemplateInterp | .TemplateControl => {
                 let control = t.kind == .TemplateControl
@@ -23,16 +23,16 @@ priv fn parse_quoted_label(mut p: Parser) -> Label from {} {
             },
             .EOF => {
                 report_in(mut p, "Unterminated string literal", "The source ends before the closing quote of the string.", t.span, around)
-                end = t.span
+                end = .Some(t.span)
             },
             _ => {
                 report_in(mut p, "Invalid string literal", "A string cannot contain this.", t.span, around)
                 recover(mut p, .CQuote)
-                end = t.span
+                end = .Some(t.span)
             },
         }
     }
-    Label { text: std.text.from_utf8_lossy(text), span: open.to(end) }
+    Label { text: std.text.from_utf8_lossy(text), span: open.to(end ?? open) }
 }
 
 /// The text that a token in a string or in a template stands for, or none if the
@@ -117,19 +117,14 @@ priv fn quoted_part_end(src: [u8], at: u64) -> u64 {
 
 /// The position after text that starts at `start`.
 priv fn after_text(start: Pos, text: [u8]) -> Pos {
-    let line = start.line
-    let column = start.column
+    let pos = start
     let at: u64 = 0
     while at < text.len() {
-        if text[at] is '\r' | '\n' {
-            line = line + 1
-            column = 1
-        } else {
-            column = column + 1
-        }
-        at = next_grapheme(text, at)
+        let next = next_grapheme(text, at)
+        pos = if text[at] is '\r' | '\n' { next_line(pos, next - at) } else { forward(pos, 1, next - at) }
+        at = next
     }
-    Pos { line, column, byte: start.byte + text.len() }
+    pos
 }
 
 /// The character of `\uNNNN` or `\UNNNNNNNN`, if the sequence is complete and

@@ -191,7 +191,7 @@ priv fn start_of(e: Expression, node: u64) -> Span {
 
 /// The span of the bracket at the start of a span.
 priv fn first_character(s: Span) -> Span {
-    Span { start: s.start, end: after_byte(s.start) }
+    Span { start: s.start, end: forward(s.start, 1, 1) }
 }
 
 /// Whether the expression is only text in quotes or in a heredoc. This is false

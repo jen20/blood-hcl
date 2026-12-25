@@ -81,7 +81,7 @@ priv fn finish_argument(mut p: Parser, mut waiting: Vec<Pending>, before: u64, a
         },
         .EOF => {
             let open = p.calls[call].node.open
-            report(mut p, "Unterminated function call", "The source ends before the closing parenthesis of this function call.", Span { start, end: after_byte(open) })
+            report(mut p, "Unterminated function call", "The source ends before the closing parenthesis of this function call.", Span { start, end: forward(open, 1, 1) })
         },
         _ => report_in(mut p, "Missing argument separator", "There must be a comma between two arguments.", separator.span, around),
     }
@@ -109,14 +109,11 @@ priv fn call_at(e: Expression, node: u64) -> Option<view CallNode> from { e } {
     match e.nodes[node].kind { .Call(one) => .Some(one[0]), _ => .None }
 }
 
-/// The position after a character of one byte.
-priv fn after_byte(p: Pos) -> Pos { Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }
-
 /// The source of the name.
 priv fn name_span(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: call.name_end } }
 
 /// The source from the name to the opening parenthesis.
-priv fn call_start(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: after_byte(call.open) } }
+priv fn call_start(call: CallNode, whole: Span) -> Span { Span { start: whole.start, end: forward(call.open, 1, 1) } }
 
 /// See [[moved_node]].
 priv fn moved_call(c: CallNode, n: u64) -> CallNode from {} { CallNode { arguments: [i.saturating_sub(n) for i in c.arguments], name: c.name.clone(), expands: c.expands, name_end: c.name_end, open: c.open, close: c.close } }

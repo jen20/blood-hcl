@@ -2,6 +2,10 @@
 namespace hcl
 
 /// A position in source.
+///
+/// A caller can choose the position where its source starts. A number that
+/// would be larger than the largest `u64` stays there. Thus the distance between
+/// two positions can be less than the length of the source between them.
 @derive(Copy, Eq)
 pub struct Pos {
     /// The line, where 1 is the first one.
@@ -15,6 +19,14 @@ pub struct Pos {
 
 /// The start of a file.
 pub fn Pos.initial() -> Pos { Pos { line: 1, column: 1, byte: 0 } }
+
+/// The position this many columns and bytes later on the same line.
+priv fn forward(p: Pos, columns: u64, bytes: u64) -> Pos {
+    Pos { line: p.line, column: p.column.saturating_add(columns), byte: p.byte.saturating_add(bytes) }
+}
+
+/// The start of the next line, this many bytes later.
+priv fn next_line(p: Pos, bytes: u64) -> Pos { Pos { line: p.line.saturating_add(1), column: 1, byte: p.byte.saturating_add(bytes) } }
 
 /// The source from a position up to, but not including, another. The syntax
 /// tree uses it, because all parts of one tree are in one file. A [[Range]]

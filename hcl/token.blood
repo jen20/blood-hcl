@@ -50,11 +50,13 @@ pub struct Token {
     /// The place of the first byte in the bytes that the scanner read. It
     /// differs from the position if these did not start at byte 0.
     priv from: u64,
+    /// The place after the last byte. The positions do not give the length:
+    /// see [[Pos]].
+    priv to: u64,
 }
 
 /// Lends the bytes of the token from the bytes that the scanner read. The
 /// result is empty if they are too short to be the same bytes.
 pub fn Token.bytes(move t: Token, src: [u8]) -> [u8] from { src } {
-    let to = t.from + (t.span.end.byte - t.span.start.byte)
-    if to <= src.len() { src[t.from..to] } else { src[0..0] }
+    if t.to <= src.len() { src[t.from..t.to] } else { src[0..0] }
 }

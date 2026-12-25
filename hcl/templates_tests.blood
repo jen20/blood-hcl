@@ -18,7 +18,7 @@ test "templates and heredocs agree with Go" {
             let want = std.text.join(f[3..].to_vec(), "\t")
             let got = ""
             if f[0] == "quoted" || f[0] == "bare" {
-                let t = Token { kind: if f[0] == "quoted" { .QuotedLit } else { .StringLit }, span: Span { start, end: after_text(start, src) }, from: 0 }
+                let t = Token { kind: if f[0] == "quoted" { .QuotedLit } else { .StringLit }, span: Span { start, end: after_text(start, src) }, from: 0, to: src.len() }
                 let result = t.decoded(src, "f") ?? { fail cty.Error.NoSuchElement }
                 got = "${show_diagnostics(result.diagnostics)}\t${std.text.to_hex(std.bytes.of_str(result.value))}"
             } else if f[0] == "attribute" {

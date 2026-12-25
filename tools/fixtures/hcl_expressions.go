@@ -110,9 +110,9 @@ func evaluationDiagnostics(diags hcl.Diagnostics) string {
 	return joined(list)
 }
 
-// expressionText gives the results of the operations on an expression. The
-// result is false if go-cty panics, or gives different results each time.
-func expressionText(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, bool) {
+// evaluationText gives the value and the diagnostics of an expression. The result
+// is false if go-cty panics, or gives different results each time.
+func evaluationText(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, bool) {
 	evaluate := func() string {
 		return attempt(func() string {
 			v, diags := e.Value(ctx)
@@ -124,6 +124,16 @@ func expressionText(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, bool)
 		if text == failed || evaluate() != text {
 			return "", false
 		}
+	}
+	return text, true
+}
+
+// expressionText gives the results of the operations on an expression. The
+// result is false if there is no [evaluationText].
+func expressionText(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, bool) {
+	text, ok := evaluationText(e, ctx)
+	if !ok {
+		return "", false
 	}
 	t, _ := hcl.AbsTraversalForExpr(e)
 	return strings.Join([]string{

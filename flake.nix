@@ -20,8 +20,6 @@
           inherit system;
         };
 
-        go = pkgs.go-bin.fromGoMod ./go.mod;
-
         blood = pkgs.callPackage ./nix/blood.nix { };
       in
       {

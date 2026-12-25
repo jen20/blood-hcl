@@ -1,9 +1,9 @@
 /// Expressions, traversals and contexts: parse, ask and evaluate.
 namespace depth.hcl_expressions
 
-priv const CHECKS: [str; 55] = [
+priv const CHECKS: [str; 56] = [
     "parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition",
-    "conditional_unknown", "conditional_mismatch", "attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses",
+    "conditional_unknown", "conditional_null", "conditional_mismatch", "attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses",
     "error_operators", "error_conditionals", "error_steps", "error_brackets", "error_keys", "error_variables", "error_operands", "error_null_index", "diagnostics",
     "ranges", "copy", "constant", "keyword", "static", "relative", "contexts", "unknown_in_contexts",
     "traversal_object", "traversal_map", "traversal_list", "traversal_tuple", "traversal_deep_end", "traversal_pattern", "traversal_error", "traversal_strings",
@@ -85,6 +85,19 @@ priv fn check_operators(name: str, n: u64) -> bool {
     if name == "conditional_yes" { return gives(nested("t ? ", "one", " : 0", n), number(1), n + 1) }
     if name == "conditional_no" { return gives(nested("false ? 0 : ", "one", "", n), number(1), 1) }
     if name == "conditional_condition" { return gives(nested("(", "t", " ? true : false)", n), cty.Value.bool(true), 1) }
+    if name == "conditional_null" {
+        // Each level gives the null the type of the wide and deep object.
+        let pairs: Vec<(str, cty.Value)> = [("deep", deep_value("list", n, number(1)))]
+        for i in 0..n { pairs.push(("a$i", number(1))) }
+        let all = variables()
+        let _ = all.insert("wide", cty.Value.object(move pairs))
+        let ctx = hcl.EvalContext.of(move all)
+        for open in ["(t ? null : ", "(false ? null : ", "(u ? null : "] {
+            let found = parse(nested(open, "wide", ")", n)).value.value(ctx)
+            if found.diagnostics.has_errors() || !found.value.type_of().is_object() { return false }
+        }
+        return true
+    }
     let src = nested("u ? 1 : (", "one", ")", n)
     let result = parse(src)
     !result.value.value(hcl.EvalContext.of(variables())).diagnostics.has_errors()
@@ -248,7 +261,7 @@ priv fn check_access(name: str, n: u64) -> bool {
 }
 
 priv fn check(name: str, n: u64) -> bool {
-    for x in ["parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition", "conditional_unknown"] { if name == x { return check_operators(name, n) } }
+    for x in ["parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition", "conditional_unknown", "conditional_null"] { if name == x { return check_operators(name, n) } }
     for x in ["attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses"] { if name == x { return check_steps(name, n) } }
     if name.starts_with("error_") || name == "diagnostics" || name == "conditional_mismatch" { return check_errors(name, n) }
     for x in ["ranges", "copy", "constant", "keyword", "static", "relative"] { if name == x { return check_questions(name, n) } }

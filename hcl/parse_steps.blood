@@ -67,7 +67,7 @@ priv fn add_step(mut p: Parser, node: u64, move step: TraversalStep) -> u64 {
     let empty: NodeKind = .SyntaxError { first: 0, end: 0 }
     p.nodes[node].kind = match move std.mem.replace(mut p.nodes[node].kind, move empty) {
         .Variable { name, name_span, steps } => {
-            steps.push(move step)
+            push_exact(mut steps, move step)
             NodeKind.Variable { name: move name, name_span, steps: move steps }
         },
         .Steps { source, steps } => {

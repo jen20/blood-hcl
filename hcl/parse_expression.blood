@@ -46,7 +46,17 @@ priv fn read_expression(mut p: Parser) -> Expression from {} {
     let root = parse_nodes(mut p)
     let errors: Vec<Diagnostic> = []
     if std.mem.replace(mut p.syntax_errors, false) { for i in p.expression_from..p.diagnostics.items.len() { errors.push(p.diagnostics.items[i].clone()) } }
-    Expression { filename: p.filename.clone(), nodes: std.mem.take(mut p.nodes), root, errors }
+    Expression { filename: p.filename.clone(), nodes: take_nodes(mut p), root, errors }
+}
+
+/// Takes the nodes of the current expression. A small expression gets a list
+/// without spare space, because a file can have many of them.
+priv fn take_nodes(mut p: Parser) -> Vec<Node> from {} {
+    let n = p.nodes.len()
+    if n > 64 { return std.mem.take(mut p.nodes) }
+    let out = Vec.with_capacity<Node>(n)
+    for node in move std.mem.take(mut p.nodes) { out.push(node) }
+    out
 }
 
 /// Parses an expression, and gives the index of its node.

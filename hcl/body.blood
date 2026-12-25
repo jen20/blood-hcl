@@ -8,12 +8,15 @@ namespace hcl
 pub struct Body {
     priv filename: str,
     priv attributes: Vec<Attribute>,
-    /// The index of each attribute.
+    /// The index of each attribute if there are more than [[FEW_ATTRIBUTES]],
+    /// and otherwise nothing. Even a small map needs much memory.
     priv names: Map<str, u64>,
     priv blocks: Vec<Block<Body>>,
     priv span: Span,
     priv end: Span,
 }
+
+priv const FEW_ATTRIBUTES: u64 = 8
 
 /// The definition of an attribute: a name and an expression.
 pub struct Attribute {
@@ -49,17 +52,28 @@ priv fn empty_body(filename: str, span: Span, end: Span) -> Body from {} {
     Body { filename: filename.clone(), attributes: [], names: .new(), blocks: [], span, end }
 }
 
-/// Adds a block. Most bodies with blocks in a deeply nested source have only
-/// one, and a block is large, so the first one gets no spare space.
-priv fn push_block(mut b: Body, move block: Block<Body>) {
-    if b.blocks.len() == 0 { b.blocks = Vec.with_capacity(1) }
-    b.blocks.push(move block)
+/// Adds the first item without spare space. Many bodies, expressions and
+/// traversals in a nested source have only one item, and the items are large.
+priv fn push_exact<T>(mut all: Vec<T>, move item: T) {
+    if all.len() == 0 { all = Vec.with_capacity(1) }
+    all.push(move item)
 }
+
+priv fn push_block(mut b: Body, move block: Block<Body>) { push_exact(mut b.blocks, move block) }
 
 /// Adds an attribute with a name that the body does not have.
 priv fn insert_attribute(mut b: Body, move a: Attribute) {
-    b.names.insert(a.name.clone(), b.attributes.len())
-    b.attributes.push(move a)
+    let n = b.attributes.len()
+    if n == FEW_ATTRIBUTES { for i in 0..n { b.names.insert(b.attributes[i].name.clone(), i) } }
+    if n >= FEW_ATTRIBUTES { b.names.insert(a.name.clone(), n) }
+    push_exact(mut b.attributes, move a)
+}
+
+/// The index of the attribute with this name.
+priv fn attribute_index(b: Body, name: str) -> Option<u64> {
+    if b.attributes.len() > FEW_ATTRIBUTES { return b.names.lookup_str(name) }
+    for i in 0..b.attributes.len() { if b.attributes[i].name == name { return .Some(i) } }
+    .None
 }
 
 /// Lends the attributes, in the order of the source.
@@ -68,7 +82,7 @@ pub fn Body.attributes(b: Body) -> [Attribute] from { b } { b.attributes }
 /// Lends the attribute with this name. As in Go, two names are the same only
 /// if their bytes are.
 pub fn Body.attribute(b: Body, name: str) -> Option<view Attribute> from { b } {
-    let i = b.names.lookup_str(name) ?? { return .None }
+    let i = attribute_index(b, name) ?? { return .None }
     .Some(b.attributes[i])
 }
 

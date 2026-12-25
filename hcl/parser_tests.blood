@@ -70,3 +70,16 @@ test "warnings do not make get fail" {
     assert Outcome { value: 1u64, diagnostics: Diagnostics { items: [move warning] } }.get()? == 1
     assert "${Diagnostics.new()}" == "no diagnostics"
 }
+
+test "a body with many attributes finds each one, and each second definition" {
+    let src: Vec<u8> = []
+    for i in 0..20 { src.push_str("a$i = $i\n") }
+    let body = parse(src, "f").get()?
+    for i in 0..20 {
+        let a = body.attribute("a$i") ?? { fail cty.Error.NoSuchElement }
+        assert a.value(EvalContext.new()).get()? == cty.Value.number(cty.Number.from_u64(i))
+    }
+    assert body.attribute("a20").is_none()
+    src.append_copy(src.clone())
+    assert parse(src, "f").diagnostics.items.len() == 20
+}

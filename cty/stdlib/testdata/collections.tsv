@@ -12922,6 +12922,32 @@ variadic	setunion	s:a string unknown #2 ; s:a n:1 true (3)	argument 0: set of dy
 call	setunion	s:1 s:2 #2 ; string set null	argument 1: argument must not be null	argument 1: argument must not be null
 call	setunion	s:a [1] s:a s:b [2] #2 ; s:1 s:2 #2 ; s:1 s:2 #2 ; s:x <a> s:y <a> #2	error given sets must all have compatible element types	error given sets must all have compatible element types
 call	setunion	string set notnull len>=1 len<=2 ; number set notnull len<=2 ; n:-0 n:1 #2	string set	string set notnull
+call	concat	dynamic emptylist ; s:a n:1 (2) [1] ; string emptylist	dynamic list	s:a n:1 (2) [1]
+call	concat	string emptylist mark/a ; dynamic unknown [1] ; s:a n:1 (2) [1]	dynamic list	string number tuple/2 unknown s:a n:1 (2) [2] mark/a
+call	concat	string emptylist ; dynamic emptylist ; s:a n:1 (2) [1] mark/a ; string emptylist mark/b	dynamic list	s:a n:1 (2) [1] mark/a mark/b
+call	setintersection	s:a #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setintersection	s:a #1 ; dynamic unknown #1 ; n:1 true (2) #1	dynamic set	dynamic set notnull
+call	setintersection	dynamic unknown #1 ; s:a #1 ; n:1 true (2) #1	dynamic set	dynamic set notnull
+call	setintersection	s:a #1 ; s:b #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setintersection	s:a #1 ; s:b #1 ; dynamic unknown #1	string set	string set notnull
+call	setintersection	string emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setintersection	dynamic emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setsymmetricdifference	s:a #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setsymmetricdifference	s:a #1 ; dynamic unknown #1 ; n:1 true (2) #1	dynamic set	dynamic set notnull
+call	setsymmetricdifference	dynamic unknown #1 ; s:a #1 ; n:1 true (2) #1	dynamic set	dynamic set notnull
+call	setsymmetricdifference	s:a #1 ; s:b #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setsymmetricdifference	s:a #1 ; s:b #1 ; dynamic unknown #1	string set	string set notnull
+call	setsymmetricdifference	string emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setsymmetricdifference	dynamic emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setunion	s:a #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setunion	s:a #1 ; dynamic unknown #1 ; n:1 true (2) #1	dynamic set	error
+call	setunion	dynamic unknown #1 ; s:a #1 ; n:1 true (2) #1	dynamic set	error
+call	setunion	s:a #1 ; s:b #1 ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setunion	s:a #1 ; s:b #1 ; dynamic unknown #1	string set	s:a s:b string unknown #3
+call	setunion	string emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setunion	dynamic emptyset ; n:1 true (2) #1 ; dynamic unknown #1	dynamic set	error
+call	setsubtract	s:a #1 ; dynamic unknown #1	string set	string set notnull
+call	setsubtract	dynamic unknown #1 ; s:a #1	string set	string set notnull
 call	range		number list	error must have one, two, or three arguments
 call	range	n:0	number list	number emptylist
 call	range	n:1	number list	n:0 [1]

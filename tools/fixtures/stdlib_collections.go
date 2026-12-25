@@ -177,6 +177,33 @@ func collections(path string) error {
 		}
 	}
 
+	// The element types of these arguments unify to the dynamic type.
+	for _, programs := range [][]string{
+		{"dynamic emptylist", "s:a n:1 (2) [1]", "string emptylist"},
+		{"string emptylist mark/a", "dynamic unknown [1]", "s:a n:1 (2) [1]"},
+		{"string emptylist", "dynamic emptylist", "s:a n:1 (2) [1] mark/a", "string emptylist mark/b"},
+	} {
+		call("concat", stdlib.ConcatFunc, programs...)
+	}
+	for name, f := range ordered(map[string]function.Function{
+		"setunion": stdlib.SetUnionFunc, "setintersection": stdlib.SetIntersectionFunc, "setsymmetricdifference": stdlib.SetSymmetricDifferenceFunc,
+	}) {
+		for _, programs := range [][]string{
+			{"s:a #1", "n:1 true (2) #1", "dynamic unknown #1"},
+			{"s:a #1", "dynamic unknown #1", "n:1 true (2) #1"},
+			{"dynamic unknown #1", "s:a #1", "n:1 true (2) #1"},
+			{"s:a #1", "s:b #1", "n:1 true (2) #1", "dynamic unknown #1"},
+			{"s:a #1", "s:b #1", "dynamic unknown #1"},
+			{"string emptyset", "n:1 true (2) #1", "dynamic unknown #1"},
+			{"dynamic emptyset", "n:1 true (2) #1", "dynamic unknown #1"},
+		} {
+			call(name, f, programs...)
+		}
+	}
+	for _, programs := range [][]string{{"s:a #1", "dynamic unknown #1"}, {"dynamic unknown #1", "s:a #1"}} {
+		call("setsubtract", stdlib.SetSubtractFunc, programs...)
+	}
+
 	numbers := []string{
 		"n:0", "n:1", "n:5", "n:-3", "n:0.5", "n:-0.5", "n:0.1", "n:2", "n:-1", "n:1024", "n:1025", "n:inf", "n:-inf", "n:1e300", "n:1e-300", "n:5 mark/a",
 	}

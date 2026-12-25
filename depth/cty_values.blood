@@ -1,10 +1,10 @@
 /// Types and values of cty: build, read, compare, copy and release.
 namespace depth.cty_values
 
-priv const CHECKS: [str; 18] = [
+priv const CHECKS: [str; 19] = [
     "type_build", "type_copy", "type_equal", "type_name", "type_parts", "type_optional", "value_build", "value_copy", "value_equal",
     "value_different", "value_unknown", "value_read", "value_root", "value_null", "value_has_index", "value_contents", "value_collection",
-    "value_mixed",
+    "value_mixed", "value_keys",
 ]
 
 /// A type with `depth` levels around `leaf`: lists, maps, tuples and objects.
@@ -223,7 +223,20 @@ priv fn refuse_mixed(v: cty.Value, depth: u64) -> bool {
     a is .Mixed { .. } && a == b && b == c && c == d
 }
 
+/// Reads all the keys of an object. The check is too slow if each read copies
+/// the names.
+priv fn read_keys(count: u64) -> bool fails { cty.Error } {
+    let attributes: Vec<(str, cty.Value)> = []
+    for i in 0..count { attributes.push(("${1000000000 + i}", cty.Value.bool(true))) }
+    let object = cty.Value.object(move attributes)
+    for i in 0..count {
+        if object.key_at(i)?.as_str()? != "${1000000000 + i}" { return false }
+    }
+    object.count()? == count
+}
+
 priv fn check(name: str, depth: u64) -> bool {
+    if name == "value_keys" { return read_keys(depth) ?? false }
     if name.starts_with("type_") { check_type(name, depth) } else { check_value(name, depth) }
 }
 

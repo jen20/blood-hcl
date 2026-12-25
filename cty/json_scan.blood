@@ -1,0 +1,412 @@
+/// The syntax of JSON texts, for the types and values of cty.
+namespace cty
+
+@derive(Copy, Eq)
+priv enum JsonKind { Null, True, False, Number, Text, Array, Object }
+
+/// A value or the name of a member in a JSON text.
+@derive(Copy)
+priv struct JsonToken {
+    kind: JsonKind,
+    /// The place of the bytes in the text.
+    from: u64,
+    to: u64,
+    /// The place of the token after this one and all tokens in it. So a reader
+    /// goes past a nested value in one step.
+    next: u64,
+}
+
+/// What a text has in the place where its syntax is wrong. If the outer value is
+/// an array or object, the place is directly in it.
+@derive(Copy, Eq)
+priv enum JsonPlace {
+    /// The outer value itself.
+    Start,
+    /// The name of a member.
+    Key,
+    /// An element, or the value of a member.
+    Value,
+    /// The end of the array or object.
+    End,
+}
+
+priv struct JsonFailure { place: JsonPlace, message: str }
+
+/// The first value of a JSON text, as a flat list of tokens.
+///
+/// An array comes before its elements, and an object before its members. A
+/// member is its name and then its value.
+///
+/// If the syntax is wrong, the list has only the parts of the outer array or
+/// object that are complete before that place. As in Go, a reader looks at these
+/// first, so an error about them wins.
+priv struct JsonTree {
+    tokens: Vec<JsonToken>,
+    failure: Option<JsonFailure>,
+    /// The place in the text after the value.
+    end: u64,
+}
+
+/// The reason why a JSON text does not describe a type.
+@derive(Eq)
+pub struct JsonError { pub message: str }
+
+impl std.Show for JsonError {
+    fn show(e: JsonError, mut out: str) { out.push(e.message) }
+}
+
+priv const JSON_END: str = "unexpected end of JSON input"
+
+/// What a scan reads next.
+@derive(Copy, Eq)
+priv enum JsonNext {
+    /// A value. `first` says that an array can end here.
+    Value { first: bool },
+    /// The name of a member. `first` says that an object can end here.
+    Key { first: bool },
+    /// A comma or the end, after an element or member.
+    After,
+}
+
+priv fn scan_json(text: [u8]) -> JsonTree {
+    let tokens: Vec<JsonToken> = []
+    // The places of the arrays and objects that have no end yet.
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    let next: JsonNext = .Value { first: false }
+    while true {
+        let place: JsonPlace = match next {
+            .Value { .. } => .Value,
+            .Key { .. } => .Key,
+            .After => if open.len() > 0 && tokens[open[open.len() - 1]].kind == .Object { .Key } else { .Value },
+        }
+        let step = try scan_step(text, mut at, mut next, mut tokens, mut open)
+        match move step {
+            .Ok(more) => if !more { return JsonTree { tokens: move tokens, failure: .None, end: at } },
+            .Err(e) => {
+                if open.len() == 0 {
+                    place = .Start
+                } else if open.len() > 1 {
+                    // The element or member of the outer value is not complete.
+                    tokens.truncate(open[1])
+                    place = .Value
+                } else if e.at_end {
+                    place = .End
+                }
+                if open.len() > 0 { tokens[0].next = tokens.len() }
+                return JsonTree { tokens: move tokens, failure: .Some(JsonFailure { place, message: e.message.clone() }), end: at }
+            },
+        }
+    }
+    JsonTree { tokens: move tokens, failure: .None, end: at }
+}
+
+/// An error in the syntax. `at_end` says that the text ends an array as an object
+/// or an object as an array.
+priv struct JsonSyntax { message: str, at_end: bool }
+
+priv fn syntax(move message: str) -> JsonSyntax { JsonSyntax { message: move message, at_end: false } }
+
+priv fn skip_space(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text[at] == 32 || text[at] == 10 || text[at] == 13 || text[at] == 9) { at = at + 1 }
+    at
+}
+
+/// Reads one token, or a comma or an end. The result is false at the end of the
+/// outer value.
+priv fn scan_step(text: [u8], mut at: u64, mut next: JsonNext, mut tokens: Vec<JsonToken>, mut open: Vec<u64>) -> bool fails { JsonSyntax } {
+    if next == .After && open.len() == 0 { return false }
+    at = skip_space(text, at)
+    if at == text.len() { fail syntax(JSON_END.clone()) }
+    let c = text[at]
+    let in_object = open.len() > 0 && tokens[open[open.len() - 1]].kind == .Object
+    let can_end = match next { .Value { first } => first, .Key { first } => first, .After => true }
+    if can_end && c == (if in_object { '}' } else { ']' }) {
+        at = at + 1
+        let i = open.pop() ?? { return false }
+        tokens[i].to = at
+        tokens[i].next = tokens.len()
+        next = .After
+        return open.len() > 0
+    }
+    // Go reads the outer value in a different way than those in it, and its
+    // messages show that.
+    let outer = open.len() == 1
+    if can_end && outer && (c == '}' || c == ']') {
+        fail JsonSyntax { message: unexpected(text, at, if next == .After { place_after(in_object) } else { WANTS_VALUE }), at_end: true }
+    }
+    match next {
+        .After => {
+            if c != ',' { fail syntax(unexpected(text, at, if outer && c == ':' && ends_after(text, at) { WANTS_VALUE } else { place_after(in_object) })) }
+            if outer && ends_after(text, at) { fail syntax(unexpected(text, at, WANTS_VALUE)) }
+            at = at + 1
+            next = if in_object { JsonNext.Key { first: false } } else { JsonNext.Value { first: false } }
+            true
+        },
+        .Key { .. } => {
+            if c != '"' { fail syntax(if outer { wrong_name(text, at)? } else { unexpected(text, at, "looking for beginning of object key string") }) }
+            let to = string_end(text, at)?
+            tokens.push(JsonToken { kind: .Text, from: at, to, next: tokens.len() + 1 })
+            at = skip_space(text, to)
+            if at == text.len() { fail syntax(JSON_END.clone()) }
+            if text[at] != ':' { fail syntax(unexpected(text, at, "after object key")) }
+            at = at + 1
+            next = .Value { first: false }
+            true
+        },
+        .Value { .. } => {
+            let (kind, to) = scan_value(text, at)?
+            if kind == .Array || kind == .Object {
+                open.push(tokens.len())
+                next = if kind == .Object { JsonNext.Key { first: true } } else { JsonNext.Value { first: true } }
+            } else { next = .After }
+            tokens.push(JsonToken { kind, from: at, to, next: tokens.len() + 1 })
+            at = to
+            true
+        },
+    }
+}
+
+priv const WANTS_VALUE: str = "looking for beginning of value"
+
+priv fn place_after(in_object: bool) -> str { if in_object { "after object key:value pair" } else { "after array element" } }
+
+/// Whether an array or object ends after the byte at `at`.
+priv fn ends_after(text: [u8], at: u64) -> bool {
+    let next = skip_space(text, at + 1)
+    next < text.len() && (text[next] == ']' || text[next] == '}')
+}
+
+/// The message for something in the place of the name of a member.
+priv fn wrong_name(text: [u8], at: u64) -> str fails { JsonSyntax } {
+    let _ = scan_value(text, at)?
+    "object member name must be a string"
+}
+
+/// The kind of the value that starts here, and its end. For an array or object,
+/// that is the place after the bracket.
+priv fn scan_value(text: [u8], at: u64) -> (JsonKind, u64) fails { JsonSyntax } {
+    let c = text[at]
+    if c == '"' { return (JsonKind.Text, string_end(text, at)?) }
+    if c == '[' { return (JsonKind.Array, at + 1) }
+    if c == '{' { return (JsonKind.Object, at + 1) }
+    if c == 'n' { return (JsonKind.Null, literal_end(text, at, "null")?) }
+    if c == 't' { return (JsonKind.True, literal_end(text, at, "true")?) }
+    if c == 'f' { return (JsonKind.False, literal_end(text, at, "false")?) }
+    if c == '-' || is_digit(c) { return (JsonKind.Number, number_end(text, at)?) }
+    fail syntax(unexpected(text, at, WANTS_VALUE))
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn literal_end(text: [u8], from: u64, word: str) -> u64 fails { JsonSyntax } {
+    let want: [u8] = word
+    for i in 0..want.len() {
+        if from + i == text.len() { fail syntax(JSON_END.clone()) }
+        if text[from + i] != want[i] { fail syntax(unexpected(text, from + i, "in literal $word (expecting '${word[i..i + 1]}')")) }
+    }
+    from + want.len()
+}
+
+/// The place after one or more digits.
+priv fn digits_end(text: [u8], from: u64) -> u64 fails { JsonSyntax } {
+    if from == text.len() { fail syntax(JSON_END.clone()) }
+    if !is_digit(text[from]) { fail syntax(unexpected(text, from, "in numeric literal")) }
+    let at = from + 1
+    while at < text.len() && is_digit(text[at]) { at = at + 1 }
+    at
+}
+
+priv fn number_end(text: [u8], from: u64) -> u64 fails { JsonSyntax } {
+    let at = if text[from] == '-' { from + 1 } else { from }
+    let whole = digits_end(text, at)?
+    // A number does not start with more than one zero.
+    at = if text[at] == '0' { at + 1 } else { whole }
+    if at < text.len() && text[at] == '.' { at = digits_end(text, at + 1)? }
+    if at < text.len() && (text[at] == 'e' || text[at] == 'E') {
+        at = at + 1
+        if at < text.len() && (text[at] == '+' || text[at] == '-') { at = at + 1 }
+        at = digits_end(text, at)?
+    }
+    at
+}
+
+/// The place after the string that starts at `from`.
+priv fn string_end(text: [u8], from: u64) -> u64 fails { JsonSyntax } {
+    let at = from + 1
+    while at < text.len() {
+        let c = text[at]
+        if c == '"' { return at + 1 }
+        if c < 32 { fail syntax(unexpected(text, at, "in string")) }
+        if c != '\\' { at = at + 1; continue }
+        if at + 1 == text.len() { break }
+        let e = text[at + 1]
+        if e != 'u' {
+            if short_escape(e).is_none() { fail syntax(wrong_escape(text[at..at + 2])) }
+            at = at + 2
+            continue
+        }
+        let to = std.num.min(at + 6, text.len())
+        for i in at + 2..to { if hex_digit(text[i]).is_none() { fail syntax(wrong_escape(text[at..to])) } }
+        at = at + 6
+    }
+    fail syntax(JSON_END.clone())
+}
+
+/// The byte that an escape with one letter stands for.
+priv fn short_escape(c: u8) -> Option<u8> {
+    match c {
+        '"' => .Some('"'),
+        '\\' => .Some('\\'),
+        '/' => .Some('/'),
+        'b' => .Some(8),
+        'f' => .Some(12),
+        'n' => .Some(10),
+        'r' => .Some(13),
+        't' => .Some(9),
+        _ => .None,
+    }
+}
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if is_digit(c) { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// The four digits of an escape that [[string_end]] accepted.
+priv fn hex_number(text: [u8], from: u64) -> u32 {
+    let n: u32 = 0
+    for i in from..from + 4 { n = n * 16 + (hex_digit(text[i]) ?? 0) }
+    n
+}
+
+/// The text of a string or the name of a member. Half of a surrogate pair becomes
+/// U+FFFD, and so does each byte that is not part of valid UTF-8.
+priv fn json_string(text: [u8], token: JsonToken) -> str {
+    let inner = text[token.from + 1..token.to - 1]
+    let out = std.bytes.Bytes.new()
+    // The start of the bytes that are not copied yet.
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < inner.len() {
+        if inner[at] != '\\' { at = at + 1; continue }
+        out.push_bytes(inner[from..at])
+        let e = inner[at + 1]
+        at = at + 2
+        if e == 'u' {
+            let c = hex_number(inner, at)
+            at = at + 4
+            if c >= 0xD800 && c < 0xE000 {
+                let low: u32 = if c < 0xDC00 && at + 6 <= inner.len() && inner[at] == '\\' && inner[at + 1] == 'u' { hex_number(inner, at + 2) } else { 0 }
+                if low >= 0xDC00 && low < 0xE000 {
+                    c = 0x10000 + (c - 0xD800) * 1024 + (low - 0xDC00)
+                    at = at + 6
+                } else { c = 0xFFFD }
+            }
+            let one = ""
+            one.push_scalar(c)
+            out.push_str(one)
+        } else { out.push_byte(short_escape(e) ?? e) }
+        from = at
+    }
+    if from == 0 { return valid_text(inner) }
+    out.push_bytes(inner[from..])
+    valid_text(out.view_of())
+}
+
+/// The bytes as text, with U+FFFD for each byte that is not part of valid UTF-8.
+priv fn valid_text(bytes: [u8]) -> str {
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(s) { return s.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = decoded_at(bytes, at)
+        out.push_scalar(c.c)
+        at = at + c.len
+    }
+    out
+}
+
+/// The character at a place. Its length is 1 if the bytes are not valid.
+priv fn decoded_at(bytes: [u8], at: u64) -> std.text.Decoded {
+    try { std.bytes.decode_utf8_at(bytes, at)? } catch { std.Malformed { .. } => std.text.Decoded { c: REPLACEMENT, len: 1 } }
+}
+
+priv fn unexpected(text: [u8], at: u64, place: str) -> str { "invalid character ${quoted_byte(text, at)} $place" }
+
+/// The character at a place in single quotes, as Go writes it.
+priv fn quoted_byte(text: [u8], at: u64) -> str {
+    let c = decoded_at(text, at)
+    let out = "'"
+    if c.c == REPLACEMENT && c.len == 1 {
+        out.push("\\x")
+        std.text.push_hex_u64(mut out, text[at].to_u64(), 2)
+    } else if c.c == 39 {
+        out.push("\\'")
+    } else if c.c == 34 {
+        out.push("\"")
+    } else {
+        let one = ""
+        one.push_scalar(c.c)
+        let text_of = quoted(one)
+        out.push(text_of[1..text_of.len() - 1])
+    }
+    out.push("'")
+    out
+}
+
+priv fn wrong_escape(escape: [u8]) -> str {
+    let s = valid_text(escape)
+    let plain = true
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if d.c == 96 || d.c == 32 || d.c == REPLACEMENT || !is_printable(d.c) { plain = false }
+        at = at + d.len
+    }
+    "invalid escape sequence ${if plain { "`$s`" } else { quoted(s) }} in string"
+}
+
+/// Whether the text has something after the first value. As in Go, a bracket that
+/// ends an array or object does not count.
+priv fn has_more(text: [u8], tree: JsonTree) -> bool {
+    let at = skip_space(text, tree.end)
+    at < text.len() && text[at] != ']' && text[at] != '}'
+}
+
+/// Writes a string as Go does by default, so that it is also safe in HTML and in
+/// JavaScript.
+priv fn write_json_string(mut out: str, s: str) {
+    out.push("\"")
+    let bytes: [u8] = s
+    // The start of the text that is not written yet.
+    let from: u64 = 0
+    for at in 0..bytes.len() {
+        let c = bytes[at]
+        if c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' && c != 0xE2 { continue }
+        let width: u64 = 1
+        // The bytes of U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+        if c == 0xE2 {
+            if bytes[at + 1] != 0x80 || bytes[at + 2] != 0xA8 && bytes[at + 2] != 0xA9 { continue }
+            width = 3
+        }
+        out.push(s[from..at])
+        from = at + width
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            8 => out.push("\\b"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            12 => out.push("\\f"),
+            13 => out.push("\\r"),
+            0xE2 => out.push(if bytes[at + 2] == 0xA8 { "\\u2028" } else { "\\u2029" }),
+            _ => { out.push("\\u"); std.text.push_hex_u64(mut out, c.to_u64(), 4) },
+        }
+    }
+    out.push(s[from..])
+    out.push("\"")
+}

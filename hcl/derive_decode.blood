@@ -132,7 +132,7 @@ priv fn has_type_parameter(s: std.meta.Schema, start: std.meta.Ty) -> bool {
 /// of the struct for each block, and whether there can be only one block.
 priv struct BlockShape { read: str, item: std.meta.Ty, only_first: bool, own: bool }
 
-priv fn block_shape(s: std.meta.Schema, f: std.meta.Field) -> BlockShape fails { std.meta.Refused } {
+priv fn block_shape(s: std.meta.Schema, f: std.meta.Field) -> BlockShape {
     let shape = BlockShape { read: "hcl.block_field", item: f.ty, only_first: true, own: false }
     if std.meta.instance_item(s, f.ty, "std.Vec") is .Some(item) {
         shape = BlockShape { read: "hcl.blocks_field", item, only_first: false, own: false }
@@ -237,7 +237,7 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
             let key = std.meta.str_lit(mut b, name)
             let has_default = std.meta.bool_lit(mut b, !is_required)
             let inner = std.meta.instance_item(s, ty, "std.Option")
-            let shape: Option<BlockShape> = if kind == "block" { .Some(block_shape(s, f)?) } else { .None }
+            let shape: Option<BlockShape> = if kind == "block" { .Some(block_shape(s, f)) } else { .None }
             let own = if shape is .Some(b) { b.own } else { false }
             if !own && cty.holds_target(s, ty) { fail refuse(f.name, "the field contains `${target.name}` again. A struct can contain itself only as blocks of the type `Vec<${target.name}>` or `Option<Box<${target.name}>>`") }
             let read = if kind == "attribute" {

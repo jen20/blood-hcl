@@ -46,7 +46,7 @@ test "a struct can contain itself" {
 /// The messages of the diagnostics in their order, each after its line.
 priv fn messages(d: Diagnostics) -> Vec<str> { ["${if x.subject is .Some(r) { r.start.line } else { 0 }}: ${x.summary}: ${x.detail}" for x in d.items] }
 
-@derive(Decode)
+@derive(Decode, Copy)
 priv struct Bounds { least: i64, most: Option<u8> }
 
 @derive(Decode)
@@ -99,7 +99,7 @@ test "a diagnostic of a decode does not show a value with marks" {
     }
 }
 
-@derive(Decode)
+@derive(Decode, Copy)
 priv struct Kept { @hcl.Decode(body) all: KeptBody, @hcl.Decode(remain) rest: KeptBody, a: i64 }
 
 test "a struct can keep bodies of any kind" {

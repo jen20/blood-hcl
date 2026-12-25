@@ -37,6 +37,7 @@ pub struct StructDecoder {
 }
 
 /// The error of [[Decode.from_body]]. The decoder has the diagnostics.
+@derive(Copy)
 pub struct NoStruct {}
 
 /// A body that a struct keeps for later, in the place of the body itself.

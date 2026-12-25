@@ -36,7 +36,7 @@ priv struct Attributes { @hcl.Decode(block, name: "b") all: Vec<Attributes>, @hc
 @derive(hcl.Decode)
 priv struct Deep { c: cty.Value, d: Option<hcl.Expression>, e: Option<hcl.Attribute> }
 
-@derive(hcl.Decode)
+@derive(hcl.Decode, Copy)
 priv struct Wrong { c: i64 }
 
 @derive(hcl.Decode)

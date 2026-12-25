@@ -397,3 +397,52 @@ test "a function that asks for something that does not exist gives an error" {
         assert found.items[0].summary == "Error in function call"
     }
 }
+
+/// Calls in levels of loops. The text of a level has no names from outside.
+priv fn call_levels(open: str, middle: str, close: str, levels: u64) -> str {
+    let out = ""
+    for _ in 0..levels { out.push(open) }
+    out.push(middle)
+    for _ in 0..levels { out.push(close) }
+    out
+}
+
+test "a loop in a body uses the arguments of its own call" {
+    // The inner loop of the body does not use `x`, so the evaluator keeps its
+    // result, but only for one call.
+    let functions = with_bodies([("keep", ["list", "n"], "[for x in list : x if [for y in list : y if y == n] != []]")])?
+    let e = parsed("[for n in [1, 9, 2, 9, 1] : keep([1, 2], n) == [1, 2] ]")?
+    let want = cty.Value.tuple([cty.Value.bool(b) for b in [true, false, true, false, true]])
+    assert e.value_with(EvalContext.new(), functions).get()? == want
+}
+
+test "a loop in a body does not use the results that its caller keeps" {
+    // The syntax trees of the bodies have different sizes, so in one of them the
+    // loop has the same number as the inner loop of the caller.
+    let list = "1"
+    for size in 2u64..12 {
+        list.push(", $size")
+        let functions = with_bodies([("those", ["n"], "[for y in [$list] : y if y == n]")])?
+        let e = parsed("[for i in [1, 99, 2, 99] : i if [for j in [1] : j if true] == [1] && those(i) != []]")?
+        assert e.value_with(EvalContext.new(), functions).get()? == cty.Value.tuple([cty.Value.number(cty.Number.from_i64(n)) for n in [1i64, 2]])
+    }
+}
+
+test "a loop in an argument uses the variables that the function adds" {
+    let e = parsed("[for x in [1, 9, 2, 9] : x if with(x, [for y in [1, 2] : y if y == it] != [])]")?
+    assert e.value_with(EvalContext.new(), with_bodies([])?).get()? == cty.Value.tuple([cty.Value.number(cty.Number.from_i64(n)) for n in [1i64, 2]])
+}
+
+test "calls in conditions of loops do not take exponential time" {
+    let functions = with_bodies([("same_body", ["x"], "x")])?
+    let one = cty.Value.tuple([cty.Value.number(cty.Number.from_i64(1))])
+    for levels in [20u64, 40, 60] {
+        for open in ["[for x in [1]: 1 if same(", "[for x in [1]: 1 if same_body(", "[for x in [1]: 1 if try(nope, ", "[for x in [1]: 1 if with(1, "] {
+            assert quick_value(parsed(call_levels(open, "[1]", ") == [1]]", levels))?, functions) == one
+        }
+        // All but the inner two conditions are false.
+        assert quick_value(parsed(call_levels("[for x in [1]: 1 if !can(", "[for x in [1]: 1 if nope]", ")]", levels))?, functions) == cty.Value.tuple([])
+    }
+    // A kept result keeps its errors after `can` takes them.
+    assert quick_value(parsed("[for x in [1]: 1 if !can([for x in [1]: 1 if nope])]")?, functions) == one
+}

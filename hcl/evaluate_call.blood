@@ -10,8 +10,9 @@ priv enum WaitingCall {
     /// The elements of the argument before `...`.
     Arguments(Vec<cty.Value>),
     /// The state of a function that asked for the value of an argument.
-    /// `has_variables` says if the scope has variables for that argument.
-    Outcome { state: CallState, has_variables: bool },
+    /// If the scope has variables for that argument, `around` is the number of
+    /// those around the call. See [[number_variables]].
+    Outcome { state: CallState, around: Option<u64> },
     /// The marks for the value of a body, and whether all its arguments are known.
     Body { marks: cty.Marks, is_known: bool },
 }
@@ -279,15 +280,18 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
     let .Some(call) = call_at(e, node) else { return }
     let written = written_count(call)
     let is_right = if F.signature(f, call.name, within) is .Some(rules) { is_for_expression(rules, index) } else { false }
-    let has_variables = variables.len() > 0
     if is_right && index < written {
-        if has_variables { add_variables(mut scope, move variables) }
-        ev.calls.push(WaitingCall.Outcome { state, has_variables })
+        let around: Option<u64> = .None
+        if variables.len() > 0 {
+            around = .Some(number_variables(mut ev.reuse, node, index, variables))
+            add_variables(mut scope, move variables)
+        }
+        ev.calls.push(WaitingCall.Outcome { state, around })
         steps.push(EvalStep.Resume(node))
         steps.push(EvalStep.Prepare(call.arguments[index]))
     } else if is_right && index - written < state.expanded.len() {
         let value = state.expanded[index - written].clone()
-        ev.calls.push(WaitingCall.Outcome { state, has_variables: false })
+        ev.calls.push(WaitingCall.Outcome { state, around: .None })
         ev.results.push(Found { value, problems: 0 })
         steps.push(EvalStep.Resume(node))
     } else {
@@ -298,8 +302,11 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
 /// Gives the value of an argument to the function that asked for it.
 priv fn resume_call<F: Functions>(mut ev: Evaluator, e: Expression, mut scope: Scope, mut steps: Vec<EvalStep>, f: F, node: u64, within: Option<u64>) -> Option<u64> from {} {
     let Found { value, problems } = pop_result(mut ev)
-    let .Some(.Outcome { state, has_variables }) = ev.calls.try_pop() else { return .None }
-    if has_variables { remove_variables(mut scope) }
+    let .Some(.Outcome { state, around }) = ev.calls.try_pop() else { return .None }
+    if around is .Some(n) {
+        ev.reuse.variables = n
+        remove_variables(mut scope)
+    }
     push_exact(mut state.outcomes, Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } })
     run_call<F>(mut ev, e, mut scope, mut steps, f, node, within, state)
 }

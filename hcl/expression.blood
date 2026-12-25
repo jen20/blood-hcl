@@ -200,11 +200,11 @@ priv fn variable_nodes(e: Expression, root: u64, mut budget: u64) -> Vec<u64> fr
     let work: Vec<SearchStep> = [SearchStep.Visit(root)]
     while (try work.pop()) is .Ok(step) {
         match step {
-            .Show => remove_variables(mut hidden),
+            .Show => leave_loop(mut hidden),
             .Hide(i) => if loop_names(e.nodes[i].kind) is .Some(names) {
                 let LoopNames { key, value } = move names
                 let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
-                enter_loop(mut hidden, move own, value, cty.Value.bool(true))
+                enter_loop(mut hidden, move own, value, cty.Value.bool(true), 0)
             },
             .Visit(i) => {
                 let is_variable = e.nodes[i].kind is .Variable { .. }

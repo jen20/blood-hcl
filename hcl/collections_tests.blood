@@ -31,35 +31,41 @@ priv fn copies_agree(e: Expression, ctx: EvalContext) -> bool fails { cty.TooMan
 
 priv fn copy_agrees(x: ExpressionView, ctx: EvalContext) -> bool fails { cty.TooManyDigits, cty.Error } { show_expression(x.to_expression(), ctx)? == show_expression_view(x, ctx)? }
 
-test "tuples, objects, for expressions and splats agree with Go" {
-    provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("hcl/testdata/collections.tsv")?
-        let root = EvalContext.of(fixture_variables(text)?)
-        let own: Map<str, cty.Value> = Map.new()
-        let _ = own.insert("half", value_of_program("n:0.5")?)
-        let _ = own.insert("inner", cty.Value.string("in"))
-        let ctx = root.child(move own)
-        let empty = EvalContext.new()
-        let rows: u64 = 0
-        let wrong: u64 = 0
-        for line in text.lines() {
-            let f = line.split("\t")
-            if f[0] == "variable" { continue }
-            let src = read_hex(f[2])?
-            let result = parse_expression(src, "f", read_pos(f[1]))
-            let shown = if f[0] == "alone" { show_expression(result.value, empty)? } else { show_expression(result.value, ctx)? }
-            let got = "${show_diagnostics(result.diagnostics)}\t$shown\t${show_static(result.value)?}"
-            let want = std.text.join(f[3..].to_vec(), "\t")
-            if !copies_agree(result.value, ctx)? { got.push(" copy") }
-            rows = rows + 1
-            if got != want {
-                wrong = wrong + 1
-                if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
-            }
+/// The number of rows in a file with results of Go, or none if a result here is
+/// different.
+priv fn rows_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.ElementsError, cty.TooManyDigits, cty.Error } {
+    let root = EvalContext.of(fixture_variables(text)?)
+    let own: Map<str, cty.Value> = Map.new()
+    let _ = own.insert("half", value_of_program("n:0.5")?)
+    let _ = own.insert("inner", cty.Value.string("in"))
+    let ctx = root.child(move own)
+    let empty = EvalContext.new()
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] == "variable" { continue }
+        let src = read_hex(f[2])?
+        let result = parse_expression(src, "f", read_pos(f[1]))
+        let shown = if f[0] == "alone" { show_expression(result.value, empty)? } else { show_expression(result.value, ctx)? }
+        let got = "${show_diagnostics(result.diagnostics)}\t$shown\t${show_static(result.value)?}"
+        let want = std.text.join(f[3..].to_vec(), "\t")
+        if !copies_agree(result.value, ctx)? { got.push(" copy") }
+        rows = rows + 1
+        if got != want {
+            wrong = wrong + 1
+            if wrong <= 12 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want $want\n  got  $got") }
         }
-        assert wrong == 0
-        assert rows > 6500
     }
+    if wrong == 0 { .Some(rows) } else { .None }
+}
+
+test "tuples, objects, for expressions and splats agree with Go" {
+    provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/collections.tsv")?)? ?? 0u64) > 6500 }
+}
+
+test "loops in the conditions of loops agree with Go" {
+    provide { std.sys.Host } { assert (rows_like_go(std.sys.Fs.read_text("hcl/testdata/loops.tsv")?)? ?? 0u64) > 1900 }
 }
 
 priv fn text_values(all: [str]) -> cty.Value { cty.Value.tuple([cty.Value.string(s) for s in all]) }
@@ -113,6 +119,48 @@ test "an error in splats of splats does not take exponential time" {
     for _ in 0..200 { source.push("[*]") }
     source.push(".a")
     assert parsed(source)?.value(EvalContext.new()).diagnostics.items.len() == 1
+}
+
+/// Loops in the conditions of loops. `open` starts a level. In it, `@` is the
+/// number of the level, and `#` is the number of the next one.
+priv fn levels_of(open: str, middle: str, close: str, levels: u64) -> str {
+    let out = ""
+    for i in 0..levels { out.push(open.replace("#", "${i + 1}").replace("@", "$i")) }
+    out.push(middle)
+    for _ in 0..levels { out.push(close) }
+    out
+}
+
+priv fn number_one() -> cty.Value { cty.Value.number(cty.Number.from_i64(1)) }
+
+test "a condition in a condition does not take exponential time" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("x0", number_one())
+    let ctx = EvalContext.of(move all)
+    let one = cty.Value.tuple([number_one()])
+    for levels in [20u64, 40, 1000] {
+        // The inner loops do not use the variables of the outer ones.
+        assert parsed(levels_of("[for x in [1]: 1 if ", "[1]", " == [1]]", levels))?.value(ctx).get()? == one
+        assert parsed(levels_of("[for x in [1, 2]: 1 if ", "[1]", " != []]", levels))?.value(ctx).get()? == cty.Value.tuple([number_one(), number_one()])
+        // Each condition uses the variables of two loops, or of one loop
+        // through the collection of the next one.
+        assert parsed(levels_of("[for x# in [1]: 1 if x# == x@ && ", "[1]", " == [1]]", levels))?.value(ctx).get()? == one
+        assert parsed(levels_of("[for x# in [x@]: 1 if x# == 1 && ", "[1]", " == [1]]", levels))?.value(ctx).get()? == one
+        // An operator drops the errors, so all loops go on.
+        assert parsed(levels_of("[for x in [1]: 1 if true || ", "nope", " == [1]]", levels))?.value(ctx).get()? == one
+        // The condition is in the value of another loop.
+        assert parsed(levels_of("[for x in [1]: 1 if [for y in [1]: ", "1", "] == [1]]", levels))?.value(ctx).diagnostics.items.len() == 0
+    }
+}
+
+test "a splat in the key of a splat does not take exponential time" {
+    let ctx = EvalContext.new()
+    for levels in [20u64, 40, 1000] {
+        assert parsed(levels_of("[[0]][*][", "nope", "]", levels))?.value(ctx).diagnostics.items.len() == levels
+        assert parsed(levels_of("([[0], [0]][*][", "0", "])[0]", levels))?.value(ctx).get()? == cty.Value.number(cty.Number.from_i64(0))
+        // Each element gives the diagnostics of the inner splat again.
+        assert parsed(levels_of("[[0], [0]][*][", "nope", "]", levels))?.value(ctx).diagnostics.items.len() > 10000
+    }
 }
 
 /// The same as `show_expression`, for a part of an expression.

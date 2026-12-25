@@ -43,6 +43,10 @@ namespace hcl
 /// `within` says where a call is: none for the expression that the caller of the
 /// evaluator gave, and otherwise the number of the body that has the call. So a
 /// body can have other functions than the expression that uses it.
+///
+/// A function must always give the same result for the same arguments. The
+/// evaluator can call it more than once for a part of the source, or use a result
+/// again without a call.
 pub trait Functions {
     /// The rules for the arguments of the function with this name, or none if
     /// there is no such function.

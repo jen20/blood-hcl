@@ -1,0 +1,293 @@
+/// The results that the evaluator uses again.
+///
+/// As in Go, a `for` expression evaluates its condition once without values, and
+/// then for each element. A splat evaluates the keys of its steps for each
+/// element, and once more after an error. If such a part has a loop with such a
+/// part, and so on, the time is exponential, also if the inner loops give the
+/// same results each time.
+///
+/// So the evaluator keeps the result of the first loop on the way into such a
+/// part. The result depends only on the variables of the loops around it that it
+/// uses. A number stands for the values of those variables in each loop. If all
+/// numbers are the same as before, the result is the same as before.
+///
+/// This is only for the outermost condition or splat and the nodes in it. After
+/// it, the evaluator drops the results.
+namespace hcl
+
+/// A loop that uses the variables of more loops than this does not keep its
+/// results. This limits the work for each loop.
+priv fn MOST_LOOPS_IN_KEY() -> u64 { 16 }
+
+/// Stands for an element without a value, in the check of a condition.
+priv fn ANY_ELEMENT() -> u64 { 0 }
+
+/// The kept results of an evaluation.
+priv struct Reuse {
+    /// What the evaluator can keep, or none before the first loop that needs it.
+    plan: Option<ReusePlan>,
+    /// The place of each result in `kept`. See [[reuse_key]].
+    places: Map<Vec<u64>, u64>,
+    /// A result is not here before the end of its evaluation.
+    kept: Vec<Option<Found>>,
+    /// The number of the first element of each collection.
+    firsts: Map<Vec<u64>, u64>,
+    next_element: u64,
+    /// The number for the variables that functions such as the ones with
+    /// [[Answer.Evaluate]] added around the current node, or 0.
+    variables: u64,
+    /// The last variables for each argument, and their number.
+    added: Map<Vec<u64>, NumberedVariables>,
+    /// Whether the evaluator is in one of the outermost loops.
+    is_active: bool,
+}
+
+priv struct NumberedVariables { values: Map<str, cty.Value>, number: u64 }
+
+/// The nodes with results to keep.
+priv struct ReusePlan {
+    /// The outermost loops. The kept results are of use only in one of them.
+    outermost: Set<u64>,
+    /// For each loop, the open loops whose variables it uses, as places in
+    /// the list of open loops.
+    loops: Map<u64, Vec<u64>>,
+    /// The same, for the collection of each loop.
+    collections: Map<u64, Vec<u64>>,
+}
+
+priv fn no_reuse() -> Reuse { Reuse { plan: .None, places: Map.new(), kept: [], firsts: Map.new(), next_element: ANY_ELEMENT() + 1, variables: 0, added: Map.new(), is_active: false } }
+
+/// Adds the kept result of a node, if there is one. If not, this adds a step
+/// that keeps it if it is of use.
+priv fn reuse_result(mut ev: Evaluator, e: Expression, root: u64, scope: Scope, node: u64, mut steps: Vec<EvalStep>) -> bool {
+    match e.nodes[node].kind {
+        .For { condition, .. } => if ev.reuse.plan.is_none() && condition.is_none() { return false },
+        .Splat { .. } => (),
+        _ => return false,
+    }
+    if ev.reuse.plan.is_none() { ev.reuse.plan = .Some(plan_reuse(e, root)) }
+    let .Some(plan) = ev.reuse.plan else { return false }
+    if plan.outermost.contains(node) { ev.reuse.is_active = true; steps.push(EvalStep.Forget); return false }
+    let .Some(uses) = plan.loops.get_view(node) else { return false }
+    let key = reuse_key(node, uses.view_of(), scope, ev.reuse.variables, ev.quiet > 0)
+    if ev.reuse.places.lookup(key) is .Some(place) {
+        let .Some(found) = ev.reuse.kept[place] else { return false }
+        let again = Found { value: found.value.clone(), problems: found.problems }
+        ev.results.push(move again)
+        return true
+    }
+    let place = ev.reuse.kept.len()
+    ev.reuse.places.insert(move key, place)
+    ev.reuse.kept.push(.None)
+    steps.push(EvalStep.Keep { place })
+    false
+}
+
+priv fn keep_result(mut ev: Evaluator, place: u64) {
+    let last = ev.results.len() - 1
+    ev.problems.shared = std.num.max(ev.problems.shared, ev.results[last].problems)
+    ev.reuse.kept[place] = .Some(Found { value: ev.results[last].value.clone(), problems: ev.results[last].problems })
+}
+
+priv fn forget_results(mut r: Reuse) {
+    r.places = Map.new()
+    r.kept = []
+    r.firsts = Map.new()
+    r.added = Map.new()
+    r.is_active = false
+}
+
+/// Notes that a function adds variables for the evaluation of its argument
+/// `index`, and gives the number for the variables around the call. The plan
+/// does not know these variables, so each result in the argument depends on all
+/// of them. If they are the same as the last time, they get the same number.
+priv fn number_variables(mut r: Reuse, call: u64, index: u64, values: Map<str, cty.Value>) -> u64 {
+    let around = r.variables
+    if r.is_active {
+        let key: Vec<u64> = [call, index, around]
+        if r.added.get_view(key) is .Some(last) { if last.values == values { r.variables = last.number; return around } }
+        r.added.insert(move key, NumberedVariables { values: values.clone(), number: r.next_element })
+    }
+    r.variables = r.next_element
+    r.next_element = r.next_element + 1
+    around
+}
+
+/// What the result of a node depends on: the numbers of the elements in the
+/// loops whose variables it uses, the number of the variables that a function
+/// added, and whether diagnostics count.
+priv fn reuse_key(node: u64, uses: [u64], scope: Scope, variables: u64, quiet: bool) -> Vec<u64> from {} {
+    let key: Vec<u64> = [node, if quiet { 1 } else { 0 }, variables]
+    for i in uses { key.push(scope.elements[scope.first_loop + i]) }
+    key
+}
+
+/// Numbers for the `count` elements of a collection, and gives the first one.
+/// Every kind of loop gives these numbers to [[enter_loop]]. If the evaluation
+/// of a collection must give the same value as before, the elements have the
+/// same numbers as before.
+priv fn element_numbers(mut r: Reuse, scope: Scope, collection: u64, count: u64, quiet: bool) -> u64 {
+    let first = r.next_element
+    let key: Option<Vec<u64>> = .None
+    if r.plan is .Some(plan) { if plan.collections.get_view(collection) is .Some(uses) { key = .Some(reuse_key(collection, uses.view_of(), scope, r.variables, quiet)) } }
+    if move key is .Some(k) {
+        if r.firsts.lookup(k) is .Some(before) { return before }
+        r.firsts.insert(move k, first)
+    }
+    r.next_element = first + count
+    first
+}
+
+/// A step of [[plan_reuse]].
+@derive(Copy)
+priv enum PlanStep {
+    /// `is_first` is true if there is no loop between this node and the
+    /// condition or the splat that it is in.
+    Visit { node: u64, is_first: bool },
+    /// The variables of a loop.
+    Enter(u64),
+    Leave,
+    /// A condition, or the expression for each element of a splat.
+    StartRepeated { is_splat: bool },
+    EndRepeated { node: u64, is_splat: bool },
+    /// A loop or a collection whose result can be the same as before.
+    StartUses,
+    EndUses { node: u64, is_collection: bool },
+}
+
+/// The loops whose variables a node uses.
+priv struct LoopUses {
+    /// The number of open loops around the node.
+    around: u64,
+    /// The places of these loops in the list of open loops. If there are too
+    /// many, these are the outer ones, because a node around this one can use
+    /// fewer.
+    places: Vec<u64>,
+    /// The number of open splats around the node, and whether the node uses the
+    /// element of the inner one.
+    splats: u64,
+    item: bool,
+}
+
+/// What the search in [[plan_reuse]] knows at the current node.
+priv struct PlanSearch {
+    plan: ReusePlan,
+    uses: Vec<LoopUses>,
+    /// The number of open conditions and splats around the node.
+    repeated: u64,
+    /// The number of those that are splats.
+    splats: u64,
+    /// The number of open loops around the outermost condition or splat. Their
+    /// variables do not change while the evaluator keeps results.
+    base: u64,
+    /// The number of nodes in `plan` before the outermost condition or splat.
+    before: u64,
+}
+
+priv fn empty_plan() -> ReusePlan { ReusePlan { outermost: Set.new(), loops: Map.new(), collections: Map.new() } }
+
+/// Finds the nodes in `root` whose results the evaluator can use again. The
+/// time is proportional to the number of nodes.
+priv fn plan_reuse(e: Expression, root: u64) -> ReusePlan from {} {
+    let no_context = EvalContext.new()
+    // The names count here, and not the values.
+    let loops = new_scope(no_context)
+    let s = PlanSearch { plan: empty_plan(), uses: [], repeated: 0, splats: 0, base: 0, before: 0 }
+    let inside: Vec<u64> = []
+    let work: Vec<PlanStep> = [PlanStep.Visit { node: root, is_first: false }]
+    while (try work.pop()) is .Ok(step) {
+        match step {
+            .Visit { node, is_first } => plan_node(mut s, e, loops, node, is_first, mut inside, mut work),
+            .Enter(node) => if loop_names(e.nodes[node].kind) is .Some(names) {
+                let LoopNames { key, value } = move names
+                let own: Option<(str, cty.Value)> = if move key is .Some(k) { .Some((k, cty.Value.bool(true))) } else { .None }
+                enter_loop(mut loops, move own, value, cty.Value.bool(true), ANY_ELEMENT())
+            },
+            .Leave => leave_loop(mut loops),
+            .StartRepeated { is_splat } => {
+                if s.repeated == 0 {
+                    // The variables of the outermost `for` itself do change.
+                    s.base = loops.elements.len() - if is_splat { 0 } else { 1 }
+                    s.before = s.plan.loops.len() + s.plan.collections.len()
+                }
+                s.repeated = s.repeated + 1
+                if is_splat { s.splats = s.splats + 1 }
+            },
+            .EndRepeated { node, is_splat } => {
+                s.repeated = s.repeated - 1
+                if is_splat { s.splats = s.splats - 1 }
+                if s.repeated == 0 && s.plan.loops.len() + s.plan.collections.len() > s.before { let _ = s.plan.outermost.insert(node) }
+            },
+            .StartUses => s.uses.push(LoopUses { around: loops.elements.len(), places: [], splats: s.splats, item: false }),
+            .EndUses { node, is_collection } => end_uses(mut s, node, is_collection),
+        }
+    }
+    std.mem.replace(mut s.plan, empty_plan())
+}
+
+/// Adds the steps for the nodes in a node. The last one runs first.
+priv fn plan_node(mut s: PlanSearch, e: Expression, loops: Scope, node: u64, is_first: bool, mut inside: Vec<u64>, mut work: Vec<PlanStep>) {
+    let kind = e.nodes[node].kind
+    if kind is .Variable { name, .. } {
+        if loops.latest.lookup_str(name) is .Some(place) { add_use(mut s, place) }
+        return
+    }
+    if kind is .Item { use_item(mut s, s.splats); return }
+    let is_splat = kind is .Splat { .. }
+    let has_results = is_splat || kind is .For { .. }
+    let is_loop = loop_names(kind).is_some()
+    let again = repeated_part(kind)
+    let is_kept = has_results && is_first
+    if is_kept { work.push(PlanStep.EndUses { node, is_collection: false }) }
+    if is_loop { work.push(PlanStep.Leave) }
+    children(kind, mut inside)
+    while (try inside.pop()) is .Ok(c) {
+        let is_collection = is_loop && inside.len() == 0
+        let is_again = again == .Some(c)
+        if is_collection { work.push(PlanStep.Enter(node)) }
+        if is_again { work.push(PlanStep.EndRepeated { node, is_splat }) }
+        if is_collection && s.repeated > 0 { work.push(PlanStep.EndUses { node: c, is_collection }) }
+        work.push(PlanStep.Visit { node: c, is_first: is_again || is_first && !has_results })
+        if is_collection && s.repeated > 0 { work.push(PlanStep.StartUses) }
+        if is_again { work.push(PlanStep.StartRepeated { is_splat }) }
+    }
+    if is_kept { work.push(PlanStep.StartUses) }
+}
+
+/// The part of a loop that the evaluator can evaluate again with the same
+/// variables around the loop, or none.
+priv fn repeated_part(kind: NodeKind) -> Option<u64> {
+    match kind { .For { condition, .. } => condition, .Splat { each, .. } => .Some(each), _ => .None }
+}
+
+/// Adds a loop to those that the current node uses.
+priv fn add_use(mut s: PlanSearch, place: u64) {
+    if s.uses.len() == 0 || place < s.base { return }
+    let top = s.uses.len() - 1
+    if place >= s.uses[top].around || s.uses[top].places.contains(place) { return }
+    s.uses[top].places.push(place)
+    if s.uses[top].places.len() <= MOST_LOOPS_IN_KEY() + 1 { return }
+    // Drops the inner one.
+    let last: u64 = 0
+    for i in 0..s.uses[top].places.len() { if s.uses[top].places[i] > s.uses[top].places[last] { last = i } }
+    if s.uses[top].places.try_pop() is .Some(end) { if last < s.uses[top].places.len() { s.uses[top].places[last] = end } }
+}
+
+/// Notes that the current node uses the element of an open splat.
+priv fn use_item(mut s: PlanSearch, splat: u64) {
+    if s.uses.len() == 0 { return }
+    let top = s.uses.len() - 1
+    if s.uses[top].splats == splat { s.uses[top].item = true }
+}
+
+/// Adds the node to the plan, if its result can be the same as before. If it
+/// uses the element of a splat or all loops around it, it has other values each
+/// time.
+priv fn end_uses(mut s: PlanSearch, node: u64, is_collection: bool) {
+    let .Some(own) = s.uses.try_pop() else { return }
+    for place in own.places { add_use(mut s, place) }
+    if own.item { use_item(mut s, own.splats); return }
+    if own.places.len() > MOST_LOOPS_IN_KEY() || s.splats == 0 && own.places.len() == own.around - s.base { return }
+    let LoopUses { places, .. } = move own
+    if is_collection { s.plan.collections.insert(node, move places) } else { s.plan.loops.insert(node, move places) }
+}

@@ -2,14 +2,15 @@
 /// and evaluate.
 namespace depth.hcl_collections
 
-priv const CHECKS: [str; 59] = [
+priv const CHECKS: [str; 68] = [
     "source_tuples", "source_objects", "source_keys", "source_mixed", "source_index", "source_in_body",
     "for_collection", "for_value", "for_object", "for_key", "for_condition", "for_group", "for_names", "for_same_name", "for_lookup", "for_errors", "for_unknown",
-    "splat_full", "splat_empty", "splat_error", "splat_unknown", "splat_attribute", "splat_steps", "splat_key", "splat_list",
+    "condition_alone", "condition_neighbor", "condition_dropped", "condition_collection", "condition_value", "condition_error",
+    "splat_full", "splat_empty", "splat_error", "splat_unknown", "splat_attribute", "splat_steps", "splat_key", "splat_key_error", "splat_list",
     "bad_tuples", "bad_objects", "bad_for", "bad_for_value", "bad_splats", "bad_separators", "bad_keys",
     "static_elements", "static_pairs", "static_pattern", "static_copy", "static_traversal", "static_errors",
     "value_object", "value_map", "value_list", "value_tuple", "value_set", "value_marked", "value_unknown", "value_unknown_tuple", "value_null", "value_key", "value_condition", "value_mismatch", "value_in_scope", "value_error",
-    "wide_tuple", "wide_object", "wide_for", "wide_groups", "wide_splat", "wide_errors", "wide_parts",
+    "wide_tuple", "wide_object", "wide_for", "wide_groups", "wide_splat", "wide_errors", "wide_parts", "wide_condition", "wide_conditions",
 ]
 
 priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
@@ -130,6 +131,25 @@ priv fn check_for(name: str, n: u64) -> bool {
     errors + more == 0 && !v.is_known() && !w.is_known()
 }
 
+/// Conditions in conditions, for collections with elements. An evaluation of
+/// each condition for each evaluation of the outer one would never end.
+priv fn check_condition(name: str, n: u64) -> bool {
+    let zero = cty.Value.tuple([number(0)])
+    if name == "condition_alone" { return gives(nested("[for x in l: 0 if ", "[0]", " == [0]]", n), zero) }
+    if name == "condition_dropped" { return gives(nested("[for x in l: 0 if true || ", "nope", " == [0]]", n), zero) }
+    if name == "condition_collection" { return gives(nested("[for x in l: 0 if [0] == [for y in ", "l", ": y]]", n), zero) }
+    if name == "condition_value" { return gives(nested("[for x in l: 0 if [] != ", nested_text("[for y in l: ", "y", "]", n), "]", 1), zero) }
+    if name == "condition_error" { return fails(nested("[for x in l: 0 if ", "nope", "]", n), 1) }
+    // Each condition uses its own variable and that of the loop around it.
+    let src: Vec<u8> = []
+    for i in 0..n { src.push_str("[for v$i in l: 0 if v$i == ${if i == 0 { "0" } else { "v${i - 1}" }} && ") }
+    src.push_str("[0]")
+    for _ in 0..n { src.push_str(" == [0]]") }
+    gives(src, zero)
+}
+
+priv fn nested_text(open: str, middle: str, close: str, depth: u64) -> str { std.text.from_utf8_lossy(nested(open, middle, close, depth)) }
+
 priv fn chain(start: str, step: str, end: str, n: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_str(start)
@@ -145,6 +165,7 @@ priv fn check_splat(name: str, n: u64) -> bool {
     if name == "splat_unknown" { return gives(chain("un", "[*]", "", n), cty.Value.unknown(.Dynamic)) && fails(chain("ul", "[*]", "", n), 0) && fails(chain("un", "[*]", ".a", n), 1) }
     if name == "splat_attribute" { return gives(nested("(", "one", ".*)[0]", n), number(1)) }
     if name == "splat_steps" { return gives(chain("ll", "[*]", "", 1), cty.Value.list([list_of_one(number(0))]) ?? number(0)) && fails(chain("[one][*]", "[0]", "", n), 1) && fails(chain("one.*", ".a", "", n), 1) }
+    if name == "splat_key_error" { return fails(nested("ll[*][", "nope", "]", n), n) }
     if name == "splat_key" { return gives(nested("(ll[*][", "0", "])[0]", n), number(0)) }
     fails(chain("l", "[*]", "", n), 0)
 }
@@ -279,6 +300,10 @@ priv fn check_wide(name: str, levels: u64) -> bool {
         let (v, errors) = value_of(chain("[", "one, {}, ", "]", n), variables())
         return errors == 0 && (v.count() ?? 0) == 2 * n
     }
+    if name == "wide_conditions" {
+        let (v, errors) = value_of(chain("[", "[for x in l: 0 if [for y in l: y] == [0]], ", "]", n), variables())
+        return errors == 0 && (v.count() ?? 0) == n
+    }
     if name == "wide_object" || name == "wide_parts" {
         let src: Vec<u8> = []
         src.push_str("{")
@@ -296,10 +321,10 @@ priv fn check_wide(name: str, levels: u64) -> bool {
     let elements = Vec.with_capacity<cty.Value>(n)
     for i in 0..n { elements.push(cty.Value.object([("name", cty.Value.string("n$i")), ("rest", number(i.to_i64() % 10))])) }
     let all = cty.Value.list(move elements) ?? { return false }
-    let src = if name == "wide_for" { "[for i, x in v: x.name if x.rest != 3]" } else if name == "wide_groups" { "{for x in {for i, x in v: x.name => x}: x.rest => x.name...}" } else if name == "wide_splat" { "v[*].name" } else { "[for x in v: x.nome]" }
+    let src = if name == "wide_for" { "[for i, x in v: x.name if x.rest != 3]" } else if name == "wide_groups" { "{for x in {for i, x in v: x.name => x}: x.rest => x.name...}" } else if name == "wide_condition" { "[for i, x in v: i if [for y in l: 0 if x.rest == 3 && [for z in l: 0 if y == 0] == [0]] == [0]]" } else if name == "wide_splat" { "v[*].name" } else { "[for x in v: x.nome]" }
     let (v, errors) = with(src, all)
     if name == "wide_errors" { return errors == n }
-    let want = if name == "wide_for" { n - n / 10 } else if name == "wide_groups" { 10 } else { n }
+    let want = if name == "wide_for" { n - n / 10 } else if name == "wide_groups" { 10 } else if name == "wide_condition" { n / 10 } else { n }
     errors == 0 && (v.count() ?? 0) == want
 }
 
@@ -307,6 +332,7 @@ priv fn check(name: str, n: u64) -> bool {
     if name.starts_with("wide_") { return check_wide(name, n) }
     if name.starts_with("source_") { return check_source(name, n) }
     if name.starts_with("for_") { return check_for(name, n) }
+    if name.starts_with("condition_") { return check_condition(name, n) }
     if name.starts_with("splat_") { return check_splat(name, n) }
     if name.starts_with("bad_") { return check_bad(name, n) }
     if name.starts_with("static_") { return check_static(name, n) }

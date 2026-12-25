@@ -30,6 +30,10 @@ priv enum EvalStep {
     StartSplat { node: u64 },
     /// Goes on with a splat after the evaluation for an element.
     Splat { node: u64 },
+    /// Keeps the last result for the next evaluation of the same node.
+    Keep { place: u64 },
+    /// Drops the results that the evaluator kept.
+    Forget,
 }
 
 /// What the evaluation of the nodes shares.
@@ -53,6 +57,10 @@ priv struct Evaluator {
     /// The number of open splats whose diagnostics do not count. A diagnostic
     /// then needs no variables.
     quiet: u64,
+    reuse: Reuse,
+    /// The kept results of the callers of the current body. A result is only of
+    /// use in one call, because the parameters do not change there.
+    callers_reuse: Vec<Reuse>,
 }
 
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
@@ -87,21 +95,22 @@ pub fn ExpressionView.value_with<F: Functions>(move v: ExpressionView, ctx: Eval
 /// The code that the evaluator goes back to after the body of a function.
 /// `call` is the call of that function.
 @derive(Copy)
-priv struct Caller { e: view Expression, context: view EvalContext, first: u64, within: Option<u64>, call: u64 }
+priv struct Caller { e: view Expression, root: u64, context: view EvalContext, first: u64, first_loop: u64, within: Option<u64>, call: u64 }
 
 priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [] }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, fors: [], splats: [], items: [], quiet: 0 }
+    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [] }
     let no_variables = EvalContext.new()
     let scope = new_scope(ctx)
     let callers: Vec<Caller> = []
     let e: view Expression = root.tree
+    let top = root.node
     let within: Option<u64> = .None
     let steps: Vec<EvalStep> = [EvalStep.Prepare(root.node)]
     while (try steps.pop()) is .Ok(step) {
         let body: Option<u64> = .None
         let call: u64 = 0
         match step {
-            .Prepare(node) => if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, e, scope, mut steps, f, node, within) } else {
+            .Prepare(node) => if reuse_result(mut ev, e, top, scope, node, mut steps) { continue } else if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, e, scope, mut steps, f, node, within) } else {
                 steps.push(step_after(e.nodes[node].kind, node))
                 prepare(e, node, mut steps)
             },
@@ -113,28 +122,36 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
             .Call(node) => { call = node; body = apply_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
             .Resume(node) => { call = node; body = resume_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
             .Leave(node) => {
-                let Caller { e: e2, context, first, within: within2, .. } = callers.pop() ?? { break }
+                let Caller { e: e2, root: top2, context, first, first_loop, within: within2, .. } = callers.pop() ?? { break }
                 e = e2
+                top = top2
+                ev.reuse = ev.callers_reuse.pop() ?? no_reuse()
                 within = within2
                 scope.context = context
                 scope.first = first
+                scope.first_loop = first_loop
                 leave_body(mut ev, e, mut scope, node)
             },
             .For { node, stage } => step_for(mut ev, mut scope, e, node, stage, mut steps),
             .StartSplat { node } => start_splat_loop(mut ev, e, scope, node, mut steps),
             .Splat { node } => step_splat(mut ev, e, node, mut steps),
+            .Keep { place } => keep_result(mut ev, place),
+            .Forget => forget_results(mut ev.reuse),
         }
         let .Some(id) = body else { continue }
         // The caller made sure that the function has this body.
         let .Some(entered) = F.body(f, id) else { continue }
-        callers.push(Caller { e, context: scope.context, first: scope.first, within, call })
+        callers.push(Caller { e, root: top, context: scope.context, first: scope.first, first_loop: scope.first_loop, within, call })
         if callers.len() > MAX_ACTIVE_CALLS { return too_many_calls(callers[0].e, callers[0].call, e, call) }
         steps.push(EvalStep.Leave(call))
         steps.push(EvalStep.Prepare(entered.expression.node))
+        ev.callers_reuse.push(std.mem.replace(mut ev.reuse, no_reuse()))
         e = entered.expression.tree
+        top = entered.expression.node
         within = .Some(id)
         scope.context = if entered.variables is .Some(c) { c } else { no_variables }
         scope.first = scope.added.len() - 1
+        scope.first_loop = scope.elements.len()
     }
     let Found { value, problems } = pop_result(mut ev)
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
@@ -253,7 +270,13 @@ priv fn summary_of(move v: cty.ValueView) -> ValueSummary from {} {
 /// Many nodes add their diagnostics to those of their operands, and others drop
 /// them. So a list of diagnostics is only a number, and two lists make a new one
 /// in constant time. The number 0 is the empty list, and `n` is the item `n - 1`.
-priv struct Problems { items: Vec<ProblemItem> }
+priv struct Problems {
+    items: Vec<ProblemItem>,
+    /// The largest number of a list in a kept result. The lists up to this one
+    /// can occur again, so nothing can move their items out. A list has only
+    /// smaller lists in it.
+    shared: u64,
+}
 
 priv enum ProblemItem { One(Diagnostic), Two { first: u64, second: u64 } }
 
@@ -274,12 +297,30 @@ priv fn add_problem(mut p: Problems, first: u64, move d: Diagnostic) -> u64 {
     join_problems(mut p, first, second)
 }
 
+/// The most items that a list gives more than once. A loop that uses a result
+/// again gives its diagnostics again. For loops in loops, the number of times
+/// can grow exponentially.
+priv fn MOST_REPEATS() -> u64 { 100000 }
+
 /// Takes the diagnostics of a list out, in order.
 priv fn take_problems(mut p: Problems, list: u64) -> Vec<Diagnostic> from {} {
     let out: Vec<Diagnostic> = []
     let work: Vec<u64> = [list]
+    let seen: Set<u64> = Set.new()
+    let repeats = MOST_REPEATS()
     while (try work.pop()) is .Ok(n) {
         if n == 0 { continue }
+        if n <= p.shared {
+            if !seen.insert(n) {
+                if repeats == 0 { continue }
+                repeats = repeats - 1
+            }
+            match p.items[n - 1] {
+                .One(d) => out.push(d.clone()),
+                .Two { first, second } => { work.push(second); work.push(first) },
+            }
+            continue
+        }
         match move std.mem.replace(mut p.items[n - 1], .Two { first: 0, second: 0 }) {
             .One(d) => out.push(d),
             .Two { first, second } => { work.push(second); work.push(first) },

@@ -1,9 +1,9 @@
 /// Function calls: parse, ask and evaluate.
 namespace depth.hcl_calls
 
-priv const CHECKS: [str; 30] = [
+priv const CHECKS: [str; 32] = [
     "values", "add", "bodies", "body_chain", "try_good", "try_next", "try_bad", "can", "with", "with_errors", "conversion_errors", "unknown_errors", "expansion",
-    "wide_arguments", "wide_expansion", "wide_calls", "unclosed", "bad_separators", "long_name", "in_tuples", "in_loops", "in_splats", "questions", "variables", "recursion",
+    "wide_arguments", "wide_expansion", "wide_calls", "unclosed", "bad_separators", "long_name", "in_tuples", "in_loops", "in_splats", "in_conditions", "with_conditions", "questions", "variables", "recursion",
     "value_list", "value_map", "value_object", "value_tuple", "value_marked",
 ]
 
@@ -238,6 +238,9 @@ priv fn check(name: str, n: u64) -> bool {
     if name == "in_tuples" { return gives(nested("same([id({ a = ", "one", " })])[0].a", n), none, number(1)) }
     if name == "in_loops" { return gives(nested("[for x in [one] : id(", "add(x, one)", ")][0]", n), none, number(2)) && gives(nested("[for x in same([", "one", "]) : try(nope, x)][0]", n), none, number(1)) }
     if name == "in_splats" { return gives(nested("([[0]][*][id(", "0", ")])[0]", n), none, number(0)) && gives(nested("(same([[", "one", "]])[*][0])[0]", n), none, number(1)) }
+    if name == "in_conditions" { return gives(nested("[for x in [0] : 0 if id(", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) }
+    // `can` takes the errors of a result that the evaluator keeps.
+    if name == "with_conditions" { return gives(nested("[for x in [0] : 0 if with(one, ", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) && gives(nested("[for x in [0] : 0 if !can(", "nope", ")]", n), none, cty.Value.tuple(if n > 1 { [] } else { [number(0)] })) }
     if name == "questions" { return check_questions(n) ?? false }
     if name == "variables" { return parse(nested("f(one, ", "one", ")", n)).value.variables().len() == n + 1 }
     let found = evaluate(nested("again(", "one", ")", n), none).diagnostics.items

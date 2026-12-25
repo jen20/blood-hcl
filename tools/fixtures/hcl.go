@@ -33,6 +33,7 @@ func hclFixtures(dir string) error {
 		"expressions.tsv":                 hclExpressions,
 		"calls.tsv":                       hclCalls,
 		"collections.tsv":                 hclCollections,
+		"loops.tsv":                       hclLoops,
 		"blocks.tsv":                      hclBlocks,
 		"schemas.tsv":                     hclSchemas,
 		"ranges.tsv":                      hclRanges,

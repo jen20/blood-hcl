@@ -60,12 +60,16 @@ priv struct Scope {
     /// The first item of `added` that counts here. The ones before it belong to
     /// the callers of the function whose body this is.
     first: u64,
+    /// The number of the current element of each open loop, and the first of
+    /// these loops that counts here. See [[element_numbers]].
+    elements: Vec<u64>,
+    first_loop: u64,
 }
 
 /// Variables, and the values that `Scope.latest` had for their names before.
 priv struct AddedVariables { values: Map<str, cty.Value>, before: Vec<Option<u64>> }
 
-priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0 } }
+priv fn new_scope(context: EvalContext) -> Scope from { context } { Scope { context, added: [], latest: Map.new(), first: 0, elements: [], first_loop: 0 } }
 
 priv fn add_variables(mut s: Scope, move values: Map<str, cty.Value>) {
     let before = Vec.with_capacity<Option<u64>>(values.len())

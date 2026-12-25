@@ -2,13 +2,13 @@
 ///
 /// A loop does not make a child [[EvalContext]], because a context borrows its
 /// parent, and the evaluator cannot keep a list of such contexts. It adds the
-/// variables of each element to the [[Scope]], and removes them again with
-/// [[remove_variables]].
+/// variables of each element to the [[Scope]], and removes them again.
 namespace hcl
 
 /// Adds the variables for one element of a loop. A loop without a name for the
-/// key gives none. If both names are the same, only the value counts.
-priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value) {
+/// key gives none. If both names are the same, only the value counts. `element`
+/// stands for the values: see [[element_numbers]].
+priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: str, move value: cty.Value, element: u64) {
     let variables: Map<str, cty.Value> = Map.new()
     if move key is .Some(k) {
         let (key_name, key_value) = move k
@@ -16,4 +16,11 @@ priv fn enter_loop(mut scope: Scope, move key: Option<(str, cty.Value)>, name: s
     }
     variables.insert(name.clone(), move value)
     add_variables(mut scope, move variables)
+    scope.elements.push(element)
+}
+
+/// Removes the variables that [[enter_loop]] added last.
+priv fn leave_loop(mut scope: Scope) {
+    remove_variables(mut scope)
+    let _ = scope.elements.try_pop()
 }

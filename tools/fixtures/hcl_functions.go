@@ -167,6 +167,14 @@ function "late" {
   params = [x]
   result = try(x.a, broken(x), x)
 }
+function "keep" {
+  params = [list, n]
+  result = [for x in list : x if [for y in list : y if y == n] != []]
+}
+function "chosen" {
+  params = [list, n]
+  result = [list, list][*][[for y in [0, 1] : y if y == n][0]]
+}
 function "ns::one" {
   params = []
   result = 1
@@ -307,7 +315,10 @@ func hclCalls(w *bufio.Writer) error {
 		"nope(1) && f", "f && nope(1)", "f ? nope() : 1", "f ? fail() : 1", "l[add(0, 1)]", "l[add(0, s)]", "l[fail()]", "o[word(a)]", "n(1)", "add(n, n).a.b + s",
 		"pack([1, s], {a = 1})", "add([1, 2]...)", "add([]...)", "join({a = 1}...)", "[add(1, 2), nope(1), fail()]", "{a = add(1, 2), (join(s)) = 1}", "{join(s) = 1}", "{word(a) = word(b)}", "{(nope()) = 1}", "word([a])", "word({a = 1})", "[add(1, 2)", "add([1, 2)", "add({a = 1)", "add([1 2], 3)", "{a = add(1\n, 2)\nb = 1}", "[for x in l : x](1)",
 		"[for x in l : add(x, 1)]", "[for x in l : double(x)]", "[for x in l : broken(x)]", "[for x in l : try(nope, x)]", "[for x in l : try(x.a, nope)]", "[for x in l : with(x, it + x)]", "[for it in l : with(1, it)]", "[for it in l : with(1, [for it in ls : it])]", "with(1, [for x in l : it + x])", "with(1, [for it in l : it])", "with(1, [for x in l : itt])", "[for n in l : caller()]", "[for base in l : global(base)]", "[for x in l : pack(x, [for y in ls : pack(x, y)])]", "[for x in l : word(x)]", "[for x in pack(1, 2) : x if can(x + 1)]", "{for x in ls : join(x, x) => double(1)}", "{for x in ls : fail() => x}", "[for x in l : add(x...)]", "add([for x in l : x + 1]...)", "[for x in fail() : x]", "[for x in l : nope(x)]", "[for x in l : caller() + y]", "[for x in l : late(x)]", "try([for x in l : x.a], 1)", "can([for x in l : add(x, s)])",
-		"pack(1, 2)[*]", "pack(lo...)[*].a", "same(lo)[*].a", "same(lo).*.a", "same(lo)[*].z", "lo[*][word(a)]", "lo[*][join(s)]", "l[*][fail()]", "try(lo[*].z, lo[*].a)", "try(nope[*], l[*])", "can(lo[*].z)", "with(lo, it[*].a)", "late(lo)[*]", "pack(l[*]...)", "add(l[*]...)", "fail()[*]", "fail()[*].a", "word(a[*])", "with(1, l[*] == [it])", "lo[*][with(1, it)]", "[for x in lo : same(x)[*].a]", "u[*][add(1, s)]", "ul[*][double(s)]",
+		"pack(1, 2)[*]", "pack(lo...)[*].a", "same(lo)[*].a", "same(lo).*.a", "same(lo)[*].z", "lo[*][word(a)]", "lo[*][join(s)]", "l[*][fail()]", "try(lo[*].z, lo[*].a)", "try(nope[*], l[*])", "can(lo[*].z)", "with(lo, it[*].a)", "late(lo)[*]", "pack(l[*]...)", "add(l[*]...)", "fail()[*]", "fail()[*].a", "word(a[*])", "with(1, l[*] == [it])", "lo[*][with(1, it)]", "[for x in lo : same(x)[*].a]",
+		"[keep(l, 1), keep(l, 9), keep(l, 2)]", "[for i in [1, 9, 2, 9, 1] : keep(l, i)]", "[for i in [1, 9, 2] : i if keep(l, i) != []]", "[for i in [9, 1] : [for j in l : keep(l, i) if keep(l, j) != []]]", "[keep(l, 1), keep(ls, 1), keep(ls, s)]", "keep(keep(l, 1), 9)", "keep(l, keep(l, 9) == [] ? 1 : 9)", "keep(l, u)", "[keep(l, 1), keep(nope, 1), keep(l, s.a)]", "[for i in [0, 1, 0, 2] : chosen(l, i)]", "[l][*][chosen(l, 0) == chosen(l, 1) ? 0 : 1]", "[for i in [0, 1] : i if chosen(l, i)[0] == 1]", "[chosen(l, 5), chosen(l, 0)]", "try(chosen(l, 5), chosen(l, 1))",
+		"[for x in [1, 2, 3] : x if with(x, [for y in l : y if y == it] != [])]", "[for x in [1, 9, 2, 9] : x if with(x, [for y in l : y if y == it] != [])]", "[for x in [9, 1] : x if with(x, [for y in l : y if [for z in l : z if z == it] != []]) != []]", "[for x in [1, 9] : x if with(x, [for y in [it] : y if true]) == [1]]", "[for x in [1, 9] : x if with(x, with(3, [for y in l : y if y == it])) != []]", "[[1, 9]][*][with(1, [for y in l : 0 if y == it])[0]]", "[for x in [1, 2] : x if with(1, [for y in [1] : y if y == it]) != with(2, [for y in [1] : y if y == it])]", "[for x in l : with(x, [for y in l : y if [for z in l : z if z == it] != []])]", "[for x in [1, 2] : x if [with(1, [for y in [1, 2] : y if y == it]), with(2, [for y in [1, 2] : y if y == it])] == [[1], [2]]]", "[for x in [1] : x if with(1, with(2, [for y in [1, 2] : y if y == it])) == [2]]", "[for x in [1, 2] : x if [with(1, [for y in [it] : y if true]), with(2, [for y in [it] : y if true])] == [[1], [2]]]",
+		"[for x in [1, 2] : x if can([for y in [1] : y if nope])]", "[for x in [1, 2] : x if !can([for y in [1] : y if nope])]", "[for x in [1, 2] : x if try([for y in [1] : y if nope], [x]) == [x]]", "[for x in [1, 2] : try([for y in [1] : y if nope]) if true]", "[for x in [1, 2] : x if try([for y in [1] : nope if true])]", "[[0], [0]][*][try([[0]][*][nope], 0)]", "[[0], [0]][*][try([[0]][*][nope])]", "[for x in [1] : x if can([for y in [1] : y if can([for z in [1] : z if nope])])]", "u[*][add(1, s)]", "ul[*][double(s)]",
 	}
 	rnd := rand.New(rand.NewSource(13))
 	for range 2500 {

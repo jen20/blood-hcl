@@ -343,13 +343,7 @@ func containers(path string) error {
 
 	equal := func(a, b string) {
 		va, vb := valueOf(a), valueOf(b)
-		// Go visits attributes and map elements in a random order, and that can
-		// change the result. The row lists each result that Go gives.
-		seen := map[string]bool{}
-		for range 200 {
-			seen[programFor(va.Equals(vb))] = true
-		}
-		line("equal", a, b, strings.Join(slices.Sorted(maps.Keys(seen)), "|"), strconv.FormatBool(va.RawEquals(vb)))
+		line("equal", a, b, equalResults(va, vb), strconv.FormatBool(va.RawEquals(vb)))
 	}
 
 	values := []string{

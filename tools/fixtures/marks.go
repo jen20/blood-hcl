@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"fmt"
-	"maps"
 	"math/rand"
 	"os"
 	"slices"
@@ -163,12 +162,7 @@ func valueMarks(path string) error {
 	}
 	equal := func(a, b string) {
 		va, vb := valueOf(a), valueOf(b)
-		// As in containers.tsv, the row lists each result that Go gives.
-		seen := map[string]bool{}
-		for range 1000 {
-			seen[programFor(va.Equals(vb))] = true
-		}
-		line("equal", a, b, strings.Join(slices.Sorted(maps.Keys(seen)), "|"), strconv.FormatBool(va.RawEquals(vb)))
+		line("equal", a, b, equalResults(va, vb), strconv.FormatBool(va.RawEquals(vb)))
 	}
 
 	values := []string{

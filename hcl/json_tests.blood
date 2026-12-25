@@ -86,7 +86,7 @@ test "bodies in JSON agree with Go" {
         for line in std.sys.Fs.read_text("hcl/testdata/json_bodies.tsv")?.lines() {
             let f = line.split("\t")
             let src = read_hex(f[1])?
-            let got = show_json_body(src, read_pos(f[0]), json_schema(f[2]), json_schema(f[3]))
+            let got = show_json_body(src, read_pos(f[0]), json_schema(f[2]), json_schema(f[3])).replace("\n", "\u{240a}").replace("\r", "\u{240d}")
             let want = std.text.join(f[4..].to_vec(), "\t")
             rows = rows + 1
             if got != want {

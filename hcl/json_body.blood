@@ -41,12 +41,15 @@ pub fn parse_json_expression(src: [u8], filename: str, start: Pos) -> Outcome<Ex
 /// `resource.server[0]`. It is none if only the outermost one does.
 pub fn JsonBody.context_at(b: JsonBody, byte: u64) -> Option<str> from {} {
     let out = ""
+    let first = true
     let at: view JsonNode = b.node
     while json_part_at(at, byte) is .Some(i) {
         if at.data is .Object { members, .. } {
-            if out != "" { out.push(".") }
+            // As in Go, an empty name still has its dot, except at the start.
+            if !first { out.push(".") }
             out.push(members[i].name)
         } else { out.push("[$i]") }
+        first = false
         at = json_part(at, i)
     }
     if out == "" { .None } else { .Some(out) }

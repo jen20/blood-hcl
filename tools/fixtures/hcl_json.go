@@ -279,11 +279,11 @@ func hclJSONBodies(w *bufio.Writer) error {
 			return strings.Join(append(cells, diagnostics(diags), contentAttributes(attributes)), "\t")
 		})
 		if text != failed {
-			_, _ = fmt.Fprintln(w, strings.Join([]string{position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), first, second, jsonPlaces(text)}, "\t"))
+			_, _ = fmt.Fprintln(w, strings.Join([]string{position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), first, second, lineEnds.Replace(jsonPlaces(text))}, "\t"))
 		}
 	}
 	sources := []string{
-		"", "{}", "[]", "1", "null", "\"a\"", "[1]", "[{}]", "[[]]", "[{},1,{}]", "{} {}", "{", "[{\"a\":1},{\"a\":2}]", "[{\"a\":1},{\"b\":[{},{}]}]", "{\"a\":1,\"a\":2}", "{\"//\":1,\"a\":1}", "{\"b\":null}", "{\"b\":1}", "{\"b\":[]}", "{\"b\":[null]}", "{\"b\":[[{}]]}", "{\"b\":[{},{}]}", "{\"b\":[1,\"x\"]}", "{\"b\":{\"x\":{},\"y\":[{},{}]}}", "{\"b\":[{\"x\":{}},{\"x\":{\"a\":1}}]}", "{\"b\":{}}", "{\"b\":{\"x\":null}}", "{\"b\":{\"x\":{\"y\":{\"z\":{}}}}}",
+		"{\"\":{\"\":{\"a\":[1]}}}", "{\"a\":{\"\":[{}]}}", "", "{}", "[]", "1", "null", "\"a\"", "[1]", "[{}]", "[[]]", "[{},1,{}]", "{} {}", "{", "[{\"a\":1},{\"a\":2}]", "[{\"a\":1},{\"b\":[{},{}]}]", "{\"a\":1,\"a\":2}", "{\"//\":1,\"a\":1}", "{\"b\":null}", "{\"b\":1}", "{\"b\":[]}", "{\"b\":[null]}", "{\"b\":[[{}]]}", "{\"b\":[{},{}]}", "{\"b\":[1,\"x\"]}", "{\"b\":{\"x\":{},\"y\":[{},{}]}}", "{\"b\":[{\"x\":{}},{\"x\":{\"a\":1}}]}", "{\"b\":{}}", "{\"b\":{\"x\":null}}", "{\"b\":{\"x\":{\"y\":{\"z\":{}}}}}",
 		"{\"b\":{\"x\":[{\"y\":{}},1]}}", "{\"b\":{\"//\":1,\"x\":{}}}", "{\"b\":{},\"b\":{}}", "{\"aa\":1,\"B\":1}", "{\"a\":{\"a\":{}}}", "{\n  \"a\": 1,\n  \"b\": {\n    \"x\": {\n      \"a\": \"${n}\"\n    }\n  }\n}\n",
 	}
 	names := []string{"a", "a", "b", "b", "b", "c", "x", "d", "e", "//", "é", "aa"}
@@ -312,7 +312,7 @@ func hclJSONBodies(w *bufio.Writer) error {
 // hclJSONTexts writes the text of the diagnostics for JSON bodies.
 func hclJSONTexts(w *bufio.Writer) error {
 	rnd := rand.New(rand.NewSource(jsonSeeds[0]))
-	names := []string{"a", "b", "b", "b", "x", "é"}
+	names := []string{"a", "b", "b", "b", "x", "é", ""}
 	for i := range jsonRows {
 		source := "{\"b\":" + jsonSpace(rnd) + randomJSON(rnd, names, 2+rnd.Intn(3)) + "}"
 		if i%4 == 0 {

@@ -1,0 +1,22 @@
+/// What the programs in this folder share.
+///
+/// Each other file is one program: a namespace `depth.NAME` in `NAME.blood`,
+/// with a `main`. `run.sh` finds the files, so a new area is only a new file.
+namespace depth
+
+/// Runs one check of a program, and gives its exit code.
+///
+/// Without arguments, the program writes the names of its checks. Otherwise,
+/// the arguments are the name of a check and the depth. The code is 0 if the
+/// check passes and 1 if it gives a wrong result. A stack overflow stops the
+/// program with a different code.
+pub fn run(names: [str], check: (str, u64) -> bool) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        for name in names { std.sys.Stdio.write_out("$name\n") ?? { return 2 } }
+        return 0
+    }
+    let depth = std.num.parse_u64(args[1]) ?? { return 2 }
+    for name in names { if args[0] == name { return if check(name, depth) { 0 } else { 1 } } }
+    2
+}

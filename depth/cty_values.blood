@@ -1,0 +1,112 @@
+/// Types and values of cty: build, read, compare, copy and release.
+namespace depth.cty_values
+
+priv const CHECKS: [str; 12] = [
+    "type_build", "type_copy", "type_equal", "type_name", "type_optional", "value_build", "value_copy", "value_equal", "value_different",
+    "value_unknown", "value_read", "value_mixed",
+]
+
+/// A type with `depth` levels around `leaf`: lists, maps, tuples and objects.
+priv fn deep_type(depth: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..depth {
+        t = match i % 4 {
+            0 => cty.Type.List(move t),
+            1 => cty.Type.Map(move t),
+            2 => cty.Type.Tuple([.Bool, move t]),
+            _ => cty.Type.object([("a", .Bool), ("b", move t)]),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+priv fn deep_value(depth: u64, move leaf: cty.Value) -> Option<cty.Value> {
+    let v = move leaf
+    for i in 0..depth {
+        v = match i % 4 {
+            0 => cty.Value.list([move v]) ?? { return .None },
+            1 => cty.Value.map([("k", move v)]) ?? { return .None },
+            2 => cty.Value.tuple([cty.Value.bool(true), move v]),
+            _ => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+        }
+    }
+    .Some(move v)
+}
+
+/// Reads the last element at each level, down to the leaf.
+priv fn read_down(root: cty.Value, depth: u64) -> bool {
+    let zero = cty.Value.number(cty.Number.from_i64(0))
+    let one = cty.Value.number(cty.Number.from_i64(1))
+    let key = cty.Value.string("k")
+    let at = root.as_view()
+    let i = depth
+    while i > 0 {
+        i = i - 1
+        at = match i % 4 {
+            0 => at.index(zero) ?? { return false },
+            1 => at.index(key) ?? { return false },
+            2 => at.index(one) ?? { return false },
+            _ => at.attribute("b") ?? { return false },
+        }
+    }
+    (at.as_str() ?? { return false }) == "leaf"
+}
+
+priv fn check_type(name: str, depth: u64) -> bool {
+    let t = deep_type(depth, .String)
+    if name == "type_build" { return true }
+    if name == "type_copy" {
+        let copy = t.clone()
+        return copy.is_object() == t.is_object()
+    }
+    if name == "type_equal" { return t == deep_type(depth, .String) && t != deep_type(depth, .Number) }
+    if name == "type_name" {
+        let list = cty.Type.Bool
+        for _ in 0..depth { list = .List(move list) }
+        return list.name().len() == depth * 8 + 4 && list.constraint_name().len() == depth * 8 + 4
+    }
+    let optional = cty.Type.object_with_optional([("x", .Bool)], ["x"]) ?? { return false }
+    deep_type(depth, move optional).without_optional_attributes() == deep_type(depth, cty.Type.object([("x", .Bool)]))
+}
+
+priv fn check_value(name: str, depth: u64) -> bool {
+    let v = deep_value(depth, cty.Value.string("leaf")) ?? { return false }
+    if name == "value_build" { return true }
+    if name == "value_copy" {
+        let copy = v.clone()
+        return read_down(copy, depth) && read_down(v.as_view().to_value(), depth)
+    }
+    if name == "value_equal" {
+        let w = deep_value(depth, cty.Value.string("leaf")) ?? { return false }
+        return v == w && (v.equals(w).as_bool() ?? false)
+    }
+    if name == "value_different" {
+        let w = deep_value(depth, cty.Value.string("other")) ?? { return false }
+        let number = deep_value(depth, cty.Value.bool(true)) ?? { return false }
+        return v != w && !(v.equals(w).as_bool() ?? true) && v != number && !(v.equals(number).as_bool() ?? true)
+    }
+    if name == "value_unknown" {
+        // A deep unknown value, one of a dynamic type, and one with a deep type.
+        let w = deep_value(depth, cty.Value.unknown(.String)) ?? { return false }
+        let any = deep_value(depth, cty.Value.unknown(.Dynamic)) ?? { return false }
+        let whole = cty.Value.unknown(deep_type(depth, .String))
+        let other = cty.Value.unknown(deep_type(depth, .Bool))
+        return !v.equals(w).is_known() && !v.equals(any).is_known() && !v.equals(whole).is_known() && !(v.equals(other).as_bool() ?? true)
+    }
+    if name == "value_read" {
+        let last = (v.count() ?? { return false }) - 1
+        let key = v.key_at(last) ?? { return false }
+        let same = (v.value_at(last) ?? { return false }).equals(v.value_at(last) ?? { return false })
+        return (v.length() ?? { return false }).is_known() && !key.is_null() && (same.as_bool() ?? false) && read_down(v, depth)
+    }
+    // Deep values of different types cannot be the elements of one list.
+    let w = deep_value(depth, cty.Value.bool(true)) ?? { return false }
+    (try cty.Value.list([move v, move w])) is .Err(.Mixed { .. })
+}
+
+priv fn check(name: str, depth: u64) -> bool {
+    if name.starts_with("type_") { check_type(name, depth) } else { check_value(name, depth) }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

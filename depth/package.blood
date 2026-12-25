@@ -1,0 +1,2 @@
+/// Programs that run operations on deeply nested input. `run.sh` runs them.
+Package { name: "depth", deps: [Dep { name: "cty" }] }

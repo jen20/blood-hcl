@@ -37,7 +37,7 @@ Blood cannot store a function in a value. The caller implements a `Functions` tr
 
 A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
 
-A value is a type together with contents. The contents of an element hold no type, because the type of the collection gives it, as in Go. If each element held its type, a value with many levels would need space for the square of the number of levels. A borrowed element is a small pair of views: one of its type and one of its contents.
+A value is a type together with contents. The contents of an element hold no type, because the type of the collection gives it, as in Go. If each element held its type, a value with many levels would need space for the square of the number of levels. A borrowed element is a `ValueView`, a small pair of views: one of its type and one of its contents.
 
 `==` on two values is the raw equality of Go. `Value.equals` is the equality of the HCL language, and it can give an unknown bool.
 
@@ -75,7 +75,7 @@ A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage
 
 The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. Stage 4 must make sure that `regex` accepts deeply nested patterns safely.
 
-Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack.
+Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack. The compiler itself needs more stack than that, so these tests are not `test` blocks. They are the programs in `depth`, and `depth/run.sh` builds and runs them. Each area has its own file.
 
 ### Text
 

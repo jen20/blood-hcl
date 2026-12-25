@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements and operations of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations and walks of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -54,6 +54,17 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 
 - A `PathSet` compares the keys in paths with `==`, so a path with an unknown key is equal to the same path. In Go, a path with an unknown key matches no path, not even itself.
 - The paths come in the order in which they were added. The order in Go has no meaning.
+
+### Walks, transforms and paths
+
+- `Value.walk` takes a function that says whether to go into the value, to skip the values in it or to stop. There is no iterator such as `DeepValues` in Go.
+- `Value.walk` and the transforms lend the path of a value as a `WalkPath`. Use `WalkPath.to_path` to keep it. Such a copy of a path through nested sets holds a copy of the inner sets for each step.
+- `Value.transform` visits the attributes of an object in the order of their names. In Go, the order is random.
+- A transform that gives the elements of a list, map or set different types gives an error with the path of the collection. Go panics.
+- `Transformer.enter` says whether to keep a value or to replace it, so that a kept value needs no copy.
+- `Path.apply` lends the value at the end of the path, and adds the marks on the way to a set that the caller passes. As in Go, the result has no marks if it is not known whether a list or map has the key.
+- A step of a path with a null key gives an error, and an unknown index into a tuple gives an unknown value of the dynamic type. Go panics.
+- `Path.apply` accepts a value with marks in it as the key of a step into a set. Go panics.
 
 ### Refinements and ranges
 

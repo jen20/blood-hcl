@@ -1,8 +1,10 @@
 /// The evaluation of conditionals.
 namespace hcl
 
-/// The type of the result, and the type that each side converts to, if it does.
-priv struct Agreement { ty: cty.Type, yes: Option<cty.Conversion>, no: Option<cty.Conversion> }
+/// The type of the result. `unified` converts the result for true, with the
+/// place 0, and for false, with the place 1. Without it, a null without a type
+/// gets the type, and no other value needs a conversion.
+priv struct Agreement { ty: cty.Type, unified: Option<cty.Unified> }
 
 /// Finds a type for the results of both sides, or none if they do not fit
 /// together. The side that is not used also counts, so that the type does not
@@ -11,14 +13,11 @@ priv fn agree(yes: cty.Value, no: cty.Value) -> Option<Agreement> from {} {
     let a = yes.type_of()
     let b = no.type_of()
     // A null without a type gets the type of the other side.
-    if is_untyped_null(yes) { return .Some(Agreement { ty: b.to_owned(), yes: cty.Conversion.find(.Dynamic, b, .Unsafe), no: .None }) }
-    if is_untyped_null(no) { return .Some(Agreement { ty: a.to_owned(), yes: .None, no: cty.Conversion.find(.Dynamic, a, .Unsafe) }) }
-    if a is .Dynamic || b is .Dynamic { return .Some(Agreement { ty: .Dynamic, yes: .None, no: .None }) }
+    if is_untyped_null(yes) { return .Some(Agreement { ty: b.to_owned(), unified: .None }) }
+    if is_untyped_null(no) { return .Some(Agreement { ty: a.to_owned(), unified: .None }) }
+    if a is .Dynamic || b is .Dynamic { return .Some(Agreement { ty: .Dynamic, unified: .None }) }
     let .Some(found) = cty.Type.unify([a.to_owned(), b.to_owned()], .Unsafe) else { return .None }
-    let cty.Unified { ty, conversions } = move found
-    let second = conversions.pop() ?? .None
-    let first = conversions.pop() ?? .None
-    .Some(Agreement { ty, yes: first, no: second })
+    .Some(Agreement { ty: found.ty.clone(), unified: .Some(found) })
 }
 
 priv fn is_untyped_null(v: cty.Value) -> bool { v.type_of() is .Dynamic && v.is_null() && !v.as_view().is_marked() }
@@ -33,7 +32,7 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, no
         let problems = problem_about(mut ev, e, ctx, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
         return Found { value: cty.Value.unknown(.Dynamic), problems }
     }
-    let Agreement { ty, yes: yes_conversion, no: no_conversion } = move agreed
+    let Agreement { ty, unified } = move agreed
     if asked.is_null() {
         let found = problem_about(mut ev, e, ctx, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
         return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
@@ -54,9 +53,7 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, no
     let side = if is_yes { yes } else { no }
     let problems = join_problems(mut ev.problems, test_problems, if is_yes { yes_problems } else { no_problems })
     let result = if is_yes { move yes_bare } else { move no_bare }
-    let conversion = if is_yes { move yes_conversion } else { move no_conversion }
-    let .Some(c) = move conversion else { return Found { value: result.with_marks(marks), problems } }
-    let value = c.convert(result) catch {
+    let value = convert_result(unified, if is_yes { 0 } else { 1 }, result, ty) catch {
         err => {
             let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
             let found = problem_about(mut ev, e, ctx, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
@@ -65,6 +62,10 @@ priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, no
         }
     }
     Found { value: value.with_marks(marks), problems }
+}
+
+priv fn convert_result(unified: Option<cty.Unified>, place: u64, move v: cty.Value, ty: cty.Type) -> cty.Value from {} fails { cty.PathError } {
+    if unified is .Some(u) { u.convert(place, v)? } else { v.convert(ty)? }
 }
 
 /// What is known about the result if the condition is unknown. The values have

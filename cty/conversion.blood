@@ -63,15 +63,17 @@ pub fn Conversion.convert(c: Conversion, move v: Value) -> Value fails { PathErr
     let loose = c.allow == .Unsafe
     match c.route {
         .Unknown => Value.unknown(.Dynamic),
-        // Go converts the original value again in the second step, which can fail or
-        // panic. The first result can have real types in the place of dynamic ones.
-        .Through(first) => {
-            let between = convert_between(move v, c.from, first, loose)?
-            if between.ty == c.to { return between }
-            convert_with(move between, c.to, loose)?
-        },
+        .Through(first) => convert_through(move v, c.from, first, c.to, loose)?,
         .Direct => convert_between(move v, c.from, c.to, loose)?,
     }
+}
+
+/// Go converts the original value again in the second step, which can fail or
+/// panic. The first result can have real types in the place of dynamic ones.
+priv fn convert_through(move v: Value, from: Type, first: Type, to: Type, loose: bool) -> Value fails { PathError } {
+    let between = convert_between(move v, from, first, loose)?
+    if between.ty == to { return between }
+    convert_with(move between, to, loose)?
 }
 
 priv fn convert_between(move v: Value, from: Type, to: Type, loose: bool) -> Value fails { PathError } {
@@ -114,13 +116,60 @@ pub fn Value.convert(move v: Value, to: Type) -> Value fails { PathError } {
     convert_with(move v, to, true)?
 }
 
-/// A type that several types convert to.
+/// A type that several types convert to, and how each of them converts.
+///
+/// There can be many small types and one large unified type. So this holds the
+/// unified type once, and not in a [[Conversion]] for each of the types.
 @derive(Eq)
 pub struct Unified {
     pub ty: Type,
-    /// The conversion for each of the types, in their order. It is none if the
-    /// type is `ty` already.
-    pub conversions: Vec<Option<Conversion>>,
+    /// The types that were unified.
+    priv sources: Vec<Type>,
+    /// How each of them converts.
+    priv ways: Vec<Way>,
+    /// The type for [[Way.Through]].
+    priv first: Option<Type>,
+    priv allow: Allow,
+}
+
+/// The same as [[Route]], but without a type of its own.
+@derive(Copy, Eq)
+priv enum Way { Same, Direct, Through, Unknown }
+
+/// Whether the type at place `i` in the list for [[Type.unify]] differs from the
+/// unified type. If it does not, its values need no conversion.
+pub fn Unified.needs_conversion(u: Unified, i: u64) -> bool { u.ways[i] != .Same }
+
+/// The conversion for the type at place `i` in the list for [[Type.unify]]. It is
+/// none if the type is the unified type already.
+///
+/// The conversion has a copy of the unified type. For many types, use
+/// [[Unified.convert]], which makes no such copy.
+pub fn Unified.conversion(u: Unified, i: u64) -> Option<Conversion> {
+    let route: Route = match u.ways[i] {
+        .Same => { return .None },
+        .Direct => .Direct,
+        .Through => match u.first { .Some(first) => .Through(first.clone()), .None => .Direct },
+        .Unknown => .Unknown,
+    }
+    .Some(Conversion { from: u.sources[i].clone(), to: u.ty.clone(), allow: u.allow, route: move route })
+}
+
+/// Converts a value of the type at place `i` in the list for [[Type.unify]] to the
+/// unified type, as [[Conversion.convert]] does. A value that needs no conversion
+/// does not change.
+///
+/// Each result has a type of its own, as each value does. To put many values into
+/// one list, convert a tuple of them to a list of [[Type.Dynamic]]. That also
+/// unifies their types, and the list has the type only once.
+pub fn Unified.convert(u: Unified, i: u64, move v: Value) -> Value fails { PathError } {
+    let loose = u.allow == .Unsafe
+    match u.ways[i] {
+        .Same => v,
+        .Unknown => Value.unknown(.Dynamic),
+        .Through => convert_through(move v, u.sources[i], u.first ?? u.ty, u.ty, loose)?,
+        .Direct => convert_between(move v, u.sources[i], u.ty, loose)?,
+    }
 }
 
 /// Finds the most general type that all of the types convert to, or none if
@@ -136,19 +185,14 @@ pub fn Type.unify(types: [Type], allow: Allow) -> Option<Unified> {
     let ids = Vec.with_capacity<u64>(types.len())
     for t in types { ids.push(add_type(mut r.table, t)) }
     let .Unified { ty: id, how } = solve(mut r, .Unify { types: ids.clone(), loose: allow == .Unsafe }) else { return .None }
-    let ty = type_with_id(r.table, id)
-    let conversions = Vec.with_capacity<Option<Conversion>>(types.len())
-    for i in 0..types.len() {
-        if how is .Direct && ids[i] == id { conversions.push(.None); continue }
-        let route: Route = match how {
-            .Unknown => .Unknown,
-            .Direct => .Direct,
-            .Through(first) => {
-                if ids[i] == id { conversions.push(.None); continue }
-                if first == id || parts_of(node_of(r, ids[i])).is_none() { Route.Direct } else { Route.Through(type_with_id(r.table, first)) }
-            },
-        }
-        conversions.push(.Some(Conversion { from: types[i].clone(), to: ty.clone(), allow, route: move route }))
+    let first: Option<Type> = match how { .Through(first) => .Some(type_with_id(r.table, first)), _ => .None }
+    let ways = Vec.with_capacity<Way>(types.len())
+    for t in ids {
+        ways.push(match how {
+            .Unknown => Way.Unknown,
+            .Direct => if t == id { Way.Same } else { Way.Direct },
+            .Through(first) => if t == id { Way.Same } else if first == id || parts_of(node_of(r, t)).is_none() { Way.Direct } else { Way.Through },
+        })
     }
-    .Some(Unified { ty: move ty, conversions: move conversions })
+    .Some(Unified { ty: type_with_id(r.table, id), sources: types.to_vec(), ways: move ways, first: move first, allow })
 }

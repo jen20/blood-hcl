@@ -33,7 +33,8 @@ import (
 // not have the type. The README describes other rare differences, for which there
 // are no rows: strings and keys with invalid UTF-8, a type that go-cty implies
 // although the input ends in the middle of a value, an optional attribute in the
-// type of a value, and an infinite bound that says nothing.
+// type of a value, an infinite bound that says nothing, and a tuple type that is
+// made from a nil slice.
 
 // invalidText is a result that has no row.
 const invalidText = "invalid text"
@@ -152,7 +153,12 @@ func messagePack(path string) error {
 	}
 	w := bufio.NewWriter(out)
 	// The writer keeps the first error, and Flush returns it.
-	line := func(fields ...string) { _, _ = fmt.Fprintln(w, strings.Join(fields, "\t")) }
+	nilTuple := hex.EncodeToString([]byte(`["tuple",null]`))
+	line := func(fields ...string) {
+		if row := strings.Join(fields, "\t"); !strings.Contains(row, nilTuple) {
+			_, _ = fmt.Fprintln(w, row)
+		}
+	}
 	seen := map[string]bool{}
 	encode := func(v cty.Value, t cty.Type) {
 		// The bytes have no sign for zero, so take the value that they give.

@@ -10,9 +10,9 @@ readtype	s:"boo"	at : invalid primitive type name "boo"
 writetype	dynamic	"dynamic"
 readtype	s:"dynamic"	dynamic
 readtype	s:]"dynamic"	at : invalid character ']' looking for beginning of value
-writetype	tuple/0	["tuple",[]]
-readtype	s:["tuple",[]]	tuple/0
-readtype	s:["uple",[]]	at : invalid complex type kind name
+writetype	tuple/0	["tuple",null]
+readtype	s:["tuple",null]	tuple/0
+readtype	s:["tuple",nul]	at : invalid character ']' in literal null (expecting 'l')
 writetype	object/	["object",{}]
 readtype	s:["object",{}]	object/
 readtype	x:5b22016f626a656374222c7b7d5d	at : invalid character '\x01' in string

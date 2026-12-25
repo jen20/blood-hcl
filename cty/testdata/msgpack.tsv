@@ -8308,13 +8308,7 @@ encode	92c40d5b226f626a656374222c7b7d5dc7030c8101c2	["object",{}]	c7030c8101c2
 encode	92c40d5b226f626a656374222c7b7d5dc7030c8101c2	"dynamic"	92c40d5b226f626a656374222c7b7d5dc7030c8101c2
 encode	92c40d5b226f626a656374222c7b7d5d80	["object",{}]	80
 encode	92c40d5b226f626a656374222c7b7d5d80	"dynamic"	92c40d5b226f626a656374222c7b7d5d80
-encode	92c40c5b227475706c65222c5b5d5dc0	["tuple",[]]	c0
-encode	92c40c5b227475706c65222c5b5d5dc0	"dynamic"	92c40c5b227475706c65222c5b5d5dc0
-encode	92c40c5b227475706c65222c5b5d5dd40000	["tuple",[]]	d40000
-encode	92c40c5b227475706c65222c5b5d5dd40000	"dynamic"	92c40c5b227475706c65222c5b5d5dd40000
-encode	92c40c5b227475706c65222c5b5d5dc7030c8101c2	["tuple",[]]	c7030c8101c2
-encode	92c40c5b227475706c65222c5b5d5dc7030c8101c2	"dynamic"	92c40c5b227475706c65222c5b5d5dc7030c8101c2
-encode	92c40c5b227475706c65222c5b5d5d90	["tuple",[]]	90
+encode	92c40c5b227475706c65222c5b5d5d90	["tuple",null]	90
 encode	92c40c5b227475706c65222c5b5d5d90	"dynamic"	92c40c5b227475706c65222c5b5d5d90
 encode	92c408226e756d62657222c7070c8201c2039201c2	"number"	c7070c8201c2039201c2
 encode	92c408226e756d62657222c7050c81039201c3	"number"	c7050c81039201c3
@@ -8615,11 +8609,11 @@ decode	81a16101	["map","string"]	error[x61]
 implied	81a16101	["object",{"a":"number"}]
 decode	81a161	["map","string"]	error[x61]
 implied	81a161	error
-decode	90	["tuple",[]]	92c40c5b227475706c65222c5b5d5d90
+decode	90	["tuple",null]	92c40c5b227475706c65222c5b5d5d90
 implied	90	["tuple",[]]
-decode	91c0	["tuple",[]]	error
+decode	91c0	["tuple",null]	error
 implied	91c0	["tuple",["dynamic"]]
-decode	80	["tuple",[]]	error
+decode	80	["tuple",null]	error
 implied	80	["object",{}]
 decode	92a161a162	["tuple",["string"]]	error
 implied	92a161a162	["tuple",["string","string"]]

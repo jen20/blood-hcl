@@ -209,3 +209,10 @@ test "a type with a capsule in it has no JSON for a dynamic value" {
     assert e.message == "type not allowed: widget"
     assert e.path == cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0)))
 }
+
+test "the type of an empty tuple can be null in the input" {
+    let null = decode(unhex("92c40e5b227475706c65222c6e756c6c5dc0")?, .Dynamic)?
+    assert null == cty.Value.null(.Tuple([]))
+    // Go writes null for a type that is made from a nil slice.
+    assert hex(encode(null, .Dynamic)?) == "92c40c5b227475706c65222c5b5d5dc0"
+}

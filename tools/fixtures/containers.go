@@ -59,8 +59,7 @@ type machine struct {
 
 func pop[T any](stack *[]T, n int) []T {
 	at := len(*stack) - n
-	// The JSON of a tuple type without elements depends on whether the list is nil.
-	top := append([]T{}, (*stack)[at:]...)
+	top := slices.Clone((*stack)[at:])
 	*stack = (*stack)[:at]
 	return top
 }

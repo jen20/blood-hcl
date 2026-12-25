@@ -33,6 +33,17 @@ Only `hcl.file` and `hclfmt` use the file system. The other packages declare `ca
 
 Blood cannot store a function in a value. The caller implements a `Functions` trait, and the evaluator is generic over it. A wrapper type adds functions to another set. The standard library is one implementation.
 
+The trait `hcl.Functions` has four methods: the signature of a function, the names for suggestions, the call, and the body with a number. The call gives one of these answers:
+
+- A value.
+- The number of a body. The evaluator checks the arguments with the rules of the signature, gives the parameters to the body as variables, and runs it.
+- The number of an argument to evaluate, perhaps with more variables. The evaluator then calls the function again with the result. The answer hands the state of the call back, so nothing needs a second evaluation. `try` and `can` use this.
+- A failure, with other diagnostics as its causes.
+
+A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
+
+`hcl.OnValues` makes this trait from any `cty.FunctionSet`.
+
 In `cty`, each function is a type that implements the trait `Function`. It gives its signature, its return type and its result. The function `call` checks the arguments against the signature, as `Function.Call` does in Go. A type that wraps a function implements the same trait, as `Unpredictable` does.
 
 A `FunctionSet` lists its functions in one method, which gives each name and function to a `Lookup`. The lookup uses only the function that it is for: it calls it, gets its signature, or gets the names. So a set names each function once, and a wrapper lists its own functions and then those of the set in it. The first function with a name counts. The time to find a function grows with the number of functions, but one step only compares two names.
@@ -117,7 +128,7 @@ No input can overflow the stack, at any size of file or depth of nesting. Memory
 
 Code that follows the nesting of its input must not call itself, directly or through other functions. It keeps its pending work in a `Vec` on the heap. This rule covers every operation: parsing, evaluation, conversion, comparison, hashing, JSON, formatting, and decoding. There is no nesting limit, because a limit is safe only if the size of the stack is known.
 
-A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator limits the number of active calls, because a function that calls itself never ends. This limit gives a normal diagnostic.
+A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator permits 1,000 active bodies, because a function that calls itself never ends, and each active call can hold a copy of a large value. More of them end the whole evaluation with one diagnostic. A function such as `try` cannot catch it: if each level tried two calls, the evaluation would need 2^1,000 of them. Calls in the arguments of other calls do not count.
 
 A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
 

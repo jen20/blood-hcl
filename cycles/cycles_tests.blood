@@ -1,0 +1,34 @@
+namespace cycles
+
+priv const CODE: str = "
+define void @\"blood$$a_a.first$$00\"(ptr %x) {
+  call void @blood$$a_a.second$$01()
+  call void @blood$$a_a.leaf$$02()
+}
+define void @blood$$a_a.second$$01() {
+  store ptr @\"blood$$a_a.first$$00\", ptr %y
+}
+define void @blood$$a_a.leaf$$02() {
+  ret void
+}
+define void @blood$$std.self_calls$$03() {
+  call void @blood$$std.self_calls$$03()
+}
+define void @blood$$a_a.root$$04() {
+  call void @\"blood$$a_a.first$$00\"()
+  call void @blood$$std.self_calls$$03()
+}
+"
+
+test "finds a cycle through a function value, and a function that calls itself" {
+    let g = Graph { names: [], numbers: Map.new(), uses: [], defined: [] }
+    add_code(mut g, CODE)
+    add_code(mut g, CODE)
+    let names: Vec<Vec<str>> = []
+    for group in cycles_of(g) {
+        let some = [short_name(g.names[n]) for n in group]
+        some.sort()
+        names.push(some)
+    }
+    assert names == [["a.first", "a.second"], ["std.self_calls"]]
+}

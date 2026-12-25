@@ -230,6 +230,8 @@ The rule also covers dependencies. The tree decoder of `msgpack` is recursive, s
 
 Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack. The compiler itself needs more stack than that, so these tests are not `test` blocks. They are the programs in `depth`, and `depth/run.sh` builds and runs them. Each area has its own file.
 
+`cycles/run.sh` finds each function that calls itself, directly or through others, in the code that the compiler makes for these programs. So it also sees what a derive, a generic type and a dependency add. [known.txt](../cycles/known.txt) lists the ones that are safe, with the reason, and any other one is an error. Add to this list only a function whose depth does not come from the input.
+
 ### Text
 
 `cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `cty` also has tables of Unicode 17.0.0 for grapheme clusters, the characters that a reader sees. `hcl` uses them to count the characters in a column, and has the identifier tables of Go HCL. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. `cty.stdlib` has tables for upper, lower and title case, from Unicode 17.0.0 too. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.

@@ -1,0 +1,2 @@
+/// Finds the functions that call themselves. `run.sh` runs it.
+Package { name: "cycles", caps: [.Env, .Fs, .Stdio] }

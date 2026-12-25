@@ -1,0 +1,42 @@
+# The functions that call themselves, directly or through others, and the reason
+# why the nesting of the input does not decide how deep the calls go.
+# A line is the start of a name. The lines with spaces before them are the reason.
+
+hcl.write.File.append_tokens
+  It calls itself one time at most, to go on after a newline that ends an open
+  comment. The last token of the body is then not a comment.
+hcl.plan_for
+hcl.plan_blocks
+  They make the plan of a struct that derives hcl.Decode, and call themselves for
+  the types of its fields, but only once for each type of the program.
+depth.hcl_decode.Decode_for_
+depth.hcl_file.Decode_for_
+fuzz.Decode_for_
+  What the derive makes for a struct. These are the calls to the functions above.
+regex.
+  The parser refuses a pattern whose groups nest more than about 30 deep. The search
+  calls itself for a repeat in a repeat, so it has the same limit.
+std.bigint.mul_slice
+std.bigint.sqr_slice
+  Each call has numbers of half the length, so the depth is a logarithm.
+std.radix_msd_inplace_
+std.sort_u64_msd_
+  Each call looks at the next digit of the keys, which have a fixed length.
+std.rm_clear_dir_fd_bytes
+std.rm_dir_entry_at_bytes
+  They remove a directory tree. Only the programs in depth use them.
+std.rt.
+std.sync.
+std.tasks.
+blood_rt_
+qfnthunk_
+  The memory, the threads and the locks of the Blood runtime. They do not see the
+  values of a program.
+__blood_drop_
+__blood_dispose_
+  The compiler makes them to release a value. A part that is in a Vec or a Box of the
+  same type goes on a list of pending work. The checks in depth release values with
+  1,000,000 levels.
+__blood_retain_
+  The compiler makes them to copy a value, with the same list. The checks in depth
+  copy such values too.

@@ -1,0 +1,151 @@
+/// Finds each cycle of functions in the code that the compiler makes, and compares
+/// them with the list of the known ones.
+///
+/// The input is LLVM IR (the text form of the code before the machine code), so the
+/// functions of a derive, of a generic type and of the compiler itself are in it. A
+/// function that only takes the address of another one counts as a caller, so a cycle
+/// through a function value is found too.
+namespace cycles
+
+/// The functions in the code, and the functions that each one names.
+struct Graph { names: Vec<str>, numbers: Map<str, u64>, uses: Vec<Vec<u64>>, defined: Vec<bool> }
+
+priv fn number_of(mut g: Graph, name: str) -> u64 {
+    if g.numbers.get_view(name) is .Some(n) { return n.to_owned() }
+    let n = g.names.len()
+    g.names.push(name.clone())
+    g.numbers.insert(name.clone(), n)
+    g.uses.push([])
+    g.defined.push(false)
+    n
+}
+
+priv fn is_name_byte(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '.' || b == '$' || b == '-' }
+
+/// The next name with an `@` at or after `from`, and the place after it.
+priv fn next_name(line: str, from: u64) -> Option<(str, u64)> {
+    let bytes = std.bytes.of_str(line)
+    let at = from
+    while at < bytes.len() && bytes[at] != '@' { at = at + 1 }
+    if at >= bytes.len() { return .None }
+    let quoted = at + 1 < bytes.len() && bytes[at + 1] == '"'
+    let start = if quoted { at + 2 } else { at + 1 }
+    let end = start
+    while end < bytes.len() && (if quoted { bytes[end] != '"' } else { is_name_byte(bytes[end]) }) { end = end + 1 }
+    .Some((line[start..end].clone(), end))
+}
+
+/// Adds the functions of one file. Two programs can have the same function, and only
+/// the first copy counts.
+priv fn add_code(mut g: Graph, code: str) {
+    let current: Option<u64> = .None
+    for line in code.lines() {
+        if line.starts_with("define") {
+            let (name, _) = next_name(line, 0) ?? { continue }
+            let n = number_of(mut g, name)
+            current = if g.defined[n] { .None } else { .Some(n) }
+            g.defined[n] = true
+        } else if line.starts_with("}") { current = .None } else if current is .Some(n) {
+            let at: u64 = 0
+            while next_name(line, at) is .Some((name, end)) {
+                at = end
+                let used = number_of(mut g, name)
+                g.uses[n].push(used)
+            }
+        }
+    }
+}
+
+/// The groups of functions that can all reach each other. This is the algorithm of
+/// Tarjan, with its pending work in a list.
+priv fn cycles_of(g: Graph) -> Vec<Vec<u64>> {
+    let count = g.names.len()
+    let none = u64.MAX
+    let order = Vec.filled(count, none)
+    let low = Vec.filled(count, none)
+    let waits = Vec.filled(count, false)
+    let open: Vec<u64> = []
+    let found: Vec<Vec<u64>> = []
+    let next: u64 = 0
+    for root in 0..count {
+        if order[root] != none { continue }
+        let work: Vec<(u64, u64)> = [(root, 0)]
+        while work.try_pop() is .Some((n, i)) {
+            if i == 0 {
+                order[n] = next
+                low[n] = next
+                next = next + 1
+                open.push(n)
+                waits[n] = true
+            } else {
+                let child = g.uses[n][i - 1]
+                if waits[child] && low[child] < low[n] { low[n] = low[child] }
+            }
+            let at = i
+            while at < g.uses[n].len() && order[g.uses[n][at]] != none {
+                let child = g.uses[n][at]
+                if waits[child] && order[child] < low[n] { low[n] = order[child] }
+                at = at + 1
+            }
+            if at < g.uses[n].len() {
+                work.push((n, at + 1))
+                work.push((g.uses[n][at], 0))
+                continue
+            }
+            if low[n] != order[n] { continue }
+            let group: Vec<u64> = []
+            while open.try_pop() is .Some(member) {
+                waits[member] = false
+                group.push(member)
+                if member == n { break }
+            }
+            if group.len() > 1 || g.uses[n].contains(n) { found.push(group) }
+        }
+    }
+    found
+}
+
+/// `blood$hcl.write_hcl.write.format$0123…` is `hcl.write.format`. The first part is
+/// the package, which the standard library does not have.
+priv fn short_name(name: str) -> str {
+    if !name.starts_with("blood$") { return name.clone() }
+    let rest = name.split("$")[1]
+    let i = rest.find("_") catch { _ => { return rest.clone() } }
+    if rest[i + 1..].starts_with(rest[0..i]) { rest[i + 1..].clone() } else { rest.clone() }
+}
+
+/// Compares the cycles with the known ones, and gives the number of functions that
+/// are in a cycle and not in the list.
+priv fn run(known_file: str, code: [str]) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let known: Vec<str> = []
+    for line in std.sys.Fs.read_text(known_file)?.lines() { if line != "" && !line.starts_with("#") && !line.starts_with(" ") { known.push(line.clone()) } }
+    let g = Graph { names: [], numbers: Map.new(), uses: [], defined: [] }
+    for path in code { add_code(mut g, std.sys.Fs.read_text(path)?) }
+    let used = Vec.filled(known.len(), false)
+    let reported: Vec<str> = []
+    let found = cycles_of(g)
+    for group in found {
+        for n in group {
+            let name = short_name(g.names[n])
+            let entry = known.find_index(|k| name.starts_with(k))
+            if entry is .Some(i) { used[i] = true } else if !reported.contains(name) { reported.push(name) }
+        }
+    }
+    for name in reported { std.sys.Stdio.write_out("NOT IN THE LIST: $name\n")? }
+    for i in 0..known.len() { if !used[i] { std.sys.Stdio.write_out("no longer in a cycle: ${known[i]}\n")? } }
+    let functions: u64 = 0
+    for d in g.defined { if d { functions = functions + 1 } }
+    std.sys.Stdio.write_out("$functions functions, ${found.len()} cycles: ${reported.len()} functions not in the list\n")?
+    reported.len()
+}
+
+/// The arguments are the file with the known cycles and the files with the code.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let code: Vec<str> = [args[i].clone() for i in 1..args.len()]
+        let unknown = run(args[0], code) catch { _ => { return 2 } }
+        if unknown == 0 { 0 } else { 1 }
+    }
+}

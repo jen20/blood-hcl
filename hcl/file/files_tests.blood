@@ -72,6 +72,8 @@ priv fn show_merged(folder: str, names: str) -> str needs { std.sys.Fs } {
     "${std.text.join(cells, " ")}\t${show_problems(d.diagnostics, folder)}\t${if d.value is .Some(c) { show_config(c) } else { "none" }}"
 }
 
+test "a socket has a text of its own" { assert reason(.Other { code: 102 }) == "operation not supported on socket" }
+
 test "files agree with Go" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("hcl/file/testdata/files.tsv")?
@@ -81,8 +83,11 @@ test "files agree with Go" {
         let ctx = file_context()
         let rows: u64 = 0
         let wrong: u64 = 0
+        // The user root can read each file, so the rows of these do not count then.
+        let not_closed: Vec<str> = []
         for line in text.lines() {
             let f = line.split("\t")
+            if f[1].split(" ").any(|name| not_closed.contains(name)) { continue }
             let path = "$dir${f[1]}"
             let (want, got) = match f[0] {
                 "file" => {
@@ -91,6 +96,7 @@ test "files agree with Go" {
                 },
                 "closed" => {
                     write_closed(path, std.text.from_hex(f[2])?)?
+                    if (try std.sys.Fs.read(path)) is .Ok(_) { not_closed.push(f[1].clone()) }
                     continue
                 },
                 "folder" => {

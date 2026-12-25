@@ -29,8 +29,13 @@ pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { hcl.Diagnostic } 
     }
 }
 
+/// The number that macOS gives for a socket. The standard library has no text for it.
+/// On Linux, the number for a socket is 6.
+priv const NOT_FOR_SOCKET: i32 = 102;
+
 /// The text of the system, but as in Go it starts with a small letter.
 priv fn reason(kind: std.sys.IoKind) -> str from {} {
+    if kind is .Other { code } && code == NOT_FOR_SOCKET { return "operation not supported on socket" }
     let text = kind.message()
     "${std.text.lower(text[..1])}${text[1..]}"
 }

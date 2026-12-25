@@ -120,6 +120,8 @@ priv fn reason(kind: std.sys.IoKind) -> str {
         .BrokenPipe => "broken pipe",
         .UnexpectedEof => "unexpected end of file",
         .WouldBlock => "resource temporarily unavailable",
+        // The number that macOS gives for a socket, for which `message` has no text.
+        .Other { code: 102 } => "operation not supported on socket",
         .Other { code } => "system error $code",
     }
 }

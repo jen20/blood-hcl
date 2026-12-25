@@ -2,8 +2,8 @@
 /// fit.
 namespace depth.cty_conversions
 
-priv const CHECKS: [str; 14] = [
-    "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_structures", "mismatch", "conformance", "wide", "wide_types", "wide_sets",
+priv const CHECKS: [str; 15] = [
+    "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_tuples", "unify_objects", "mismatch", "conformance", "wide", "wide_types", "wide_sets",
 ]
 
 /// The layers of a deep type or value. A chain has one kind only, and a mix has
@@ -68,7 +68,8 @@ priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Elem
     if name == "mismatch" { return mismatch(layers, n, numbers) }
     if name == "conformance" { return conformance(layers, n, numbers) }
     if name == "unify" { return unify(layers, n, numbers, texts)? }
-    if name == "unify_structures" { return unify_structures(numbers, texts, deep_value(layers, n, number(1))?)? }
+    if name == "unify_tuples" { return unify_tuples(numbers, texts, deep_value(layers, n, number(1))?)? }
+    if name == "unify_objects" { return unify_objects(numbers, texts, deep_value(layers, n, number(1))?)? }
     if name == "convert_optional" { return optional(layers, n)? }
     let v = deep_value(layers, n, number(1))?
     let want = deep_value(layers, n, cty.Value.string("1"))?
@@ -172,13 +173,17 @@ priv fn unify(layers: Layers, n: u64, numbers: cty.Type, texts: cty.Type) -> boo
     same.ty == numbers && (late.ty == cty.Type.Dynamic || late.ty == numbers)
 }
 
-/// Tuples that become a list, and objects that become a map.
-priv fn unify_structures(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool fails { cty.PathError, cty.ElementsError } {
+/// Tuples that become a list.
+priv fn unify_tuples(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool fails { cty.PathError, cty.ElementsError } {
     let list = cty.Type.List(texts.clone())
     let u = cty.Type.unify([.Tuple([numbers.clone()]), list.clone(), .Tuple([numbers.clone(), texts.clone()])], .Safe) ?? { return false }
     let .Some(c) = u.conversion(0) else { return false }
     if u.ty != list || c.convert(cty.Value.tuple([v.clone()]))? != cty.Value.list([v.clone().convert(texts)?])? { return false }
-    if u.convert(0, cty.Value.tuple([v.clone()]))?.type_of() != list { return false }
+    u.convert(0, cty.Value.tuple([v.clone()]))?.type_of() == list
+}
+
+/// Objects that become a map.
+priv fn unify_objects(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool fails { cty.PathError, cty.ElementsError } {
     let map = cty.Type.Map(texts.clone())
     let m = cty.Type.unify([cty.Type.object([("x", numbers.clone())]), map.clone(), cty.Type.object([("y", numbers.clone())])], .Safe) ?? { return false }
     let .Some(d) = m.conversion(0) else { return false }

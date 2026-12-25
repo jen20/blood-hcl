@@ -223,6 +223,13 @@ priv fn decimal_shorten(mut d: Decimal, x: Number) {
     }
 }
 
+/// The fewest digits that give the finite number `x` again.
+priv fn decimal_shortest(x: Number) -> Decimal {
+    let d = decimal_of(trim_mantissa(x), number_scale(x) + trailing_zeros(x.mant).to_i64())
+    decimal_shorten(mut d, x)
+    d
+}
+
 /// The number in decimal, without an exponent, with the fewest digits that
 /// give the same number again.
 pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
@@ -236,9 +243,7 @@ pub fn Number.to_text(x: Number) -> str fails { TooManyDigits } {
         // every digit is necessary.
         decimal_of(number_whole(x), 0)
     } else {
-        let e = decimal_of(trim_mantissa(x), shift + trailing_zeros(x.mant).to_i64())
-        decimal_shorten(mut e, x)
-        move e
+        decimal_shortest(x)
     }
     let out = std.bytes.Bytes.new()
     if x.neg { out.push_str("-") }

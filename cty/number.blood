@@ -308,8 +308,8 @@ pub fn Number.rem(a: Number, b: Number) -> Number fails { Undefined } {
     number_add(a, back.neg(), a.prec)?
 }
 
-/// The order of the values. The precision has no effect, and negative zero
-/// equals zero.
+/// The order of the exact values. The precision has no effect, and negative
+/// zero equals zero. Two numbers that `==` calls equal can still have an order.
 impl std.Ord for Number {
     fn unordered(_x: Number) -> bool { false }
     fn cmp(a: Number, b: Number) -> Ordering {
@@ -321,8 +321,19 @@ impl std.Ord for Number {
     }
 }
 
+/// Equality as `go-cty` defines it. Whole numbers are equal if they have the
+/// same value. Other numbers are equal if they have the same shortest decimal
+/// text, so 0.1 from an `f64` equals 0.1 from text.
 impl std.Eq for Number {
-    fn eq(a: Number, b: Number) -> bool { a.cmp(b) is .Equal }
+    fn eq(a: Number, b: Number) -> bool {
+        let same = a.cmp(b) is .Equal
+        // The value and the precision decide the text.
+        if a.is_integer() || b.is_integer() || a.prec == b.prec && same { return same }
+        if a.kind != b.kind || a.kind == .Infinite || a.neg != b.neg { return same }
+        let x = decimal_shortest(a)
+        let y = decimal_shortest(b)
+        x.exp == y.exp && x.digits == y.digits
+    }
 }
 
 priv fn number_sign(x: Number) -> i64 { if x.kind == .Zero { 0 } else if x.neg { -1 } else { 1 } }

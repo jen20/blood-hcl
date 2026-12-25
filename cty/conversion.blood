@@ -88,7 +88,7 @@ priv fn convert_between(move v: Value, from: Type, to: Type, loose: bool) -> Val
     let Value { data, .. } = move v
     let (marks, inner) = split_marks(move data)
     let (ty, contents) = convert_unknown(mut r, a, b, move inner)
-    Value { ty: type_with_id(mut r.table, ty), data: join_marks(move marks, move contents) }
+    Value { ty: type_with_id(r.table, ty), data: join_marks(move marks, move contents) }
 }
 
 priv fn convert_with(move v: Value, to: Type, loose: bool) -> Value fails { PathError } {
@@ -100,7 +100,7 @@ priv fn convert_with(move v: Value, to: Type, loose: bool) -> Value fails { Path
     }
     let Value { data, .. } = move v
     let (ty, contents) = convert_data(mut r, from, target, loose, move data)?
-    Value { ty: type_with_id(mut r.table, ty), data: move contents }
+    Value { ty: type_with_id(r.table, ty), data: move contents }
 }
 
 /// Converts the value to a type, also with an unsafe conversion. A value that
@@ -136,7 +136,7 @@ pub fn Type.unify(types: [Type], allow: Allow) -> Option<Unified> {
     let ids = Vec.with_capacity<u64>(types.len())
     for t in types { ids.push(add_type(mut r.table, t)) }
     let .Unified { ty: id, how } = solve(mut r, .Unify { types: ids.clone(), loose: allow == .Unsafe }) else { return .None }
-    let ty = type_with_id(mut r.table, id)
+    let ty = type_with_id(r.table, id)
     let conversions = Vec.with_capacity<Option<Conversion>>(types.len())
     for i in 0..types.len() {
         if how is .Direct && ids[i] == id { conversions.push(.None); continue }
@@ -145,7 +145,7 @@ pub fn Type.unify(types: [Type], allow: Allow) -> Option<Unified> {
             .Direct => .Direct,
             .Through(first) => {
                 if ids[i] == id { conversions.push(.None); continue }
-                if first == id || parts_of(node_of(r, ids[i])).is_none() { Route.Direct } else { Route.Through(type_with_id(mut r.table, first)) }
+                if first == id || parts_of(node_of(r, ids[i])).is_none() { Route.Direct } else { Route.Through(type_with_id(r.table, first)) }
             },
         }
         conversions.push(.Some(Conversion { from: types[i].clone(), to: ty.clone(), allow, route: move route }))

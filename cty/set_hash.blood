@@ -103,10 +103,36 @@ priv fn items_of(d: Data) -> Option<[Data]> from { d } {
     }
 }
 
+/// A type to read, or the number of one in a table. The contents of a conversion
+/// have numbers, because to make a type for each set takes too much time.
+@derive(Copy)
+priv enum TypeRef { Whole(view Type), Numbered { table: view TypeTable, id: u64 } }
+
+priv fn ref_is_list(t: TypeRef) -> bool {
+    match t { .Whole(ty) => ty is .List(_), .Numbered { table, id } => node_at(table, id) is .List(_) }
+}
+
+/// Whether the type is a string, number or bool.
+priv fn ref_is_primitive(t: TypeRef) -> bool {
+    match t { .Whole(ty) => ty is .String | .Number | .Bool, .Numbered { table, id } => node_at(table, id) is .String | .Number | .Bool }
+}
+
+/// The same as [[type_at]].
+priv fn part_ref(move t: TypeRef, i: u64) -> Option<TypeRef> from { t } {
+    match t {
+        .Whole(ty) => match type_at(ty, i) { .Some(part) => .Some(.Whole(part)), .None => .None },
+        .Numbered { table, id } => {
+            let node = node_at(table, id)
+            let part = element_of(node) ?? match parts_of(node) { .Some(parts) => parts[i], .None => { return .None } }
+            if node_at(table, part) is .Dynamic { .None } else { .Some(.Numbered { table, id: part }) }
+        },
+    }
+}
+
 /// Contents whose text is not complete yet. `next` is the place of the first
 /// value in them that is not written.
 @derive(Copy)
-priv struct HashFrame { ty: view Type, data: view Data, next: u64 }
+priv struct HashFrame { ty: TypeRef, data: view Data, next: u64 }
 
 /// Writes the text up to the first value in the contents. The result says if
 /// there is more to write.
@@ -152,7 +178,7 @@ priv fn text_key(text: str) -> u64 {
 /// A key that is the same for two elements of a set if they are equal and have
 /// the same hash. The elements in a set in the element can have any order
 /// there, so their text is in the order of the slots.
-priv fn member_key(ty: Type, data: Data) -> u64 {
+priv fn member_key(ty: TypeRef, data: Data) -> u64 {
     let out = new_text(.Member)
     write_text(ty, data, mut out, WHOLE_TEXT)
     // Zero says that a slot has no key.
@@ -162,7 +188,7 @@ priv fn member_key(ty: Type, data: Data) -> u64 {
 priv fn close_text(f: HashFrame, mut out: HashText) {
     write_part(mut out, match f.data {
         .Entries { .. } => "}",
-        .Items(_) => if f.ty is .List(_) { "]" } else { ">" },
+        .Items(_) => if ref_is_list(f.ty) { "]" } else { ">" },
         _ => "]",
     })
 }
@@ -172,8 +198,8 @@ priv const WHOLE_TEXT: u64 = 18446744073709551615
 
 /// Writes the text that go-cty makes for a value in a set. It stops soon after
 /// `limit` bytes. Marks are not a part of the text.
-priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
-    if !open_text(ty is .List(_), bare(data), mut out) { return }
+priv fn write_text(ty: TypeRef, data: Data, mut out: HashText, limit: u64) {
+    if !open_text(ref_is_list(ty), bare(data), mut out) { return }
     let frames: Vec<HashFrame> = [HashFrame { ty, data: bare(data), next: 0 }]
     while frames.len() > 0 && out.text.len() < limit {
         let last = frames.len() - 1
@@ -200,8 +226,8 @@ priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
         } }
         let child = bare(items[place])
         // Contents of the dynamic type are null or unknown, so they are complete.
-        let child_type = type_at(f.ty, place)
-        let is_list = match child_type { .Some(t) => t is .List(_), .None => false }
+        let child_type = part_ref(f.ty, place)
+        let is_list = match child_type { .Some(t) => ref_is_list(t), .None => false }
         let open = open_text(is_list, child, mut out)
         if open { if child_type is .Some(t) { frames.push(HashFrame { ty: t, data: child, next: 0 }); continue } }
         write_part(mut out, ";")
@@ -209,7 +235,7 @@ priv fn write_text(ty: Type, data: Data, mut out: HashText, limit: u64) {
 }
 
 /// The digest of the text of contents.
-priv fn data_digest(ty: Type, data: Data) -> Digest {
+priv fn data_digest(ty: TypeRef, data: Data) -> Digest {
     let out = new_text(.Element)
     write_text(ty, data, mut out, 1)
     out.digest
@@ -217,7 +243,7 @@ priv fn data_digest(ty: Type, data: Data) -> Digest {
 
 /// The first part of the text of contents, or all of it if it is not longer
 /// than about `limit` bytes.
-priv fn data_text(ty: Type, data: Data, limit: u64) -> str {
+priv fn data_text(ty: TypeRef, data: Data, limit: u64) -> str {
     let out = new_text(.Order)
     write_text(ty, data, mut out, limit)
     out.text

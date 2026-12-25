@@ -1,0 +1,162 @@
+/// JSON of cty: types and values, written and read, with and without a type.
+namespace depth.cty_json
+
+priv const CHECKS: [str; 7] = ["types", "values", "typed_values", "nested_types", "untyped", "errors", "wide"]
+
+/// The layers of a deep type or value. A chain has one kind only, and a mix has
+/// a different kind at each level.
+@derive(Copy, Eq)
+priv enum Layers { List, Map, Set, Tuple, Object, Mix }
+
+priv const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
+
+priv fn layer_at(layers: Layers, i: u64) -> Layers {
+    if layers != .Mix { return layers }
+    match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
+}
+
+priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..depth {
+        t = match layer_at(layers, i) {
+            .List => cty.Type.List(move t),
+            .Map => cty.Type.Map(move t),
+            .Tuple => cty.Type.Tuple([.Bool, move t]),
+            .Object => cty.Type.object([("a", .Bool), ("b", move t)]),
+            _ => cty.Type.Set(move t),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..depth {
+        v = match layer_at(layers, i) {
+            .List => cty.Value.list([move v])?,
+            .Map => cty.Value.map([("k", move v)])?,
+            .Tuple => cty.Value.tuple([cty.Value.bool(true), move v]),
+            .Object => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+    }
+    v
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "wide" { return wide() ?? false }
+    if name == "nested_types" { return nested_types(levels) ?? false }
+    if name == "untyped" { return untyped(levels) ?? false }
+    for layers in ALL {
+        // A mix has all levels, and each chain a fifth. That is still far too
+        // deep for recursion with a small stack.
+        if !(check_layers(name, layers, if layers == .Mix { levels } else { levels / 5 }) ?? false) { return false }
+    }
+    true
+}
+
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.JsonError } {
+    let numbers = deep_type(layers, n, .Number)
+    if name == "types" {
+        let text = numbers.to_json()?
+        let marked = cty.Type.object_with_optional([("x", numbers.clone())], ["x"]) ?? { return false }
+        return cty.Type.from_json(text)? == numbers && cty.Type.from_json(marked.to_json()?)? == marked
+    }
+    if name == "errors" { return errors(layers, n, numbers)? }
+    let v = deep_value(layers, n, number(1))?
+    if name == "typed_values" {
+        // The type of the value is in the JSON, around the value and at its end.
+        let whole = v.to_json(.Dynamic)?
+        let late = deep_type(layers, n, .Dynamic)
+        let end = v.to_json(late)?
+        return cty.Value.from_json(whole, .Dynamic)? == v && cty.Value.from_json(end, late)? == v
+    }
+    let text = v.to_json(numbers)?
+    if cty.Value.from_json(text, numbers)? != v || cty.Value.from_json("null", numbers)? != cty.Value.null(numbers.clone()) { return false }
+    // A value of another type converts first.
+    v.to_json(deep_type(layers, n, .String))?.len() == text.len() + 2
+}
+
+priv fn errors(layers: Layers, n: u64, numbers: cty.Type) -> bool fails { cty.ElementsError } {
+    let unknown = deep_value(layers, n, cty.Value.unknown(.Number))?
+    let .Err(e) = try unknown.to_json(numbers) else { return false }
+    if e.path.steps().len() != n || e.message != "value is not known" { return false }
+    if layers != .Set && layers != .Mix {
+        let marked = deep_value(layers, n, number(1).with_mark("a"))?
+        let .Err(m) = try marked.to_json(numbers) else { return false }
+        if m.path.steps().len() != n || !m.message.starts_with("value has marks") { return false }
+    }
+    // A capsule type or value at the end.
+    let doors = deep_type(layers, n, .Capsule("door"))
+    let door = deep_value(layers, n, cty.Value.capsule("door", 7))?
+    let .Err(c) = try door.to_json(doors) else { return false }
+    if c.path.steps().len() != n || c.message != "cannot JSON-serialize door" { return false }
+    let .Err(d) = try door.to_json(.Dynamic) else { return false }
+    if d.path.steps().len() != 0 || d.message != "failed to serialize type: type not allowed: door" || (try doors.to_json()) is .Ok(_) { return false }
+    let text = deep_value(layers, n, cty.Value.string("x"))?.to_json(deep_type(layers, n, .String)) ?? { return false }
+    let .Err(f) = try cty.Value.from_json(text, numbers) else { return false }
+    let .Err(g) = try cty.Value.from_json(text, doors) else { return false }
+    if g.path.steps().len() != n || g.message != "unsupported type door" { return false }
+    f.path.steps().len() == n && f.message == "a number is required"
+}
+
+/// Each value is in an object with its type, and that value is again of the
+/// dynamic type.
+priv fn nested_types(n: u64) -> bool fails { cty.PathError } {
+    let text = "${repeated("{\"value\":", n)}1,\"type\":\"number\"}${repeated(",\"type\":\"dynamic\"}", n - 1)}"
+    if cty.Value.from_json(text, .Dynamic)? != number(1) { return false }
+    let lists = "${repeated("{\"value\":[", n)}null${repeated("],\"type\":[\"list\",\"dynamic\"]}", n)}"
+    let v = cty.Value.from_json(lists, .Dynamic)?
+    v.type_of() == deep_type(.List, n, .Dynamic)
+}
+
+priv fn untyped(n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.JsonError } {
+    for layers in [Layers.Tuple, .Object] {
+        let v = deep_value(layers, n / 2, number(1))?
+        let text = v.to_json(v.type_of())?
+        if cty.Type.implied_by_json(text)? != v.type_of() || cty.Value.from_untyped_json(text)? != v { return false }
+    }
+    // Arrays and objects that do not end.
+    for part in ["[", "{\"a\":"] {
+        let .Err(e) = try cty.Value.from_untyped_json(repeated(part, n)) else { return false }
+        if e.message != "unexpected end of JSON input" || (try cty.Type.from_json(repeated(part, n))) is .Ok(_) { return false }
+        if (try cty.Value.from_json(repeated(part, n), .List(.Dynamic))) is .Ok(_) { return false }
+    }
+    true
+}
+
+/// JSON with many parts takes no time for the square of their number.
+priv fn wide() -> bool fails { cty.ElementsError, cty.PathError, cty.JsonError } {
+    let n: i64 = 100000
+    let attributes: Vec<(str, cty.Value)> = []
+    let elements: Vec<cty.Value> = []
+    for i in 0..n {
+        attributes.push(("name $i", if i % 2 == 0 { number(i) } else { cty.Value.string("$i") }))
+        elements.push(cty.Value.string("$i"))
+    }
+    let object = cty.Value.object(move attributes)
+    let ty = object.type_of().to_owned()
+    if cty.Type.from_json(ty.to_json()?)? != ty || cty.Value.from_untyped_json(object.to_json(ty)?)? != object { return false }
+    for v in [cty.Value.list(elements.clone())?, cty.Value.set(elements.clone())?, cty.Value.tuple(move elements), object.convert(.Map(.String))?] {
+        if cty.Value.from_json(v.to_json(.Dynamic)?, .Dynamic)? != v { return false }
+    }
+    // A null needs no copy of its type, also if the type is large.
+    let nulls = "[${repeated("null,", 99999)}null]"
+    // Sets whose elements have two large types by turns.
+    let sets = cty.Type.object([("a", .Set(cty.Type.object([("x", ty.clone())]))), ("b", .Set(cty.Type.object([("y", ty.clone())])))])
+    let turns = "[${repeated("{\"a\":[{}],\"b\":[{}]},", 99999)}null]"
+    if (cty.Value.from_json(turns, .List(move sets))?.count() ?? 0) != 100000 { return false }
+    if (cty.Value.from_json(nulls, .List(ty.clone()))?.count() ?? 0) != 100000 { return false }
+    (cty.Value.from_json("[${repeated("[],", 99999)}[]]", .List(.Set(ty.clone())))?.count() ?? 0) == 100000
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

@@ -58,6 +58,7 @@ func main() {
 		"conversions.tsv":    conversions,
 		"functions.tsv":      functions,
 		"integers.tsv":       integers,
+		"json.tsv":           jsonTexts,
 		"marks.tsv":          valueMarks,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,

@@ -1,0 +1,173 @@
+/// The evaluation of expressions.
+///
+/// It is one loop, in [[evaluate]], over a list of steps. `prepare` adds the
+/// steps for the nodes in a node, and `apply` makes a result from theirs. A new
+/// kind of node is a new case in both.
+namespace hcl
+
+/// The result of a node. `problems` is a number from [[Problems]].
+priv struct Found { value: cty.Value, problems: u64 }
+
+/// A step of the evaluation of a node.
+@derive(Copy)
+priv enum EvalStep {
+    /// Finds the nodes that this one needs.
+    Prepare(u64),
+    /// Takes the results of those nodes from the list, and adds its own.
+    Apply(u64),
+}
+
+/// What the evaluation of the nodes shares.
+priv struct Evaluator {
+    results: Vec<Found>,
+    problems: Problems,
+    /// How much work the descriptions of expressions in diagnostics can still
+    /// do. Without a limit, many diagnostics about nested expressions need time
+    /// that grows with the square of the source.
+    budget: u64,
+}
+
+priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
+
+/// Evaluates the expression with the variables of a context.
+///
+/// After an error, the parts that depend on it are unknown. A diagnostic also
+/// has the variables of the expression that it is about.
+pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> from {} {
+    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET() }
+    let steps: Vec<EvalStep> = [EvalStep.Prepare(e.root)]
+    while (try steps.pop()) is .Ok(step) {
+        match step {
+            .Prepare(node) => {
+                steps.push(EvalStep.Apply(node))
+                prepare(e, node, mut steps)
+            },
+            .Apply(node) => {
+                let found = apply(mut ev, e, ctx, node)
+                ev.results.push(move found)
+            },
+        }
+    }
+    let Found { value, problems } = pop_result(mut ev)
+    Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
+}
+
+/// Adds the steps for the nodes that a node needs. The last one runs first.
+priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+    match e.nodes[node].kind {
+        .Literal(_) | .SyntaxError { .. } => (),
+        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => prepare_chain(e, node, mut steps),
+        .Unary { operand, .. } => steps.push(EvalStep.Prepare(operand)),
+        .Binary { left, right, .. } => { steps.push(EvalStep.Prepare(right)); steps.push(EvalStep.Prepare(left)) },
+        .Conditional { condition, yes, no } => { steps.push(EvalStep.Prepare(no)); steps.push(EvalStep.Prepare(yes)); steps.push(EvalStep.Prepare(condition)) },
+    }
+}
+
+/// Makes the result of a node from the results of the nodes that it needs.
+priv fn apply(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64) -> Found from {} {
+    match e.nodes[node].kind {
+        .Literal(v) => Found { value: v.clone(), problems: 0 },
+        .SyntaxError { first, end } => {
+            let problems: u64 = 0
+            for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
+            Found { value: cty.Value.unknown(.Dynamic), problems }
+        },
+        .Variable { .. } | .Parentheses { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, ctx, node),
+        .Unary { op, operand, .. } => apply_unary_node(mut ev, e, ctx, node, op, operand),
+        .Binary { op, left, right } => apply_binary_node(mut ev, e, ctx, node, op, left, right),
+        .Conditional { condition, yes, no } => apply_conditional(mut ev, e, ctx, node, condition, yes, no),
+    }
+}
+
+/// Takes the last result.
+priv fn pop_result(mut ev: Evaluator) -> Found from {} { ev.results.pop() ?? Found { value: cty.Value.unknown(.Dynamic), problems: 0 } }
+
+/// Makes a diagnostic about `about`, with the variables in it, and gives its
+/// number. The context is the source of the node `around`.
+priv fn problem_about(mut ev: Evaluator, e: Expression, ctx: EvalContext, about: u64, move problem: Problem, subject: Span, around: Option<u64>) -> u64 {
+    let Problem { summary, detail } = move problem
+    let context: Option<Range> = if around is .Some(n) { .Some(node_range(e, n)) } else { .None }
+    let evaluated = describe_expression(e, ctx, about, mut ev.budget)
+    new_problem(mut ev.problems, Diagnostic { severity: .Error, summary, detail, subject: .Some(subject.in_file(e.filename)), context, evaluated: .Some(evaluated) })
+}
+
+/// The expression at a node and the values of the variables in it.
+priv fn describe_expression(e: Expression, ctx: EvalContext, node: u64, mut budget: u64) -> EvaluatedExpression from {} {
+    let variables: Vec<EvaluatedVariable> = []
+    for i in variable_nodes(e, node, mut budget) {
+        if budget == 0 { break }
+        let .Some(traversal) = variable_of(e, i) else { continue }
+        let .Some(value) = summary_at(ctx, traversal, mut budget) else { continue }
+        variables.push(EvaluatedVariable { traversal, value })
+    }
+    EvaluatedExpression { range: node_range(e, node), variables: move variables }
+}
+
+/// The summary of the value of a variable, or none if it has an error.
+priv fn summary_at(ctx: EvalContext, t: Traversal, mut budget: u64) -> Option<ValueSummary> from {} {
+    let .Some(root) = ctx.variable(t.root) else { return .None }
+    let unknown = cty.Value.unknown(.Dynamic)
+    let marks = cty.Marks.new()
+    let end = follow(root.as_view(), t.steps, unknown.as_view(), mut marks) catch { FailedStep { .. } => { return .None } }
+    let bare = end.unmark(mut marks)
+    if !marks.is_empty() { return .Some(.Marked) }
+    let summary = summary_of(bare)
+    let text = match summary { .Null(s) => s.len(), .Unknown(s) => s.len(), .Capsule(s) => s.len(), .Primitive(v) => (v.as_str() ?? "").len(), .Collection { type_name, .. } => type_name.len(), _ => 0 }
+    budget = budget.saturating_sub(text)
+    .Some(summary)
+}
+
+/// Describes a value without own marks.
+priv fn summary_of(move v: cty.ValueView) -> ValueSummary from {} {
+    let any: cty.Type = .Dynamic
+    let ty = v.known_type() ?? any
+    if v.is_null() { return .Null(ty.name()) }
+    if !v.is_known() { return .Unknown(ty.name()) }
+    if ty.attribute_names() is .Some(names) {
+        let only: Option<str> = if names.len() == 1 { .Some(names[0].clone()) } else { .None }
+        return .Object { attributes: names.len(), only }
+    }
+    if ty is .String | .Number | .Bool { return .Primitive(v.to_value()) }
+    if ty is .Capsule(name) { return .Capsule(name.clone()) }
+    .Collection { type_name: ty.name(), elements: v.count() ?? 0 }
+}
+
+/// The diagnostics of an evaluation.
+///
+/// Many nodes add their diagnostics to those of their operands, and others drop
+/// them. So a list of diagnostics is only a number, and two lists make a new one
+/// in constant time. The number 0 is the empty list, and `n` is the item `n - 1`.
+priv struct Problems { items: Vec<ProblemItem> }
+
+priv enum ProblemItem { One(Diagnostic), Two { first: u64, second: u64 } }
+
+priv fn new_problem(mut p: Problems, move d: Diagnostic) -> u64 {
+    p.items.push(ProblemItem.One(move d))
+    p.items.len()
+}
+
+priv fn join_problems(mut p: Problems, first: u64, second: u64) -> u64 {
+    if first == 0 { return second }
+    if second == 0 { return first }
+    p.items.push(ProblemItem.Two { first, second })
+    p.items.len()
+}
+
+priv fn add_problem(mut p: Problems, first: u64, move d: Diagnostic) -> u64 {
+    let second = new_problem(mut p, move d)
+    join_problems(mut p, first, second)
+}
+
+/// Takes the diagnostics of a list out, in order.
+priv fn take_problems(mut p: Problems, list: u64) -> Vec<Diagnostic> from {} {
+    let out: Vec<Diagnostic> = []
+    let work: Vec<u64> = [list]
+    while (try work.pop()) is .Ok(n) {
+        if n == 0 { continue }
+        match move std.mem.replace(mut p.items[n - 1], .Two { first: 0, second: 0 }) {
+            .One(d) => out.push(d),
+            .Two { first, second } => { work.push(second); work.push(first) },
+        }
+    }
+    out
+}

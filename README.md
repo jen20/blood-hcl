@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions and capsules of `cty` exist. The `hcl` package reads attributes and blocks, but only expressions made of numbers, `true`, `false`, `null` and parentheses. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions and capsules of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -125,6 +125,14 @@ The work is at an early stage. The package `cty.stdlib` has the functions on str
 - The attributes of a body are in the order of the source, and so are the errors about them. Go keeps attributes in a map, so their order is random.
 - A merged body that is made from one body is the same as that body. In Go, the error for a missing required attribute then has no source range.
 - A merged body without bodies has no place for a missing item. Go gives a range in a file with the name `<empty>`.
+
+### Expressions
+
+- A diagnostic of an evaluation holds a summary of the variables in its expression, and not the expression and the context. The summary of a marked value says only that it has marks. If the diagnostics of one evaluation together have more than about 1,000,000 names and steps, the last ones have no variables. Go evaluates all the variables again for each message, which can take time for the square of the source.
+- If a name is unknown, the error suggests a similar one from the nearest context that has one, and the first one in the order of the names. Go chooses one of them at random.
+- If the results of a conditional have types that do not fit together, the error names the place of the first difference, also in lists of lists. Go gives only the names of the types there.
+- An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
+- `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
 ## License
 

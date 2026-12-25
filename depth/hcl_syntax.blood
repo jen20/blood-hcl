@@ -76,14 +76,14 @@ priv fn check_parse(name: str, n: u64) -> bool {
 
 /// The value is a number, and the source starts at `(`.
 priv fn is_one(e: hcl.Expression, n: u64) -> bool {
-    let v = e.value().get() ?? { return false }
+    let v = e.value(hcl.EvalContext.new()).get() ?? { return false }
     v == cty.Value.number(cty.Number.from_i64(1)) && e.range().end.byte == 2 * n + 1
 }
 
 priv fn check_expression(name: str, n: u64) -> bool {
     if name == "expression_error" {
         let result = hcl.parse_expression(nested("(", "", ")", n), "f", .initial())
-        return result.diagnostics.has_errors() && !result.value.value().value.is_known()
+        return result.diagnostics.has_errors() && !result.value.value(hcl.EvalContext.new()).value.is_known()
     }
     let e = hcl.parse_expression(nested("(", "1", ")", n), "f", .initial()).get() ?? { return false }
     if name == "expression_value" { return is_one(e, n) }
@@ -101,7 +101,7 @@ priv fn read_body(n: u64) -> bool {
     let end = 2 * n + 5
     if body.range().end.byte != end || copy.end_range().start.byte != end || copy.attributes().len() != 1 { return false }
     let a = copy.attribute("a") ?? { return false }
-    let known = a.value().value.is_known() && a.expression().range().end.byte == end
+    let known = a.value(hcl.EvalContext.new()).value.is_known() && a.expression().range().end.byte == end
     known && a.name() == "a" && a.range().end.byte == end && a.name_range().end.byte == 1 && a.equals_range().end.byte == 3
 }
 

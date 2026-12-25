@@ -113,3 +113,11 @@ pub fn Attribute.equals_range(a: Attribute) -> Range { a.equals_span.in_file(a.e
 
 /// The source of the whole block, from its type to its closing brace.
 pub fn Block.range<B>(b: Block<B>) -> Range { b.type_span.to(b.close_brace_span).in_file(b.filename) }
+
+/// The type and the labels of the block, as in `resource "a" "b"`. The labels
+/// have quotes also if the source has none.
+pub fn Block.header<B>(b: Block<B>) -> str {
+    let out = b.type_name.clone()
+    for l in b.labels { out.push(" ${cty.quoted(l.text)}") }
+    out
+}

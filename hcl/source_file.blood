@@ -1,0 +1,65 @@
+/// Files whose lines a diagnostic can show.
+namespace hcl
+
+/// The source of a file, with an index of its lines and blocks. A
+/// [[DiagnosticWriter]] can then show many diagnostics without a new look at
+/// the whole file for each one.
+pub struct SourceFile {
+    priv src: Vec<u8>,
+    /// The lines, in order.
+    priv lines: Vec<SourceLine>,
+    /// The top-level blocks, in order.
+    priv blocks: Vec<SourceBlock>,
+}
+
+@derive(Copy)
+priv struct SourceLine { from: u64, number: u64 }
+
+priv struct SourceBlock { from: u64, to: u64, header: str }
+
+/// A file with this source. It must be the whole file.
+pub fn SourceFile.new(src: [u8]) -> SourceFile from {} {
+    let lines: Vec<SourceLine> = []
+    let from: u64 = 0
+    let number: u64 = 1
+    for i in 0..src.len() {
+        if i == from { lines.push(SourceLine { from, number }) }
+        // As in the parser, a return without a newline starts a line for the
+        // positions. As in Go, it does not start a line of the text.
+        if src[i] == '\n' || src[i] == '\r' && !(i + 1 < src.len() && src[i + 1] == '\n') { number = number + 1 }
+        if src[i] == '\n' { from = i + 1 }
+    }
+    SourceFile { src: src.to_vec(), lines, blocks: [] }
+}
+
+/// Adds the headers of the top-level blocks, so that a diagnostic can show the
+/// block around it. `body` is that of the whole file.
+pub fn SourceFile.with_blocks(move f: SourceFile, body: Body) -> SourceFile from {} {
+    let SourceFile { src, lines, .. } = move f
+    SourceFile { src, lines, blocks: [SourceBlock { from: b.type_span.start.byte, to: b.close_brace_span.end.byte, header: b.header() } for b in body.blocks] }
+}
+
+/// The header of the top-level block that contains the byte.
+priv fn header_at(f: SourceFile, byte: u64) -> Option<str> from {} {
+    let i = last_from(f.blocks.len(), byte, |i| f.blocks[i].from) ?? { return .None }
+    if byte < f.blocks[i].to { .Some(f.blocks[i].header.clone()) } else { .None }
+}
+
+/// The end of the text of a line, without its newline.
+priv fn line_end(f: SourceFile, line: u64) -> u64 {
+    let end = f.src.len()
+    if line + 1 < f.lines.len() || end > 0 && f.src[end - 1] == '\n' { end = (if line + 1 < f.lines.len() { f.lines[line + 1].from } else { end }) - 1 }
+    if end > f.lines[line].from && f.src[end - 1] == '\r' { end - 1 } else { end }
+}
+
+/// The last of `n` items that starts at or before the byte. `start` gives the
+/// start of an item, and they are in order.
+priv fn last_from(n: u64, byte: u64, start: |u64| -> u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = n
+    while low < high {
+        let middle = low + (high - low) / 2
+        if start(middle) <= byte { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { .None } else { .Some(low - 1) }
+}

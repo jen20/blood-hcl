@@ -111,6 +111,8 @@ A diagnostic of an evaluation owns the source range of its expression and a summ
 
 An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
 
+The text of a diagnostic comes from that summary and from a `SourceFile`, which owns the bytes of a file and an index of its lines and top-level blocks. A caller makes it once for each file. Without the index, each diagnostic would need time for the size of the file.
+
 ### No stack overflow
 
 No input can overflow the stack, at any size of file or depth of nesting. Memory is the only limit.

@@ -135,7 +135,7 @@ priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f:
         match step {
             .Prepare(node) => if reuse_result(mut ev, e, top, scope, node, mut steps) { continue } else if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, e, scope, mut steps, f, node, within) } else {
                 steps.push(step_after(e.nodes[node].kind, node))
-                prepare(e, node, mut steps)
+                prepare(e, scope, node, mut steps)
             },
             .Apply(node) => {
                 let found = apply(mut ev, e, scope, node)
@@ -192,9 +192,10 @@ priv fn step_after(kind: NodeKind, node: u64) -> EvalStep {
 }
 
 /// Adds the steps for the nodes that a node needs. The last one runs first.
-priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
+priv fn prepare(e: Expression, scope: Scope, node: u64, mut steps: Vec<EvalStep>) {
     match e.nodes[node].kind {
-        .Literal(_) | .SyntaxError { .. } | .Item => (),
+        .Literal(_) | .SyntaxError { .. } | .Item | .JsonScalar { .. } => (),
+        .JsonString(one) => prepare_json_string(one[0], scope, mut steps),
         .Variable { .. } | .Parentheses { .. } | .Interpolation { .. } | .Steps { .. } | .Index { .. } => prepare_chain(e, node, mut steps),
         .Template { .. } | .ForDirective { .. } => steps.push(EvalStep.Text(.Write(node))),
         .Unary { operand, .. } => steps.push(EvalStep.Prepare(operand)),
@@ -202,8 +203,8 @@ priv fn prepare(e: Expression, node: u64, mut steps: Vec<EvalStep>) {
         .Conditional { condition, yes, no } => { steps.push(EvalStep.Prepare(no)); steps.push(EvalStep.Prepare(yes)); steps.push(EvalStep.Prepare(condition)) },
         // prepare_call does this.
         .Call(_) => (),
-        .Tuple { elements } => prepare_all(elements, mut steps),
-        .Object { items } => prepare_all(items, mut steps),
+        .Tuple { elements } | .JsonArray { elements } => prepare_all(elements, mut steps),
+        .Object { items } | .JsonObject { items } => prepare_all(items, mut steps),
         .ObjectKey { wrapped, name } => prepare_key(e, wrapped, name, mut steps),
         .For { collection, .. } => steps.push(EvalStep.Prepare(collection)),
         .Splat { source, .. } => steps.push(EvalStep.Prepare(source)),
@@ -216,11 +217,9 @@ priv fn prepare_all(nodes: [u64], mut steps: Vec<EvalStep>) { for i in 0..nodes.
 priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Found from {} {
     match e.nodes[node].kind {
         .Literal(v) => Found { value: v.clone(), problems: 0 },
-        .SyntaxError { first, end } => {
-            let problems: u64 = 0
-            for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
-            Found { value: cty.Value.unknown(.Dynamic), problems }
-        },
+        .JsonScalar { value } => Found { value: value.clone(), problems: 0 },
+        .JsonString(one) => apply_json_string(mut ev, e, scope, one[0]),
+        .SyntaxError { first, end } => syntax_errors(mut ev, e, first, end),
         .Variable { .. } | .Parentheses { .. } | .Interpolation { .. } | .Steps { .. } | .Index { .. } => apply_chain(mut ev, e, scope, node),
         .Template { .. } | .ForDirective { .. } => take_text(mut ev),
         .Unary { op, operand, .. } => apply_unary_node(mut ev, e, scope, node, op, operand),
@@ -228,13 +227,21 @@ priv fn apply(mut ev: Evaluator, e: Expression, scope: Scope, node: u64) -> Foun
         .Conditional { condition, yes, no } => apply_conditional(mut ev, e, scope, node, condition, yes, no),
         // apply_call does this.
         .Call(_) => Found { value: cty.Value.unknown(.Dynamic), problems: 0 },
-        .Tuple { elements } => apply_tuple(mut ev, elements.len()),
+        .Tuple { elements } | .JsonArray { elements } => apply_tuple(mut ev, elements.len()),
+        .JsonObject { items } => apply_json_object(mut ev, e, scope, node, items),
         .Object { items } => apply_object(mut ev, e, scope, items),
         .ObjectKey { wrapped, name } => apply_key(mut ev, e, wrapped, name),
         .Item => Found { value: ev.items.pop() ?? cty.Value.unknown(.Dynamic), problems: 0 },
         // These have their own steps: see step_after.
         .For { .. } | .Splat { .. } => Found { value: cty.Value.unknown(.Dynamic), problems: 0 },
     }
+}
+
+/// The result of a part that the parser could not read.
+priv fn syntax_errors(mut ev: Evaluator, e: Expression, first: u64, end: u64) -> Found from {} {
+    let problems: u64 = 0
+    for i in first..end { problems = add_problem(mut ev.problems, problems, e.errors[i].clone()) }
+    Found { value: cty.Value.unknown(.Dynamic), problems }
 }
 
 /// Takes the last result.

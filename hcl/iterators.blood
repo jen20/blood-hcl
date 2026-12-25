@@ -248,6 +248,10 @@ priv fn value_around(move a: AroundExpression, name: str) -> Option<view cty.Val
 /// none of them.
 priv fn is_in_iterator(s: Scope) -> bool { if s.around is .Some(a) { a.placement.scope > 0 } else { false } }
 
+/// Whether the strings of JSON are text. As in Go, that is never so in a place
+/// with variables of an extension.
+priv fn is_literal_at(s: Scope) -> bool { s.context.is_literal && !is_in_iterator(s) }
+
 /// The rule for a variable that an extension added, or none for another one.
 priv fn secrecy_in(s: Scope, name: str) -> Option<IteratorSecrecy> {
     let a = s.around ?? { return .None }

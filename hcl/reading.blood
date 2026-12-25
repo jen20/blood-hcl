@@ -42,7 +42,7 @@ pub struct QuestionAnswer {
 pub fn Reading.new<F: Functions>(context: EvalContext, functions: view F) -> Reading<F> { Reading { context, functions, iterators: Iterators.new(), marked: .new() } }
 
 /// The context for the attributes of the bodies that this read.
-pub fn Reading.context<F: Functions>(r: Reading<F>) -> EvalContext from { r } { EvalContext { parent: .Some(r.context), variables: .None, iterators: .Some(r.iterators) } }
+pub fn Reading.context<F: Functions>(r: Reading<F>) -> EvalContext from { r } { EvalContext { parent: .Some(r.context), variables: .None, iterators: .Some(r.iterators), is_literal: r.context.is_literal } }
 
 /// Reads all of a body. See [[AnyBody.content]].
 pub fn Reading.content<F: Functions, B: AnyBody>(mut r: Reading<F>, move body: B, schema: BodySchema) -> Outcome<Content<B>> from { body } {

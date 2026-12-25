@@ -9,11 +9,20 @@ pub struct EvalContext {
     priv variables: Option<Map<str, cty.Value>>,
     /// The variables that a [[Reading]] has for the expressions in its bodies.
     priv iterators: Option<view Iterators> = .None,
+    /// See [[EvalContext.literal]].
+    priv is_literal: bool = false,
 }
 
 /// A context without variables. An expression that uses a variable then has
 /// the error "Variables not allowed".
 pub fn EvalContext.new() -> EvalContext { EvalContext { parent: .None, variables: .None } }
+
+/// A context without variables, in which a string of the JSON syntax is only its
+/// text. In all other contexts, such a string is a template: `"$${a}"` has the value
+/// of the variable `a`. The names of the properties of an object are the same.
+///
+/// For the native syntax, it is the same as [[EvalContext.new]].
+pub fn EvalContext.literal() -> EvalContext { EvalContext { parent: .None, variables: .None, is_literal: true } }
 
 /// A context with these variables, by name.
 pub fn EvalContext.of(move variables: Map<str, cty.Value>) -> EvalContext { EvalContext { parent: .None, variables: .Some(move variables) } }

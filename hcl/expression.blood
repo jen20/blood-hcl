@@ -81,12 +81,24 @@ priv enum NodeKind {
     /// A part that the parser could not read. Its errors are a part of
     /// `Expression.errors`.
     SyntaxError { first: u64, end: u64 },
+    /// A number, a bool or null in the JSON syntax, or the placeholder for a value
+    /// with an error. In the native syntax, `true` can also be a name, but not in
+    /// JSON.
+    JsonScalar { value: cty.Value },
+    /// A string in the JSON syntax, or the name of a property. The list has one item,
+    /// for the reasons that `Call` has one.
+    JsonString(Vec<JsonString>),
+    JsonArray { elements: Vec<u64> },
+    /// Each name, and after it its value. Each name is a `JsonString`.
+    JsonObject { items: Vec<u64> },
 }
 
 /// Adds the nodes in a node to `out`, in the order of the source.
 priv fn children(kind: NodeKind, mut out: Vec<u64>) {
     match kind {
-        .Literal(_) | .Variable { .. } | .SyntaxError { .. } | .Item => (),
+        .Literal(_) | .Variable { .. } | .SyntaxError { .. } | .Item | .JsonScalar { .. } => (),
+        // The call is not here, because an evaluation does not use it.
+        .JsonString(one) => if one[0].template is .Some(i) { out.push(i) },
         .Parentheses { inner } | .Interpolation { inner } => out.push(inner),
         .Steps { source, .. } => out.push(source),
         .Index { collection, key, .. } => { out.push(collection); out.push(key) },
@@ -94,8 +106,8 @@ priv fn children(kind: NodeKind, mut out: Vec<u64>) {
         .Binary { left, right, .. } => { out.push(left); out.push(right) },
         .Conditional { condition, yes, no } => { out.push(condition); out.push(yes); out.push(no) },
         .Call(one) => for i in one[0].arguments { out.push(i) },
-        .Tuple { elements } => out.append_copy(elements),
-        .Object { items } => out.append_copy(items),
+        .Tuple { elements } | .JsonArray { elements } => out.append_copy(elements),
+        .Object { items } | .JsonObject { items } => out.append_copy(items),
         .ObjectKey { wrapped, name } => if name.is_none() { out.push(wrapped) },
         .For { collection, key, value, condition, .. } => {
             out.push(collection)
@@ -127,7 +139,10 @@ priv fn loop_names(kind: NodeKind) -> Option<LoopNames> from {} {
 /// first `errors` errors.
 priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
     let kind: NodeKind = match node.kind {
-        .Literal(_) | .Variable { .. } | .Item => node.kind.clone(),
+        .Literal(_) | .Variable { .. } | .Item | .JsonScalar { .. } => node.kind.clone(),
+        .JsonString(one) => .JsonString([moved_json_string(one[0], n, errors)]),
+        .JsonArray { elements } => .JsonArray { elements: [i.saturating_sub(n) for i in elements] },
+        .JsonObject { items } => .JsonObject { items: [i.saturating_sub(n) for i in items] },
         .SyntaxError { first, end } => .SyntaxError { first: first.saturating_sub(errors), end: end.saturating_sub(errors) },
         .Interpolation { inner } => .Interpolation { inner: inner.saturating_sub(n) },
         .Template { parts } => .Template { parts: [i.saturating_sub(n) for i in parts] },
@@ -146,6 +161,10 @@ priv fn moved_node(node: Node, n: u64, errors: u64) -> Node from {} {
         .Splat { source, each, marker, only_attributes } => .Splat { source: source.saturating_sub(n), each: each.saturating_sub(n), marker, only_attributes },
     }
     Node { span: node.span, kind: move kind, is_text: node.is_text }
+}
+
+priv fn moved_json_string(s: JsonString, n: u64, errors: u64) -> JsonString from {} {
+    JsonString { text: s.text.clone(), template: moved_index(s.template, n), call: moved_index(s.call, n), first: s.first.saturating_sub(errors), end: s.end.saturating_sub(errors) }
 }
 
 priv fn moved_index(i: Option<u64>, n: u64) -> Option<u64> { if i is .Some(x) { .Some(x.saturating_sub(n)) } else { .None } }
@@ -176,7 +195,7 @@ priv fn start_of(e: Expression, node: u64) -> Span {
             .Unary { symbol, .. } => return symbol,
             // As in Go, this is only the opening bracket.
             .Index { brackets, .. } => return first_character(brackets),
-            .Tuple { .. } | .Object { .. } | .For { .. } => return first_character(e.nodes[at].span),
+            .Tuple { .. } | .Object { .. } | .For { .. } | .JsonArray { .. } | .JsonObject { .. } => return first_character(e.nodes[at].span),
             .Splat { marker, .. } => return marker,
             .Binary { left, .. } => at = left,
             .Conditional { condition, .. } => at = condition,
@@ -185,7 +204,7 @@ priv fn start_of(e: Expression, node: u64) -> Span {
             .ObjectKey { wrapped, .. } => at = wrapped,
             .Template { parts } => at = parts[0],
             .ForDirective { open, .. } => return open,
-            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item => return e.nodes[at].span,
+            .Literal(_) | .Interpolation { .. } | .Variable { .. } | .Steps { .. } | .SyntaxError { .. } | .Item | .JsonScalar { .. } | .JsonString(_) => return e.nodes[at].span,
         }
     }
     e.nodes[node].span
@@ -198,8 +217,10 @@ priv fn first_character(s: Span) -> Span {
 
 /// Whether the expression is only text in quotes or in a heredoc. This is false
 /// for a template that gives a fixed string in another way, such as `"$${"a"}"`,
-/// so it shows where the author of the file wrote a string as it is.
+/// so it shows where the author of the file wrote a string as it is. In JSON, it is
+/// true for a string without sequences.
 pub fn Expression.is_string_literal(e: Expression) -> bool {
+    if e.nodes[e.root].kind is .JsonString(one) { return one[0].template.is_none() && one[0].first == one[0].end }
     let .Template { parts } = e.nodes[e.root].kind else { return false }
     parts.len() == 1 && e.nodes[parts[0]].kind is .Literal(_)
 }

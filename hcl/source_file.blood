@@ -10,6 +10,8 @@ pub struct SourceFile {
     priv lines: Vec<SourceLine>,
     /// The top-level blocks, in order.
     priv blocks: Vec<SourceBlock>,
+    /// The contents, if the file is JSON.
+    priv json: Option<JsonBody>,
 }
 
 @derive(Copy)
@@ -29,18 +31,27 @@ pub fn SourceFile.new(src: [u8]) -> SourceFile from {} {
         if src[i] == '\n' || src[i] == '\r' && !(i + 1 < src.len() && src[i + 1] == '\n') { number = number + 1 }
         if src[i] == '\n' { from = i + 1 }
     }
-    SourceFile { src: src.to_vec(), lines, blocks: [] }
+    SourceFile { src: src.to_vec(), lines, blocks: [], json: .None }
 }
 
 /// Adds the headers of the top-level blocks, so that a diagnostic can show the
 /// block around it. `body` is that of the whole file.
 pub fn SourceFile.with_blocks(move f: SourceFile, body: Body) -> SourceFile from {} {
     let SourceFile { src, lines, .. } = move f
-    SourceFile { src, lines, blocks: [SourceBlock { from: b.type_span.start.byte, to: b.close_brace_span.end.byte, header: b.header() } for b in body.blocks] }
+    SourceFile { src, lines, blocks: [SourceBlock { from: b.type_span.start.byte, to: b.close_brace_span.end.byte, header: b.header() } for b in body.blocks], json: .None }
 }
 
-/// The header of the top-level block that contains the byte.
+/// Adds the contents of a file in the JSON syntax, so that a diagnostic can show
+/// the path to its source, such as `server.web`. `body` is that of the whole file.
+pub fn SourceFile.with_json(move f: SourceFile, move body: JsonBody) -> SourceFile from {} {
+    let SourceFile { src, lines, .. } = move f
+    SourceFile { src, lines, blocks: [], json: .Some(move body) }
+}
+
+/// The header of the top-level block that contains the byte. In JSON, this is the
+/// path to the innermost object or array.
 priv fn header_at(f: SourceFile, byte: u64) -> Option<str> from {} {
+    if f.json is .Some(body) { return body.context_at(byte) }
     let i = last_from(f.blocks.len(), byte, |i| f.blocks[i].from) ?? { return .None }
     if byte < f.blocks[i].to { .Some(f.blocks[i].header.clone()) } else { .None }
 }

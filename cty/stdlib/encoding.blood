@@ -1,0 +1,128 @@
+/// Functions that read and write other formats.
+namespace cty.stdlib
+
+/// The functions [[CsvDecode]], [[JsonDecode]] and [[JsonEncode]].
+@derive(Copy)
+pub struct EncodingFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for EncodingFunctions {
+    fn list(_s: EncodingFunctions, mut l: cty.Lookup) {
+        l.add("csvdecode", CsvDecode {})
+        l.add("jsondecode", JsonDecode {})
+        l.add("jsonencode", JsonEncode {})
+    }
+}
+
+/// Reads a table in the CSV format, as RFC 4180 defines it. The first line has the
+/// names of the columns. The result is a list with an object for each other line,
+/// and each attribute is a string.
+@derive(Copy)
+pub struct CsvDecode { unused: u8 = 0 }
+
+impl cty.Function for CsvDecode {
+    fn signature(_f: CsvDecode) -> cty.Signature {
+        cty.Signature {
+            description: "Parses the given string as Comma Separated Values (as defined by RFC 4180) and returns a map of objects representing the table of data, using the first row as a header row to define the object attributes.",
+            parameters: [cty.Parameter { name: "str", ty: .String }],
+        }
+    }
+    fn return_type(_f: CsvDecode, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !args[0].is_known() { return .Dynamic }
+        let attributes: Vec<(str, cty.Type)> = []
+        let names = csv_names(args[0].as_str()?)?
+        for name in move names { attributes.push((move name, cty.Type.String)) }
+        .List(cty.Type.object(move attributes))
+    }
+    fn run(_f: CsvDecode, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let names = csv_names(args[0].as_str()?)?
+        let rows = csv_rows(args[0].as_str()?, names.len())?
+        cty.Value.list_of_records(move names, move rows)?
+    }
+    fn refine(_f: CsvDecode, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[CsvDecode]].
+pub fn csv_decode(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(CsvDecode {}, [move text])? }
+
+/// Writes a value as JSON, without its type. The result for a value with something
+/// unknown in it is unknown, but its first character is known if the type gives it.
+@derive(Copy)
+pub struct JsonEncode { unused: u8 = 0 }
+
+impl cty.Function for JsonEncode {
+    fn signature(_f: JsonEncode) -> cty.Signature {
+        cty.Signature {
+            description: "Returns a string containing a JSON representation of the given value.",
+            parameters: [cty.Parameter { name: "val", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true }],
+        }
+    }
+    fn return_type(_f: JsonEncode, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: JsonEncode, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let v: view cty.Value = args[0]
+        if v.is_null() { return cty.Value.string("null") }
+        if v.is_wholly_known() { return cty.Value.string(v.as_view().to_json()?) }
+        // The JSON of a value that can be null can also start with an "n".
+        if !v.is_definitely_not_null() { return cty.Value.unknown(.String) }
+        let ty = v.type_of()
+        let start = if ty is .String {
+            "\""
+        } else if ty.is_object() || ty is .Map(_) {
+            "{"
+        } else if ty is .Tuple(_) | .List(_) | .Set(_) { "[" } else { return cty.Value.unknown(.String) }
+        let known = cty.Value.unknown(.String).refine().full_prefix(start) ?? { return cty.Value.unknown(.String) }
+        known.finish()
+    }
+    fn refine(_f: JsonEncode, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[JsonEncode]].
+pub fn json_encode(move val: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(JsonEncode {}, [move val])? }
+
+/// Reads JSON. An object gives an object, an array gives a tuple, and the other
+/// values give the value of the same kind.
+///
+/// For an unknown text whose first character is known, that character can give the
+/// type of the result, or an error.
+@derive(Copy)
+pub struct JsonDecode { unused: u8 = 0 }
+
+impl cty.Function for JsonDecode {
+    fn signature(_f: JsonDecode) -> cty.Signature {
+        cty.Signature {
+            description: "Parses the given string as JSON and returns a value corresponding to what the JSON document describes.",
+            parameters: [cty.Parameter { name: "str", ty: .String }],
+        }
+    }
+    fn return_type(_f: JsonDecode, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args[0].is_known() {
+            let text = args[0].as_str()?
+            return cty.Type.implied_by_json(text) catch { e => fail cty.CallError.failed("$e") }
+        }
+        match first_json_char(args[0].range()?.prefix()? ?? "") {
+            .None => .Dynamic,
+            // The members of an object or array are not known.
+            .Some('{' | '[' | 'n') => .Dynamic,
+            .Some('"') => .String,
+            .Some('t' | 'f') => .Bool,
+            .Some(c) if c == '-' || c == '.' || c >= '0' && c <= '9' => .Number,
+            .Some(c) => fail cty.CallError.argument(0, "a JSON document cannot begin with the character ${quoted_char(c)}"),
+        }
+    }
+    fn run(_f: JsonDecode, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        cty.Value.from_untyped_json(args[0].as_str()?)?
+    }
+}
+
+/// Calls [[JsonDecode]].
+pub fn json_decode(move text: cty.Value) -> cty.Value fails { cty.CallError } { cty.call(JsonDecode {}, [move text])? }
+
+/// The first character that is not a space. As in Go, that means each space of
+/// Unicode, although JSON has only four of them.
+priv fn first_json_char(text: str) -> Option<u32> {
+    for given in text.chars() {
+        let c: u32 = given
+        let is_space = c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200A || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+        if !is_space { return .Some(c) }
+    }
+    .None
+}

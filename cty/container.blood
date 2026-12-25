@@ -93,6 +93,36 @@ pub fn Value.object(move attributes: Vec<(str, Value)>) -> Value {
     Value { ty: .Object { names: move names, types: move types, optional: [] }, data: .Items(move items) }
 }
 
+/// A list of objects whose attributes are all strings, such as the lines of a table.
+/// Each row has a text for each name, in the order of the names. The list can be
+/// empty. A row of another length gives the error `NoSuchElement`.
+///
+/// The list has the names only once. If a name occurs more than once, the last one
+/// counts.
+pub fn Value.list_of_records(move names: Vec<str>, move rows: Vec<Vec<str>>) -> Value fails { Error } {
+    let width = names.len()
+    let pairs = Vec.with_capacity<(str, u64)>(width)
+    for name in move names { pairs.push((move name, pairs.len())) }
+    // The place in a row for each attribute in the order of the type.
+    let places = Vec.with_capacity<u64>(width)
+    let sorted_names = Vec.with_capacity<str>(width)
+    let sorted = sorted_by_name<u64>(move pairs)
+    for pair in move sorted {
+        let (name, place) = move pair
+        sorted_names.push(move name)
+        places.push(place)
+    }
+    let items = Vec.with_capacity<Data>(rows.len())
+    for row in rows {
+        if row.len() != width { fail Error.NoSuchElement }
+        let cells = Vec.with_capacity<Data>(places.len())
+        for place in places { cells.push(.Str(normalize(row[place]))) }
+        items.push(.Items(move cells))
+    }
+    let types = Vec.filled(sorted_names.len(), Type.String)
+    Value { ty: .List(.Object { names: move sorted_names, types: move types, optional: [] }), data: .Items(move items) }
+}
+
 /// The type of an element of a list, map, set, tuple or object. The caller checks
 /// that `i` is less than the length of a tuple or object. As in a
 /// [[ValueView]], none is the dynamic type.

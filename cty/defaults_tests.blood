@@ -1,0 +1,116 @@
+namespace cty
+
+/// `list(object({ port = optional(number, "80"), tags = tuple([object({ x = optional(string, "y") })]) }))`
+priv fn ports() -> BuiltType fails { TypeBuildError, PathError } {
+    let b = TypeBuilder.new()
+    b.add(.Number)
+    b.set_default(Value.string("80"))?
+    b.add(.String)
+    b.set_default(Value.string("y"))?
+    b.object(["x"])?
+    b.tuple(1)?
+    b.object(["port", "tags"])?
+    b.list()?
+    b.finish()?
+}
+
+test "a type from its parts has the default values" {
+    let BuiltType { ty, defaults } = ports()?
+    let inner = Type.object_with_optional([("x", .String)], ["x"])?
+    assert ty == .List(Type.object_with_optional([("port", .Number), ("tags", .Tuple([move inner]))], ["port"])?)
+    let .Some(d) = defaults else { fail Error.Null }
+    assert d.for_type() == ty
+    let top = d.as_view()
+    assert top.names().len() == 0 && top.at(0).is_none() && top.attribute("port").is_none() && top.value("port").is_none()
+    let .Some(object) = top.element() else { fail Error.Null }
+    assert object.names() == ["port"]
+    assert object.nested_names() == ["tags"]
+    assert object.element().is_none()
+    assert object.value("port") == .Some(Value.number(Number.from_i64(80)))
+    let .Some(tags) = object.attribute("tags") else { fail Error.Null }
+    assert tags.nested_places() == [0]
+    assert tags.at(1).is_none()
+    let .Some(first) = tags.at(0) else { fail Error.Null }
+    assert first.value("x") == .Some(Value.string("y"))
+}
+
+test "defaults go into missing and null attributes" {
+    let BuiltType { ty, defaults } = ports()?
+    let .Some(d) = defaults else { fail Error.Null }
+    let tags = Value.tuple([Value.object([])])
+    let given = Value.tuple([Value.object([("port", Value.null(.Dynamic)), ("tags", tags)]), Value.null(.Dynamic)]).with_mark("m")
+    let got = d.apply(given).convert(ty)?
+    let port = Value.number(Number.from_i64(80))
+    let first = Value.object([("port", port), ("tags", Value.tuple([Value.object([("x", Value.string("y"))])]))])
+    let element = first.type_of().to_owned()
+    assert got == Value.list([move first, Value.null(move element)])?.with_mark("m")
+    // A value of another form gets no defaults, and the conversion gives the error.
+    assert d.apply(Value.string("no")) == Value.string("no")
+}
+
+test "names are in NFC, also for the defaults" {
+    let b = TypeBuilder.new()
+    b.add(.String)
+    b.set_default(Value.string("x"))?
+    b.object(["e\u{301}"])?
+    let .Some(d) = b.finish()?.defaults else { fail Error.Null }
+    let none = Value.object([("\u{e9}", Value.null(.String))])
+    assert d.apply(none) == Value.object([("\u{e9}", Value.string("x"))])
+    assert d.as_view().value("e\u{301}") == .Some(Value.string("x"))
+}
+
+test "defaults compare by their types, values and places" {
+    let one = ports()?
+    assert one == ports()?
+    let b = TypeBuilder.new()
+    // The table of types has another order.
+    b.add(.Bool)
+    b.set_default(Value.bool(true))?
+    b.object(["x"])?
+    let bools = b.finish()?
+    let c = TypeBuilder.new()
+    c.add(.String)
+    c.set_default(Value.string("true"))?
+    c.object(["x"])?
+    let strings = c.finish()?
+    assert bools != strings
+    assert bools != one
+    assert bools == bools.clone()
+}
+
+test "a builder refuses calls that do not fit" {
+    let b = TypeBuilder.new()
+    assert (try b.list()) is .Err(.Missing)
+    let missing: Option<BuiltType> = try TypeBuilder.new().finish()
+    assert missing.is_none()
+    b.add(.List(.String))
+    b.set_default(Value.string("x")) catch {
+        TypeBuildError.Missing => assert false,
+        TypeBuildError.Incomplete => assert false,
+        err => assert err.message == "list of string required, but have string",
+    }
+    // The attribute is still optional, without a default value.
+    b.tuple(1) catch { err => assert err == .Incomplete }
+    b.object(["a"])?
+    let BuiltType { ty, defaults } = b.finish()?
+    assert ty.is_optional("a")
+    assert defaults.is_none()
+}
+
+test "a default value can have marks, and be unknown" {
+    let b = TypeBuilder.new()
+    b.add(.String)
+    b.set_default(Value.string("x").with_mark("m"))?
+    b.add(.String)
+    b.set_default(Value.unknown(.String))?
+    b.object(["a", "b"])?
+    b.set()?
+    let .Some(d) = b.finish()?.defaults else { fail Error.Null }
+    let given = Value.set([Value.object([("a", Value.unknown(.String))])])?
+    // The default value is not null, so the unknown attribute is not either.
+    let element = Value.object([("a", Value.unknown(.String).refine_not_null()?), ("b", Value.unknown(.String))])
+    assert d.apply(given) == Value.set([move element])?
+    let empty = Value.set([Value.object([])])?
+    let filled = Value.object([("a", Value.string("x")), ("b", Value.unknown(.String))])
+    assert d.apply(empty) == Value.set([move filled])?.with_mark("m")
+}

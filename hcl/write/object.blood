@@ -1,0 +1,148 @@
+/// Objects in a file.
+namespace hcl.write
+
+/// The items of an object, in the order of the source.
+pub fn File.items(f: File, id: ExpressionId) -> Vec<ItemId> from {} fails { EditError } {
+    let object = live_object(f.tree, id)?
+    let out: Vec<ItemId> = []
+    let at = f.tree.nodes[object].first
+    while at != NONE {
+        if f.tree.nodes[at].kind is .Item { .. } { out.push(ItemId { node: at }) }
+        at = f.tree.nodes[at].after
+    }
+    out
+}
+
+/// The first item with this name. See [[File.item_name]]. Like the attributes of
+/// an object value, two names are equal if they have the same normal form.
+pub fn File.item(f: File, id: ExpressionId, name: str) -> Option<ItemId> fails { EditError } {
+    let object = live_object(f.tree, id)?
+    let node = f.tree.names.lookup(NameKey { parent: object, name: normal(name) }) ?? { return .None }
+    .Some(ItemId { node })
+}
+
+/// The name of an item: `a` for a key that is `a` or `"a"`. A key that is another
+/// expression, such as `(a)`, gives none.
+pub fn File.item_name(f: File, id: ItemId) -> Option<str> from {} fails { EditError } {
+    let .Item { name } = f.tree.nodes[live_item(f.tree, id)?].kind else { return .None }
+    name.clone()
+}
+
+/// The expression of the key.
+pub fn File.item_key(f: File, id: ItemId) -> ExpressionId fails { EditError } { ExpressionId { node: key_of(f.tree, live_item(f.tree, id)?) } }
+
+pub fn File.item_value(f: File, id: ItemId) -> ExpressionId fails { EditError } { ExpressionId { node: value_of(f.tree, live_item(f.tree, id)?) } }
+
+priv fn live_object(t: Tree, id: ExpressionId) -> u64 fails { EditError } {
+    let node = live_expression(t, id)?
+    if t.nodes[node].kind is .Expression(.Object { .. }) { node } else { fail EditError.NotAnObject }
+}
+
+/// Gives the first item with this name a new value, or adds an item at the end of
+/// the object.
+///
+/// A new item is on the same line if the object is on one line, and otherwise on
+/// a line of its own. The key has quotes only if it needs them. The ID of the old
+/// value does not work after this.
+pub fn File.set_item(mut f: File, id: ExpressionId, name: str, move value: NewExpression) -> ItemId fails { EditError } {
+    let object = live_object(f.tree, id)?
+    let old = f.item(id, name)?
+    let indent = if f.tree.nodes[object].kind is .Expression(.Object { indent, .. }) { indent } else { Gap {} }
+    let item = NONE
+    if old is .Some(i) {
+        item = i.node
+        let _ = replace(mut f.tree, value_of(f.tree, item), move value, indent)
+    } else {
+        item = append_item(mut f.tree, object, normal(name), move value, indent)
+        add_to_index(mut f.tree, item)
+    }
+    if ends_heredoc(f.tree, value_of(f.tree, item)) { end_heredoc(mut f.tree, object, item) }
+    ItemId { node: item }
+}
+
+priv fn append_item(mut t: Tree, object: u64, name: str, move value: NewExpression, indent: Gap) -> u64 {
+    let .Expression(.Object { many_lines, .. }) = t.nodes[object].kind else { return NONE }
+    let tail = t.nodes[object].last
+    let brace = t.nodes[tail].to - 1
+    // The tokens after the last item that stay on its line. The new item comes
+    // after them.
+    let head = t.nodes[tail].from
+    if many_lines {
+        if !breaks_line(t, last_piece(t, t.nodes[tail].before)) {
+            while head < brace && !breaks_line(t, head) { head = head + 1 }
+            let rest = split_tail(mut t, object, std.num.min(head + 1, brace))
+            if head == brace {
+                extend(mut t, rest, .Newline, b"\n", Gap {})
+                t.pieces[brace].gap = outer(indent)
+            }
+        }
+    } else {
+        let rest = split_tail(mut t, object, brace)
+        let has_comma = false
+        for i in head..brace { if t.pieces[i].kind == .Comma { has_comma = true } }
+        if t.nodes[t.nodes[rest].before].kind is .Item { .. } {
+            if !has_comma { extend(mut t, rest, .Comma, b",", Gap {}) }
+        } else { t.pieces[brace].gap = Gap { spaces: 1 } }
+    }
+    let item = add_node(mut t, .Item { name: .Some(name.clone()) }, 0, 0)
+    link(mut t, object, t.nodes[object].last, item)
+    // After the opening brace, `for` starts a for expression.
+    let previous = t.nodes[item].before
+    while previous != NONE && t.nodes[previous].kind is .Plain { previous = t.nodes[previous].before }
+    let is_bare = hcl.is_identifier(name) && !name.starts_with("\u{FEFF}") && (name != "for" || previous != NONE)
+    let key = append(mut t, item, .Expression(if is_bare { .Other } else { .Text }), 0, 0)
+    let gap = if many_lines { indent } else { Gap { spaces: 1 } }
+    if is_bare { extend(mut t, key, .Ident, name, gap) } else {
+        let tokens: Vec<Token> = []
+        push_quoted(mut tokens, name)
+        for k in tokens { extend(mut t, key, k.kind, k.bytes, if k.kind == .OQuote { gap } else { Gap {} }) }
+    }
+    let equal = append(mut t, item, .Plain, 0, 0)
+    extend(mut t, equal, .Equal, b"=", Gap { spaces: 1 })
+    let _ = graft(mut t, move value, item, NONE, Gap { spaces: 1 }, indent)
+    if many_lines {
+        let end = append(mut t, item, .Plain, 0, 0)
+        extend(mut t, end, .Newline, b"\n", Gap {})
+    }
+    item
+}
+
+/// Moves the tokens of the last node of an object that are before `at` to a new
+/// node before it, which can be empty. Gives the new node.
+priv fn split_tail(mut t: Tree, object: u64, at: u64) -> u64 {
+    let tail = t.nodes[object].last
+    let node = add_node(mut t, .Plain, t.nodes[tail].from, at)
+    t.nodes[tail].from = at
+    link(mut t, object, tail, node)
+    node
+}
+
+/// Makes sure that a newline comes after the item, because its value ends with
+/// the marker of a heredoc. An item that ends its line needs no comma, and a line
+/// cannot start with one.
+priv fn end_heredoc(mut t: Tree, object: u64, item: u64) {
+    let start = next_node(t, object, value_of(t, item))
+    let first = t.nodes[start].from
+    if t.pieces[first].kind == .Newline { t.pieces[first].gap = Gap {}; return }
+    // The comma can come after comments.
+    let node = start
+    let at = t.nodes[node].from
+    while t.pieces[at].kind == .Comment {
+        at = at + 1
+        if at == t.nodes[node].to { node = next_node(t, object, node); at = t.nodes[node].from }
+    }
+    if t.pieces[at].kind == .Comma { t.pieces[at] = Piece { kind: .Newline, gap: Gap {}, from: t.text.len(), to: t.text.len() + 1 }; t.text.push('\n') }
+    if t.pieces[t.nodes[start].from].kind != .Newline {
+        let end = add_node(mut t, .Plain, 0, 0)
+        link(mut t, item, t.nodes[value_of(t, item)].after, end)
+        extend(mut t, end, .Newline, b"\n", Gap {})
+    }
+    if t.nodes[object].kind is .Expression(.Object { indent, .. }) { t.nodes[object].kind = .Expression(.Object { many_lines: true, indent }) }
+}
+
+/// The first node with tokens after `node`, in `root`.
+priv fn next_node(t: Tree, root: u64, node: u64) -> u64 {
+    let at = next_outside(t, root, node)
+    while at != NONE && t.nodes[at].from == t.nodes[at].to { at = next_in(t, root, at) }
+    at
+}

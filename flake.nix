@@ -1,0 +1,59 @@
+{
+  description = "Blood HCL development environment";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      flake-utils,
+      ...
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
+      let
+        pkgs = import nixpkgs {
+          inherit system;
+        };
+
+        go = pkgs.go-bin.fromGoMod ./go.mod;
+
+        blood = pkgs.callPackage ./nix/blood.nix { };
+      in
+      {
+        packages.blood = blood;
+
+        devShells.default = pkgs.mkShell {
+          buildInputs = [
+            # Blood compiler and tools
+            blood
+
+            # Pre-commit lint runner
+            pkgs.prek
+
+            # Shell script linter
+            pkgs.shellcheck
+          ]
+          # Blood links with Clang, which the macOS shell already has.
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.clang ];
+
+          # Fail if a project pins another Blood version, instead of
+          # downloading that version into ~/.blood.
+          BLOOD_TOOLCHAIN_AUTO = "0";
+
+          shellHook = ''
+            # Install the prek Git shim if it is not there yet.
+            if hooks_dir=$(git rev-parse --git-path hooks 2>/dev/null) \
+              && ! grep -qs prek "$hooks_dir/pre-commit"; then
+              prek install --config prek.toml \
+                || echo "Could not install the prek hooks; run 'prek install --config prek.toml' to see why." >&2
+            fi
+          '';
+        };
+      }
+    );
+}

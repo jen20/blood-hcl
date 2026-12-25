@@ -121,7 +121,7 @@ priv fn read_text(mut r: msgpack.Reader, otherwise: str) -> Vec<u8> fails { Prob
 priv fn put_key(mut b: cty.ValueBuilder, move key: Vec<u8>, is_object: bool) fails { Problem } {
     // The name of an attribute must be the same byte for byte. No name has invalid
     // UTF-8, but it can have the character that takes the place of it.
-    let text = std.text.from_utf8_lossy(key)
+    let text = if is_object { std.text.from_utf8_lossy(key) } else { cty.normalize_bytes(key) }
     let raw: [u8] = text
     if is_object && raw != key { fail problem("unsupported attribute") }
     b.key(text) catch { e => fail build_problem(move e) }

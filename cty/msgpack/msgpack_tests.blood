@@ -217,3 +217,8 @@ test "the type of an empty tuple can be null in the input" {
     // Go writes null for a type that is made from a nil slice.
     assert hex(encode(null, .Dynamic)?) == "92c40c5b227475706c65222c5b5d5dc0"
 }
+
+test "a key with bad bytes becomes the same text as a value" {
+    let m = decode([129, 162, 226, 130, 162, 226, 130], .Map(.String))?
+    assert m == cty.Value.map([("\u{FFFD}\u{FFFD}", cty.Value.string("\u{FFFD}\u{FFFD}"))])?
+}

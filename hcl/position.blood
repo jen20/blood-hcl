@@ -1,0 +1,94 @@
+/// Positions and ranges in source.
+namespace hcl
+
+/// A position in source.
+@derive(Copy, Eq)
+pub struct Pos {
+    /// The line, where 1 is the first one.
+    pub line: u64,
+    /// The column, where 1 is the first one. It counts grapheme clusters: the
+    /// characters that a reader sees. See [[next_grapheme]].
+    pub column: u64,
+    /// The number of bytes before the position.
+    pub byte: u64,
+}
+
+/// The start of a file.
+pub fn Pos.initial() -> Pos { Pos { line: 1, column: 1, byte: 0 } }
+
+/// The source from a position up to, but not including, another. The syntax
+/// tree uses it, because all parts of one tree are in one file. A [[Range]]
+/// also names the file.
+@derive(Copy, Eq)
+pub struct Span { pub start: Pos, pub end: Pos }
+
+/// The span from the start of this one to the end of the other.
+pub fn Span.to(from: Span, to: Span) -> Span { Span { start: from.start, end: to.end } }
+
+/// The empty span at the end.
+pub fn Span.at_end(s: Span) -> Span { Span { start: s.end, end: s.end } }
+
+pub fn Span.in_file(s: Span, filename: str) -> Range from {} { Range { filename: filename.clone(), start: s.start, end: s.end } }
+
+/// The source in a file from a position up to, but not including, another.
+///
+/// An operation on two ranges has no meaning if they are in different files,
+/// unless its description says otherwise.
+@derive(Eq)
+pub struct Range { pub filename: str, pub start: Pos, pub end: Pos }
+
+/// The range from the start of this one to the end of the other.
+pub fn Range.to(from: Range, to: Range) -> Range { from.within(from.start, to.end) }
+
+/// The smallest range that covers both. An empty range does not count.
+pub fn Range.cover(a: Range, b: Range) -> Range {
+    if a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    let start = if a.start.byte < b.start.byte { a.start } else { b.start }
+    let end = if a.end.byte > b.end.byte { a.end } else { b.end }
+    a.within(start, end)
+}
+
+priv fn Range.within(r: Range, start: Pos, end: Pos) -> Range { Range { filename: r.filename.clone(), start, end } }
+
+pub fn Range.is_empty(r: Range) -> bool { r.start.byte == r.end.byte }
+
+/// Whether the byte is in the range.
+pub fn Range.contains(r: Range, byte: u64) -> bool { byte >= r.start.byte && byte < r.end.byte }
+
+/// Whether the ranges have a part in common. Empty ranges and ranges in
+/// different files have none.
+pub fn Range.overlaps(a: Range, b: Range) -> bool {
+    if a.filename != b.filename || a.is_empty() || b.is_empty() { return false }
+    a.contains(b.start.byte) || a.contains(b.end.byte) || b.contains(a.start.byte) || b.contains(a.end.byte)
+}
+
+/// The part that the ranges have in common. If there is none, this is the
+/// empty range at the start of `a`.
+pub fn Range.overlap(a: Range, b: Range) -> Range {
+    if !a.overlaps(b) { return a.within(a.start, a.start) }
+    let start = if a.start.byte > b.start.byte { a.start } else { b.start }
+    let end = if a.end.byte < b.end.byte { a.end } else { b.end }
+    a.within(start, end)
+}
+
+/// A range in three parts.
+@derive(Eq)
+pub struct Partition { pub before: Range, pub overlap: Range, pub after: Range }
+
+/// Splits `a` into the part that it has in common with `b`, and what is before
+/// and after that part. If there is no such part, all three are empty.
+pub fn Range.partition(a: Range, b: Range) -> Partition {
+    let overlap = a.overlap(b)
+    if overlap.is_empty() { return Partition { before: overlap.clone(), after: overlap.clone(), overlap } }
+    Partition { before: a.within(a.start, overlap.start), after: a.within(overlap.end, a.end), overlap }
+}
+
+/// The form is `main.hcl:1,2-3`, or `main.hcl:1,2-3,4` for more than one line.
+impl std.Show for Range {
+    fn show(r: Range, mut out: str) {
+        out.push("${r.filename}:${r.start.line},${r.start.column}-")
+        if r.start.line != r.end.line { out.push("${r.end.line},") }
+        out.push("${r.end.column}")
+    }
+}

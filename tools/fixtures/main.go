@@ -5,6 +5,9 @@
 //
 // With the flag -nfc it writes the tables for Unicode normalization and their
 // test data instead. It downloads the test data from unicode.org.
+//
+// With the flag -hcl it writes the tables and the results of HCL instead, for
+// the directory ../../hcl/testdata.
 package main
 
 import (
@@ -24,11 +27,18 @@ import (
 
 func main() {
 	tables := flag.Bool("nfc", false, "write the tables for Unicode normalization and their test data")
+	syntax := flag.Bool("hcl", false, "write the tables and the results of HCL")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		log.Fatal("usage: fixtures [-nfc] DIR")
+		log.Fatal("usage: fixtures [-nfc | -hcl] DIR")
 	}
 	dir := flag.Arg(0)
+	if *syntax {
+		if err := hclFixtures(dir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *tables {
 		if err := nfc(dir); err != nil {
 			log.Fatal(err)

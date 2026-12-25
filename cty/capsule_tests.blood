@@ -1,0 +1,29 @@
+namespace cty
+
+test "capsules match go-cty: types" { provide { std.sys.Host } { compare_containers("capsules.tsv", "type", 24)? } }
+test "capsules match go-cty: equality of types" { provide { std.sys.Host } { compare_containers("capsules.tsv", "sametype", 570)? } }
+test "capsules match go-cty: values and sets" { provide { std.sys.Host } { compare_containers("capsules.tsv", "value", 80)? } }
+test "capsules match go-cty: equality" { provide { std.sys.Host } { compare_containers("capsules.tsv", "equal", 2500)? } }
+test "capsules match go-cty: which conversions exist" { provide { std.sys.Host } { compare_conversions("capsules.tsv", "find", 570)? } }
+test "capsules match go-cty: unified types" { provide { std.sys.Host } { compare_conversions("capsules.tsv", "unify", 570)? } }
+test "capsules match go-cty: conversions" { provide { std.sys.Host } { compare_conversions("capsules.tsv", "convert", 900)? } }
+
+test "a capsule gives its number only for its own type" {
+    let door = Value.capsule("door", 7)
+    assert door.as_capsule("door")? == 7
+    assert (try door.as_capsule("key")) is .Err(.WrongType)
+    assert (try door.as_str()) is .Err(.WrongType)
+    assert (try Value.string("door").as_capsule("door")) is .Err(.WrongType)
+    assert (try Value.null(.Capsule("door")).as_capsule("door")) is .Err(.Null)
+    assert (try Value.unknown(.Capsule("door")).as_capsule("door")) is .Err(.Unknown)
+    assert (try Value.unknown(.Dynamic).as_capsule("door")) is .Err(.Unknown)
+    assert (try Value.capsule("door", 7).with_mark("a").as_capsule("door")) is .Err(.Marked)
+    assert "${door.type_of()}" == "door"
+}
+
+test "a caller keeps its data in a table, and a transform replaces capsules" {
+    let table = ["front", "back"]
+    let v = Value.list([Value.capsule("door", 1), Value.capsule("door", 0)])?
+    let names = v.transform { _, move x => match try x.as_capsule("door") { .Ok(id) => Value.string(table[id]), .Err(_) => move x } }?
+    assert names == Value.list([Value.string("back"), Value.string("front")])?
+}

@@ -1,0 +1,32 @@
+/// Capsules: values that stand for data of the caller.
+///
+/// A capsule holds the name of its type and a number. The number is the place
+/// of the data in a table that the caller owns. cty never looks at the data, so
+/// it needs no function of the caller:
+///
+/// ```blood
+/// let connection = cty.Value.capsule("connection", connections.len())
+/// connections.push(move data)
+/// let data = connections[connection.as_capsule("connection")?]
+/// ```
+///
+/// - Two capsules are equal if their types and their numbers are. If two capsules
+///   with equal data must be equal, give the data one number.
+/// - A capsule converts to no other type, and no other type converts to one. A
+///   caller can replace capsules at any depth with [[Value.transform]].
+/// - [[Type.name]] gives the name of the type, for messages.
+namespace cty
+
+/// A capsule with the type `.Capsule(type_name)` and the number `id`.
+pub fn Value.capsule(move type_name: str, id: u64) -> Value { Value { ty: .Capsule(move type_name), data: .Capsule(id) } }
+
+/// The number of a capsule. A capsule with another type name gives the error
+/// `WrongType`, so the number always belongs to the table for that name.
+pub fn Value.as_capsule(v: Value, type_name: str) -> u64 fails { Error } { v.as_view().as_capsule(type_name)? }
+
+/// The same as [[Value.as_capsule]].
+pub fn ValueView.as_capsule(move v: ValueView, type_name: str) -> u64 fails { Error } {
+    let fits = v.ty is .Some(.Capsule(name)) && name == type_name
+    if fits && v.data is .Stored(.Capsule(id)) { return id }
+    fail no_contents(v, fits)
+}

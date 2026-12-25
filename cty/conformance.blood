@@ -78,6 +78,7 @@ priv fn compare_step(at: ConformStep, depth: u64, mut messages: Vec<str>, mut st
         .String => if at.given is .String { return },
         .Number => if at.given is .Number { return },
         .Bool => if at.given is .Bool { return },
+        .Capsule(name) => if at.given is .Capsule(other) { if other == name { return } },
     }
     if steps.len() == first { messages.push("${at.want.name()} required, but received ${at.given.name()}") }
 }

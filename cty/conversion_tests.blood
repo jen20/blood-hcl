@@ -54,8 +54,8 @@ priv fn applied_text(values: [Value], allow: Allow) -> str fails { TooManyDigits
     std.text.join(all, " ; ")
 }
 
-priv fn compare_conversions(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
-    let text = std.sys.Fs.read_text("cty/testdata/conversions.tsv")?
+priv fn compare_conversions(file: str, kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -98,12 +98,12 @@ priv fn compare_conversions(kind: str, least: u64) needs { std.sys.Fs, std.test.
     assert rows >= least
 }
 
-test "conversions match go-cty: values" { provide { std.sys.Host } { compare_conversions("convert", 8000)? } }
-test "conversions of values whose type was not known match go-cty" { provide { std.sys.Host } { compare_conversions("late", 500)? } }
-test "conversions match go-cty: which ones exist, and the text for the others" { provide { std.sys.Host } { compare_conversions("find", 3000)? } }
-test "types conform to a type as in go-cty" { provide { std.sys.Host } { compare_conversions("conform", 3000)? } }
-test "types unify as in go-cty" { provide { std.sys.Host } { compare_conversions("unify", 3000)? } }
-test "the conversions to a unified type match go-cty" { provide { std.sys.Host } { compare_conversions("apply", 800)? } }
+test "conversions match go-cty: values" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "convert", 8000)? } }
+test "conversions of values whose type was not known match go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "late", 500)? } }
+test "conversions match go-cty: which ones exist, and the text for the others" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "find", 3000)? } }
+test "types conform to a type as in go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "conform", 3000)? } }
+test "types unify as in go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "unify", 3000)? } }
+test "the conversions to a unified type match go-cty" { provide { std.sys.Host } { compare_conversions("conversions.tsv", "apply", 800)? } }
 
 test "a conversion error has the path of the value" {
     let port = Value.object([("ports", Value.list([Value.string("80"), Value.string("http")])?)])

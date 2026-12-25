@@ -13,6 +13,9 @@ pub enum Type {
     Bool,
     /// The type of a value whose type is not known yet.
     Dynamic,
+    /// The type of capsules with this name. Two capsule types are equal if their
+    /// names are. capsule.blood describes them.
+    Capsule(str),
     /// A list. The elements all have one type.
     List(Type),
     /// A map from strings. The elements all have one type.
@@ -146,6 +149,7 @@ priv fn type_name(t: Type, constraint: bool) -> str {
             .Number => out.push("number"),
             .Bool => out.push("bool"),
             .Dynamic => out.push(if !constraint { "dynamic" } else if out == "" { "any type" } else { "any single type" }),
+            .Capsule(name) => out.push(name),
             .Tuple(_) => out.push("tuple"),
             .Object { .. } => out.push("object"),
             .List(e) => {
@@ -210,6 +214,7 @@ priv fn same_shape(given: Type, want: Type, mut pairs: Vec<TypePair>) -> bool fr
         .String => given is .String,
         .Number => given is .Number,
         .Bool => given is .Bool,
+        .Capsule(name) => given is .Capsule(other) && other == name,
         .List(w) => {
             let .List(g) = given else { return false }
             pairs.push(TypePair { given: g, want: w })
@@ -290,6 +295,7 @@ pub fn Type.without_optional_attributes(t: Type) -> Type {
                     .Number => .Number,
                     .Bool => .Bool,
                     .Dynamic => .Dynamic,
+                    .Capsule(name) => .Capsule(name.clone()),
                     .List(_) => .List(done.pop() ?? Type.Dynamic),
                     .Map(_) => .Map(done.pop() ?? Type.Dynamic),
                     .Set(_) => .Set(done.pop() ?? Type.Dynamic),

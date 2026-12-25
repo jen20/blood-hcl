@@ -5,9 +5,10 @@ unless this file says otherwise. The files have no license headers.
 Parts of blood-hcl are derived from the projects below, under their
 licenses. Some parts follow the Swift translation of these projects in
 swift-hcl (https://github.com/jen20/swift-hcl), which has the same license.
+The options of hclfmt and the changes of files in fuzz also follow it.
 
 cty (github.com/zclconf/go-cty)
-  Location: cty
+  Location: cty (the packages cty, cty.stdlib and cty.msgpack)
   License:  MIT (the notice follows)
   Source:   https://github.com/zclconf/go-cty (v1.19.0)
 
@@ -35,7 +36,8 @@ cty (github.com/zclconf/go-cty)
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 HCL (github.com/hashicorp/hcl)
-  Location: hcl, hclfmt, cty/defaults.blood, cty/type_builder.blood, and a
+  Location: hcl (the packages hcl, hcl.file, hcl.write and hcl.ext),
+            hclfmt, cty/defaults.blood, cty/type_builder.blood, and a
             copy of the test suite of the specification (specsuite) in
             hcl/testdata/specsuite
   License:  MPL-2.0 (see LICENSE)

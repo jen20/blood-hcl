@@ -1,0 +1,2 @@
+/// Reads and writes values of cty as MessagePack.
+Package { name: "cty.msgpack", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }, Dep { name: "msgpack", source: .Blood }] }

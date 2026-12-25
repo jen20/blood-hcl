@@ -43,6 +43,7 @@ func hclFixtures(dir string) error {
 		"ranges.tsv":                      hclRanges,
 		"diagnostics.tsv":                 hclDiagnostics,
 		"tree.tsv":                        hclTree,
+		"specs.tsv":                       hclSpecs,
 	} {
 		out, err := os.Create(filepath.Join(dir, path))
 		if err != nil {

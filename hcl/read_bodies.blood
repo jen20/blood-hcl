@@ -1,0 +1,179 @@
+/// The first part of each decode: it reads a body and all the bodies in it.
+///
+/// A [[BodyPlan]] says what to read in a body, and names the plans for the
+/// bodies of its blocks by their index. So a plan can also name itself, for a
+/// structure that contains itself. [[read_all_bodies]] follows the plans with a list
+/// of the bodies that it did not read yet, and gives a flat list. A body in that
+/// list comes before the bodies in it. So a loop from the last one to the first
+/// one makes the result of a body after the results of the bodies in it.
+///
+/// Nothing here depends on specifications, and only this part depends on the
+/// kind of the body.
+namespace hcl
+
+/// Different names with an index, for a quick search.
+priv struct NameIndex {
+    names: Vec<str>,
+    /// The index of each name if there are more than [[FEW_ATTRIBUTES]], and
+    /// otherwise nothing, as in [[Body]].
+    places: Map<str, u64>,
+}
+
+priv fn no_names() -> NameIndex { NameIndex { names: [], places: .new() } }
+
+priv fn find_name(all: NameIndex, name: str) -> Option<u64> {
+    if all.names.len() > FEW_ATTRIBUTES { return all.places.lookup_str(name) }
+    for i in 0..all.names.len() { if all.names[i] == name { return .Some(i) } }
+    .None
+}
+
+/// The index of the name. It adds the name if it is new.
+priv fn add_name(mut all: NameIndex, name: str) -> u64 {
+    if find_name(all, name) is .Some(i) { return i }
+    let n = all.names.len()
+    if n == FEW_ATTRIBUTES { for i in 0..n { all.places.insert(all.names[i].clone(), i) } }
+    if n >= FEW_ATTRIBUTES { all.places.insert(name.clone(), n) }
+    push_exact(mut all.names, name.clone())
+    n
+}
+
+/// What to read in a body.
+priv struct BodyPlan {
+    /// Whether to read all of the body as attributes, without the schema.
+    only_attributes: bool,
+    schema: BodySchema,
+    /// The attributes of the schema.
+    attributes: NameIndex,
+    /// The types of blocks of the schema, and the readers of each one.
+    types: NameIndex,
+    readers_of: Vec<Vec<u64>>,
+    readers: Vec<BlockReader>,
+}
+
+/// Something that needs the blocks of one type. Two readers of a body can need
+/// the same blocks.
+@derive(Copy)
+priv struct BlockReader {
+    /// The index of the plan for the bodies of the blocks.
+    plan: u64,
+    /// Whether it needs only the first block.
+    only_first: bool,
+}
+
+/// What a plan takes from a body.
+priv struct ReadBody {
+    plan: u64,
+    attributes: Vec<Attribute>,
+    /// For each name in the plan, the index in `attributes`.
+    found: Vec<Option<u64>>,
+    /// For each reader, the indices of the bodies of its blocks.
+    blocks: Vec<Vec<u64>>,
+    /// The readers that need only one block, but have more, with the place of the
+    /// second one.
+    repeated: Map<u64, Range>,
+    missing_item: Option<Range>,
+    /// The labels and the place of the block with this body.
+    labels: Vec<Label>,
+    filename: str,
+    definition: Span,
+    unknown: bool,
+    marks: cty.Marks,
+    /// The diagnostics of the read, as a number from [[Problems]].
+    problems: u64,
+    failed: bool,
+}
+
+/// A body that is not read yet, and its index in the result.
+priv struct WaitingBody<B> { body: B, at: u64 }
+
+/// Adds all of the diagnostics, and gives the number of the list.
+priv fn add_problems(mut p: Problems, first: u64, move more: Diagnostics) -> u64 {
+    let list = first
+    let Diagnostics { items } = move more
+    for d in move items { list = add_problem(mut p, list, move d) }
+    list
+}
+
+/// Reads a body with the first plan, and all the bodies in it.
+///
+/// If two readers need the same block, the first one gets a copy.
+priv fn read_all_bodies<B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems) -> Vec<ReadBody> from {} {
+    let bodies: Vec<ReadBody> = [new_body<B>(0, root, [], "", nowhere())]
+    let waiting: Vec<WaitingBody<B>> = [WaitingBody { body: move root, at: 0 }]
+    read_waiting<B>(plans, mut bodies, mut waiting, mut p)
+    bodies
+}
+
+/// The same as [[read_all_bodies]], but the first body can have parts that the
+/// plan does not name. The result has a body with these parts.
+priv fn read_part_of_body<B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems) -> (Vec<ReadBody>, B) from {} {
+    let bodies: Vec<ReadBody> = [new_body<B>(0, root, [], "", nowhere())]
+    let waiting: Vec<WaitingBody<B>> = []
+    let Outcome { value: Partial { content, rest }, diagnostics } = AnyBody.partial_content<B>(move root, plans[0].schema)
+    take_content<B>(plans[0], move content, move diagnostics, 0, mut bodies, mut waiting, mut p)
+    read_waiting<B>(plans, mut bodies, mut waiting, mut p)
+    (move bodies, move rest)
+}
+
+priv fn nowhere() -> Span { Span { start: Pos.initial(), end: Pos.initial() } }
+
+/// Reads the bodies that wait, and the bodies in them.
+priv fn read_waiting<B: AnyBody + std.Clone>(plans: [BodyPlan], mut bodies: Vec<ReadBody>, mut waiting: Vec<WaitingBody<B>>, mut p: Problems) {
+    while (try waiting.pop()) is .Ok(next) {
+        let WaitingBody { body, at } = move next
+        let plan = plans[bodies[at].plan]
+        if plan.only_attributes {
+            let Outcome { value, diagnostics } = AnyBody.just_attributes<B>(move body)
+            bodies[at].failed = diagnostics.has_errors()
+            bodies[at].problems = add_problems(mut p, 0, move diagnostics)
+            bodies[at].attributes = move value
+            continue
+        }
+        let Outcome { value, diagnostics } = AnyBody.content<B>(move body, plan.schema)
+        take_content<B>(plan, move value, move diagnostics, at, mut bodies, mut waiting, mut p)
+    }
+}
+
+/// Keeps the attributes of a body, and gives its blocks to their readers.
+priv fn take_content<B: AnyBody + std.Clone>(plan: BodyPlan, move content: Content<B>, move diagnostics: Diagnostics, at: u64, mut bodies: Vec<ReadBody>, mut waiting: Vec<WaitingBody<B>>, mut p: Problems) {
+    bodies[at].failed = diagnostics.has_errors()
+    bodies[at].problems = add_problems(mut p, 0, move diagnostics)
+    let Content { attributes, blocks } = move content
+    bodies[at].found = Vec.filled(plan.attributes.names.len(), Option<u64>.None)
+    for i in 0..attributes.len() { if find_name(plan.attributes, attributes[i].name) is .Some(slot) { bodies[at].found[slot] = .Some(i) } }
+    bodies[at].attributes = move attributes
+    for _ in 0..plan.readers.len() { push_exact(mut bodies[at].blocks, []) }
+    for block in move blocks { add_block<B>(plan, move block, at, mut bodies, mut waiting) }
+}
+
+/// Gives a block to all of its readers.
+priv fn add_block<B: AnyBody + std.Clone>(plan: BodyPlan, move block: Block<B>, at: u64, mut bodies: Vec<ReadBody>, mut waiting: Vec<WaitingBody<B>>) {
+    let Block { type_name, labels, body, filename, definition_span, .. } = move block
+    let .Some(kind) = find_name(plan.types, type_name) else { return }
+    let wanted: Vec<u64> = []
+    for r in plan.readers_of[kind] {
+        if plan.readers[r].only_first && bodies[at].blocks[r].len() > 0 {
+            if !bodies[at].repeated.contains(r) { bodies[at].repeated.insert(r, definition_span.in_file(filename)) }
+        } else { wanted.push(r) }
+    }
+    if wanted.len() == 0 { return }
+    let last = wanted[wanted.len() - 1]
+    for r in wanted {
+        if r == last { break }
+        let copy = body.clone()
+        bodies[at].blocks[r].push(bodies.len())
+        waiting.push(WaitingBody { body: move copy, at: bodies.len() })
+        bodies.push(new_body<B>(plan.readers[r].plan, body, labels.clone(), filename, definition_span))
+    }
+    let place = bodies.len()
+    push_exact(mut bodies[at].blocks[last], place)
+    bodies.push(new_body<B>(plan.readers[last].plan, body, move labels, filename, definition_span))
+    waiting.push(WaitingBody { body: move body, at: place })
+}
+
+priv fn new_body<B: AnyBody + std.Clone>(plan: u64, body: B, move labels: Vec<Label>, filename: str, definition: Span) -> ReadBody from {} {
+    ReadBody {
+        plan, attributes: [], found: [], blocks: [], repeated: .new(), missing_item: AnyBody.missing_item_range<B>(body), labels, filename: filename.clone(), definition,
+        unknown: AnyBody.is_unknown<B>(body), marks: AnyBody.value_marks<B>(body), problems: 0, failed: false,
+    }
+}

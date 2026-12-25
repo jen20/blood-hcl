@@ -63,7 +63,7 @@ pub fn is_identifier(text: str) -> bool {
 
 priv fn scan(src: [u8], start: Pos, first: ScanMode) -> Vec<Token> from {} {
     let skip: u64 = if src.len() >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { 3 } else { 0 }
-    let pos = Pos { byte: start.byte + skip, ..start }
+    let pos = forward(start, 0, skip)
     let s = Scanner { src, at: skip, pos, pos_at: skip, modes: [first], tokens: [], no_comment_end: false }
     while s.at < src.len() {
         match s.modes[s.modes.len() - 1] {
@@ -84,21 +84,17 @@ priv fn scan(src: [u8], start: Pos, first: ScanMode) -> Vec<Token> from {} {
 priv fn emit(mut s: Scanner, kind: TokenKind, end: u64) {
     // Only spaces and tabs are between tokens, so a byte is a column.
     let gap = s.at - s.pos_at
-    let start = Pos { line: s.pos.line, column: s.pos.column + gap, byte: s.pos.byte + gap }
+    let start = forward(s.pos, gap, gap)
     let pos = start
     let from = s.at
     let at = from
     while at < end {
         // A token can end in the middle of a cluster.
         let next = next_grapheme(s.src[..end], at)
-        pos = if s.src[next - 1] == '\n' {
-            Pos { line: pos.line + 1, column: 1, byte: pos.byte + (next - at) }
-        } else {
-            Pos { line: pos.line, column: pos.column + 1, byte: pos.byte + (next - at) }
-        }
+        pos = if s.src[next - 1] == '\n' { next_line(pos, next - at) } else { forward(pos, 1, next - at) }
         at = next
     }
-    s.tokens.push(Token { kind, span: Span { start, end: pos }, from })
+    s.tokens.push(Token { kind, span: Span { start, end: pos }, from, to: end })
     s.pos = pos
     s.at = end
     s.pos_at = end

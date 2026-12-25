@@ -152,7 +152,7 @@ priv fn start_range_at(e: Expression, node: u64) -> Range from {} {
 /// The span of the bracket at the start of a span.
 priv fn first_character(s: Span) -> Span {
     let p = s.start
-    Span { start: p, end: Pos { line: p.line, column: p.column + 1, byte: p.byte + 1 } }
+    Span { start: p, end: forward(p, 1, 1) }
 }
 
 /// The variables that the expression uses, with the steps after each one, in

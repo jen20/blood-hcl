@@ -1,0 +1,8 @@
+namespace examples.values
+
+/// Converts JSON to a type, and gives the value as MessagePack.
+fn to_msgpack(json: [u8]) -> Vec<u8> fails { cty.PathError } {
+    let ty = cty.Type.object([("id", .Number), ("tags", .Set(.String))])
+    let value = cty.Value.from_untyped_json(json)?.convert(ty)?
+    cty.msgpack.encode(value, ty)?
+}

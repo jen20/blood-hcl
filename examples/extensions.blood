@@ -1,0 +1,11 @@
+namespace examples.extensions
+
+/// Gives the attribute `result` of a file that declares its own functions.
+fn result_of(src: [u8]) -> cty.Value from {} fails { hcl.Diagnostics } {
+    let body = hcl.parse(src, "main.hcl").get()?
+    let hcl.ext.Declarations { functions, rest } = hcl.ext.declared_functions(move body, "function").get()?
+    let extra = hcl.ext.WithFunctions { functions: [("try", .Try), ("can", .Can), ("convert", .Convert)], inner: hcl.OnValues { set: cty.stdlib.Stdlib {} } }
+    let ctx = hcl.EvalContext.new()
+    let spec = hcl.Spec.required_attribute("result", .Dynamic)
+    spec.decode_with(move rest, ctx, functions.with(move extra, .Some(ctx)), mut hcl.NoActions {}).get()?
+}

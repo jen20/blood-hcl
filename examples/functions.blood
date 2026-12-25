@@ -1,0 +1,27 @@
+namespace examples.functions
+
+/// `repeat(text, count)` gives the text several times.
+struct Repeat {}
+
+impl cty.Function for Repeat {
+    fn signature(_f: Repeat) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { name: "text", ty: .String }, cty.Parameter { name: "count", ty: .Number }] } }
+
+    fn return_type(_f: Repeat, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+
+    fn run(_f: Repeat, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let count = args[1].clone().decode<u8>()?
+        let out = ""
+        for _ in 0..count { out.push(args[0].as_str()?) }
+        cty.Value.string(out)
+    }
+}
+
+/// The standard library and `repeat`.
+struct MyFunctions {}
+
+impl cty.FunctionSet for MyFunctions {
+    fn list(_s: MyFunctions, mut l: cty.Lookup) {
+        l.add("repeat", Repeat {})
+        cty.stdlib.Stdlib.list(cty.stdlib.Stdlib {}, mut l)
+    }
+}

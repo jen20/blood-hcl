@@ -1,0 +1,32 @@
+namespace examples.start
+
+@derive(hcl.Decode)
+struct Service {
+    @hcl.Decode(label) name: str
+    image: str
+    port: u16 = 80
+    tags: Vec<str> = []
+}
+
+@derive(hcl.Decode)
+struct Config { domain: str, @hcl.Decode(block) service: Vec<Service> }
+
+/// Lists the services in a file. If the file has an error, gives its text.
+fn list_services(path: str) -> str needs { std.sys.Fs } {
+    let hcl.file.DecodedFile { value, diagnostics, source, .. } = hcl.file.decode_file<Config>(path, hcl.EvalContext.new())
+    let .Some(config) = move value else {
+        let writer = hcl.DiagnosticWriter.new(.Some(80), false)
+        if move source is .Some(file) { writer.add(path, move file) }
+        return writer.text(diagnostics)
+    }
+    let out = ""
+    for s in config.service { out.push("${s.name}.${config.domain} runs ${s.image} on port ${s.port}\n") }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(list_services("examples/services.hcl")) ?? { return 1 }
+        0
+    }
+}

@@ -1,0 +1,9 @@
+namespace examples.spec
+
+/// Decodes a body whose attributes and blocks are only known while the program runs.
+fn read_rules(src: [u8]) -> cty.Value from {} fails { hcl.Diagnostics } {
+    let rule = hcl.Spec.object([("action", hcl.Spec.label(0, "action")), ("port", hcl.Spec.required_attribute("port", .Number))])
+    let spec = hcl.Spec.object([("name", hcl.Spec.required_attribute("name", .String)), ("rules", hcl.Spec.block_list("rule", hcl.BlockCount { least: 1 }, move rule))])
+    let body = hcl.parse(src, "rules.hcl").get()?
+    spec.decode(move body, hcl.EvalContext.new()).get()?
+}

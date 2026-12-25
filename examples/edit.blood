@@ -1,0 +1,13 @@
+namespace examples.edit
+
+/// Changes the image of each service, and adds a block to it.
+fn update(src: [u8]) -> Vec<u8> fails { hcl.Diagnostics, hcl.write.EditError } {
+    let file = hcl.write.File.parse(src, "main.hcl")?
+    for service in file.blocks(file.body())? {
+        let body = file.block_body(service)?
+        let image = hcl.write.NewExpression.parse(b"var.image", "", .initial())?
+        let _ = file.set_attribute(body, "image", move image)?
+        let _ = file.append_block(body, "check", ["http"])?
+    }
+    file.to_bytes()
+}

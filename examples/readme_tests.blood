@@ -1,0 +1,31 @@
+/// Compares the README with the programs in this folder.
+namespace examples
+
+/// The code in the README that is in the language `language`.
+priv fn blocks_of(readme: str, language: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let code = ""
+    let inside = false
+    for line in readme.lines() {
+        if !inside { inside = line == "```$language" } else if line == "```" {
+            out.push(std.mem.take(mut code))
+            inside = false
+        } else { code.push("$line\n") }
+    }
+    out
+}
+
+test "the README shows the code of the examples" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let sources: Vec<str> = []
+        for name in ["start", "evaluate", "functions", "spec", "edit", "generate", "values", "extensions"] { sources.push(std.sys.Fs.read_text("examples/$name.blood")?) }
+        let blocks = blocks_of(readme, "blood")
+        let unknown = [b.clone() for b in blocks if !sources.any(|s| s.contains(b))]
+        assert unknown == []
+        assert blocks.len() == sources.len()
+        let config = std.sys.Fs.read_text("examples/services.hcl")?
+        assert blocks_of(readme, "hcl").contains(config)
+        assert blocks_of(readme, "text").contains(start.list_services("examples/services.hcl"))
+    }
+}

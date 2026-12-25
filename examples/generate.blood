@@ -1,0 +1,14 @@
+namespace examples.generate
+
+@derive(hcl.Decode)
+struct Service { @hcl.Decode(label) name: str, port: u16, tags: Vec<str> = [] }
+
+@derive(hcl.Decode)
+struct Config { @hcl.Decode(block) service: Vec<Service> }
+
+/// The source of a file with the services and one more attribute.
+fn write(config: Config, zone: cty.Value) -> Vec<u8> fails { hcl.EncodeError, hcl.write.EditError, cty.PathError } {
+    let file = hcl.write.File.from_struct<Config>(config)?
+    let _ = file.set_attribute(file.body(), "zone", hcl.write.NewExpression.from_value(zone)?)?
+    file.to_formatted_bytes()
+}

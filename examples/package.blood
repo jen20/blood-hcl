@@ -1,0 +1,5 @@
+/// The programs in the README, with tests.
+Package {
+    name: "examples", caps: [.Env, .Fs, .Stdio], test_caps: [.Fs],
+    deps: [Dep { name: "cty" }, Dep { name: "cty.msgpack" }, Dep { name: "cty.stdlib" }, Dep { name: "hcl" }, Dep { name: "hcl.ext" }, Dep { name: "hcl.file", caps: [.Fs] }, Dep { name: "hcl.write" }]
+}

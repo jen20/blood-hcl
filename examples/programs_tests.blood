@@ -1,0 +1,51 @@
+/// Runs the examples.
+namespace examples
+
+test "decodes a file, and shows an error with its source" {
+    provide { std.sys.Host } {
+        assert start.list_services("examples/services.hcl") == "web.example.org runs nginx:1.27 on port 80\ndb.example.org runs postgres:17 on port 5432\n"
+        let folder = std.r#test.TempDir.with_prefix("examples")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = "${folder.path()}/bad.hcl"
+        std.sys.Fs.write(path, b"domain = \"a\"\nservice \"web\" {\n  image = nothing\n}\n")?
+        let text = start.list_services(path)
+        assert text.contains("line 3, in service \"web\":\n   3:   image = nothing\n")
+    }
+}
+
+test "evaluates an expression with variables and functions" {
+    assert evaluate.evaluate("\"$${upper(user.name)} has $${user.id + 1}\"")? == cty.Value.string("ADA has 8")
+    assert (try evaluate.evaluate("user.nam")) is .Err(_)
+}
+
+test "calls a function of its own" {
+    let e = hcl.parse_expression(b"upper(repeat(\"ab\", 3))", "input", .initial()).get()?
+    assert e.value_with(hcl.EvalContext.new(), hcl.OnValues { set: functions.MyFunctions {} }).get()? == cty.Value.string("ABABAB")
+}
+
+test "decodes with a specification" {
+    let v = spec.read_rules(b"name = \"n\"\nrule \"allow\" {\n  port = 80\n}\n")?
+    assert v.to_json(v.type_of())? == "{\"name\":\"n\",\"rules\":[{\"action\":\"allow\",\"port\":80}]}"
+    assert (try spec.read_rules(b"name = \"n\"\n")) is .Err(_)
+}
+
+test "edits a file and keeps the rest" {
+    let out = edit.update(b"# The front end\nservice {\n  image=\"a\" # old\n}\n")?
+    assert std.text.from_utf8(out)? == "# The front end\nservice {\n  image=var.image # old\n  check \"http\" {\n  }\n}\n"
+}
+
+test "makes a file from a struct" {
+    let service = generate.Service { name: "web", port: 80 }
+    let out = generate.write(generate.Config { service: [service] }, cty.Value.string("a"))?
+    assert std.text.from_utf8(out)? == "\nservice \"web\" {\n  port = 80\n  tags = []\n}\nzone = \"a\"\n"
+}
+
+test "converts JSON to MessagePack" {
+    let bytes = values.to_msgpack(b"{\"id\": \"7\", \"tags\": [\"b\", \"a\", \"b\"]}")?
+    assert std.text.to_hex(bytes) == "82a2696407a47461677392a161a162"
+}
+
+test "uses functions that the file declares" {
+    let src = b"function \"twice\" {\n  params = [x]\n  result = x * 2\n}\nresult = try(missing, convert(twice(4), string))\n"
+    assert extensions.result_of(src)? == cty.Value.string("8")
+}

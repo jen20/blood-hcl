@@ -1,0 +1,12 @@
+namespace examples.evaluate
+
+/// Evaluates an expression such as `upper(user.name)`.
+fn evaluate(src: str) -> cty.Value from {} fails { hcl.Diagnostics } {
+    let user = cty.Value.object([("name", cty.Value.string("ada")), ("id", cty.Value.number(cty.Number.from_i64(7)))])
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("user", move user)
+    let ctx = hcl.EvalContext.of(move variables)
+    let functions = hcl.OnValues { set: cty.stdlib.Stdlib {} }
+    let expression = hcl.parse_expression(std.bytes.of_str(src), "input", .initial()).get()?
+    expression.value_with(ctx, functions).get()?
+}

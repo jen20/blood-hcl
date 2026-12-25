@@ -1,0 +1,160 @@
+/// Sets of values that a caller can change.
+namespace cty
+
+/// A set of values of one type, to build or change the elements of a set value.
+/// The elements are in the order of [[Value.set]], and they have no marks.
+/// `==` compares two sets exactly, as `==` of [[Value]] does.
+///
+/// [[ValueSet.of]] and [[ValueSet.union]] add many values in one step. They are
+/// much faster than an [[ValueSet.insert]] for each value.
+@derive(Eq)
+pub struct ValueSet { priv ty: Type, priv items: Vec<Data>, priv slots: Slots }
+
+/// An empty set for values of type `ty`.
+pub fn ValueSet.new(move ty: Type) -> ValueSet { ValueSet { ty: move ty, items: [], slots: Slots { all: [] } } }
+
+/// The set of these values, which must have the type `ty` and no marks at any
+/// depth. Of values that are equal, only the first one stays.
+pub fn ValueSet.of(move ty: Type, move values: Vec<Value>) -> ValueSet fails { Error } {
+    let given = Vec.with_capacity<Data>(values.len())
+    for v in move values {
+        check_member(ty, v)?
+        let Value { data, .. } = move v
+        given.push(move data)
+    }
+    let (items, slots) = make_members(ty, move given)
+    ValueSet { ty: move ty, items: move items, slots: move slots }
+}
+
+/// Fails if the value cannot be in a set with elements of type `ty`.
+priv fn check_member(ty: Type, v: Value) fails { Error } {
+    if v.ty != ty { fail Error.WrongType }
+    if v.contains_marks() { fail Error.Marked }
+}
+
+/// Lends the type of the elements.
+pub fn ValueSet.element_type(s: ValueSet) -> view Type from { s } { s.ty }
+
+/// The number of elements. An unknown value is an element of its own.
+pub fn ValueSet.count(s: ValueSet) -> u64 { s.items.len() }
+
+pub fn ValueSet.is_empty(s: ValueSet) -> bool { s.items.len() == 0 }
+
+/// Lends the element at a place from zero up to [[ValueSet.count]].
+pub fn ValueSet.value_at(s: ValueSet, i: u64) -> ValueView from { s } fails { Error } {
+    if i >= s.items.len() { fail Error.NoSuchElement }
+    ValueView { ty: view_type(s.ty), data: .Stored(s.items[i]) }
+}
+
+/// Whether the set has an equal value. The value must have the type of the
+/// elements and no marks. A value with something unknown in it is equal to no
+/// element.
+pub fn ValueSet.contains(s: ValueSet, v: Value) -> bool fails { Error } {
+    check_member(s.ty, v)?
+    find_slot(s.items, s.slots, data_digest(s.ty, v.data), v.data).is_some()
+}
+
+/// Adds the value, if the set has no equal one. The value must have the type of
+/// the elements and no marks.
+pub fn ValueSet.insert(mut s: ValueSet, move v: Value) fails { Error } {
+    check_member(s.ty, v)?
+    let digest = data_digest(s.ty, v.data)
+    if find_slot(s.items, s.slots, digest, v.data).is_some() { return }
+    let at = place_for(s, digest, v.data)
+    for slot in mut s.slots.all { if slot.at >= at { slot.at = slot.at + 1 } }
+    let last = first_slot(s.slots, digest.crc)
+    while last < s.slots.all.len() && s.slots.all[last].digest.crc == digest.crc { last = last + 1 }
+    s.slots.all.insert(last, Slot { digest, at }) ?? {}
+    let Value { data, .. } = move v
+    s.items.insert(at, move data) ?? {}
+}
+
+/// The place for a new element, which is after all elements that are not
+/// greater.
+priv fn place_for(s: ValueSet, digest: Digest, data: Data) -> u64 {
+    let text = order_text(s.ty, data)
+    let from: u64 = 0
+    let to = s.items.len()
+    while from < to {
+        let at = from + (to - from) / 2
+        let order = element_order(s.ty, s.items[at], order_text(s.ty, s.items[at]), data, text)
+        // The hashes decide the order of elements such as 0 and -0.
+        let after = order is .Less || order is .Equal && data_digest(s.ty, s.items[at]).crc <= digest.crc
+        if after { from = at + 1 } else { to = at }
+    }
+    from
+}
+
+/// Removes the value, if the set has an equal one. The value must have the type
+/// of the elements and no marks.
+pub fn ValueSet.remove(mut s: ValueSet, v: Value) fails { Error } {
+    check_member(s.ty, v)?
+    let .Some(i) = find_slot(s.items, s.slots, data_digest(s.ty, v.data), v.data) else { return }
+    let at = s.slots.all[i].at
+    let _ = s.slots.all.try_remove(i)
+    let _ = s.items.try_remove(at)
+    for slot in mut s.slots.all { if slot.at > at { slot.at = slot.at - 1 } }
+}
+
+/// The elements of `s` that are in the other set, or those that are not.
+priv fn filtered(s: ValueSet, other: ValueSet, present: bool) -> ValueSet fails { Error } {
+    if s.ty != other.ty { fail Error.WrongType }
+    let kept: Vec<Slot> = []
+    let is_kept = Vec.filled(s.items.len(), false)
+    for slot in s.slots.all {
+        if find_slot(other.items, other.slots, slot.digest, s.items[slot.at]).is_some() == present {
+            is_kept[slot.at] = true
+            kept.push(slot)
+        }
+    }
+    let items = Vec.with_capacity<Data>(kept.len())
+    let places = Vec.with_capacity<u64>(s.items.len())
+    for i in 0..s.items.len() {
+        places.push(items.len())
+        if is_kept[i] { items.push(s.items[i].clone()) }
+    }
+    for slot in mut kept { slot.at = places[slot.at] }
+    ValueSet { ty: s.ty.clone(), items: move items, slots: Slots { all: move kept } }
+}
+
+/// The set of the values that are in one of the sets or in both. As for all
+/// operations on two sets, the types of the elements must be the same.
+pub fn ValueSet.union(s: ValueSet, other: ValueSet) -> ValueSet fails { Error } {
+    if s.ty != other.ty { fail Error.WrongType }
+    let given = s.items.clone()
+    given.append_cloned(other.items)
+    let (items, slots) = make_members(s.ty, move given)
+    ValueSet { ty: s.ty.clone(), items: move items, slots: move slots }
+}
+
+/// The set of the values that are in both sets.
+pub fn ValueSet.intersection(s: ValueSet, other: ValueSet) -> ValueSet fails { Error } { filtered(s, other, true)? }
+
+/// The set of the values that are not in the other set.
+pub fn ValueSet.subtracting(s: ValueSet, other: ValueSet) -> ValueSet fails { Error } { filtered(s, other, false)? }
+
+/// The set of the values that are in only one of the sets.
+pub fn ValueSet.symmetric_difference(s: ValueSet, other: ValueSet) -> ValueSet fails { Error } {
+    let rest = filtered(other, s, false)?
+    filtered(s, other, false)?.union(rest)?
+}
+
+/// The set value with these elements.
+pub fn ValueSet.into_value(move s: ValueSet) -> Value {
+    let ValueSet { ty, items, slots } = move s
+    members_value(move ty, move items, move slots)
+}
+
+/// Copies the elements of a list, map or set to a set. The value and the values
+/// in it cannot have marks.
+pub fn ValueView.to_value_set(move v: ValueView) -> ValueSet fails { Error } {
+    let element: Option<view Type> = match v.ty { .Some(ty) => ty.element_type(), .None => .None }
+    let .Some(ty) = element else { fail no_contents(v, false) }
+    if v.contains_marks() { fail Error.Marked }
+    let data = view_items(v)?
+    let (items, slots) = make_members(ty, data.to_owned())
+    ValueSet { ty: ty.to_owned(), items: move items, slots: move slots }
+}
+
+/// The same as [[ValueView.to_value_set]].
+pub fn Value.to_value_set(v: Value) -> ValueSet fails { Error } { v.as_view().to_value_set()? }

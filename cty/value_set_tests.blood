@@ -1,0 +1,75 @@
+namespace cty
+
+priv fn value_set_text(move s: ValueSet) -> str fails { TooManyDigits, Error } { program_for(s.into_value().as_view())? }
+
+/// Compares the rows of one kind in sets.tsv with the results of the type
+/// ValueSet of go-cty.
+priv fn compare_value_sets(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/sets.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let x = value_of_program(f[1])?.to_value_set()?
+        let y = value_of_program(f[2])?.to_value_set()?
+        let got = "${f[1]}\t${f[2]}"
+        if kind == "combine" {
+            got.push("\t${value_set_text(x.union(y)?)?}\t${value_set_text(x.intersection(y)?)?}")
+            got.push("\t${value_set_text(x.subtracting(y)?)?}\t${value_set_text(x.symmetric_difference(y)?)?}")
+        } else {
+            let added = x.clone()
+            let removed = x.clone()
+            let found: u64 = 0
+            for i in 0..y.count() {
+                let v = y.value_at(i)?.to_value()
+                if x.contains(v)? { found = found + 1 }
+                removed.remove(v)?
+                added.insert(move v)?
+            }
+            if added != x.union(y)? { wrong = wrong + 1 }
+            got.push("\t${value_set_text(move added)?}\t${value_set_text(move removed)?}\t$found")
+        }
+        if got != line[kind.len() + 1..] {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "value sets match go-cty: operations on two sets" { provide { std.sys.Host } { compare_value_sets("combine", 140)? } }
+test "value sets match go-cty: single changes" { provide { std.sys.Host } { compare_value_sets("change", 140)? } }
+
+test "a value set refuses values that it cannot hold" {
+    let s = ValueSet.new(.String)
+    assert (try s.insert(Value.bool(true))) is .Err(.WrongType)
+    assert (try s.insert(Value.unknown(.Dynamic))) is .Err(.WrongType)
+    assert (try s.insert(Value.string("a").with_mark("m"))) is .Err(.Marked)
+    assert (try s.contains(Value.bool(true))) is .Err(.WrongType)
+    assert (try s.remove(Value.string("a").with_mark("m"))) is .Err(.Marked)
+    assert (try ValueSet.of(.List(.String), [Value.list([Value.string("a").with_mark("m")])?])) is .Err(.Marked)
+    assert (try s.union(ValueSet.new(.Bool))) is .Err(.WrongType)
+    assert (try s.intersection(ValueSet.new(.Bool))) is .Err(.WrongType)
+    assert (try s.value_at(0)) is .Err(.NoSuchElement)
+    assert s.is_empty() && s == ValueSet.new(.String)
+    s.insert(Value.string("b"))?
+    s.insert(Value.string("a"))?
+    s.insert(Value.string("b"))?
+    assert s.count() == 2 && !s.is_empty() && s.element_type() is .String
+    assert s == ValueSet.of(.String, [Value.string("a"), Value.string("b")])?
+    assert s.value_at(0)?.as_str()? == "a"
+    assert s.clone().into_value() == Value.set([Value.string("b"), Value.string("a")])?
+}
+
+test "a list or map of values can become a value set" {
+    let list = Value.list([Value.bool(true), Value.bool(false), Value.bool(true)])?
+    assert list.to_value_set()?.count() == 2
+    assert Value.map([("a", Value.bool(true))])?.to_value_set()? == ValueSet.of(.Bool, [Value.bool(true)])?
+    assert (try list.with_mark("a").to_value_set()) is .Err(.Marked)
+    assert (try Value.tuple([]).to_value_set()) is .Err(.WrongType)
+    assert (try Value.null(.Set(.Bool)).to_value_set()) is .Err(.Null)
+    assert (try Value.unknown(.Set(.Bool)).to_value_set()) is .Err(.Unknown)
+}

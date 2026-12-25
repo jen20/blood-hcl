@@ -1,9 +1,9 @@
 /// Sets of cty: build, read, compare, search, combine and mark.
 namespace depth.cty_sets
 
-priv const CHECKS: [str; 13] = [
+priv const CHECKS: [str; 14] = [
     "set_type", "set_build", "set_equal", "set_read", "set_element", "set_marks", "set_paths", "value_set", "value_set_change", "path_set",
-    "set_refine", "set_unknown_as_null", "wide_set",
+    "set_refine", "set_unknown_as_null", "set_same_hash", "wide_set",
 ]
 
 /// The layers of a deep value. A chain is only sets, and a mix has a set at
@@ -65,6 +65,7 @@ priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Erro
     if name == "set_paths" { return use_paths(v, other)? }
     if name == "set_refine" { return refine(v, other, deep_value(layers, n, cty.Value.unknown(.String))?) ?? false }
     if name == "set_unknown_as_null" { return remove_unknown(layers, n)? }
+    if name == "set_same_hash" { return same_hash(v, other)? }
     if name == "path_set" { return paths(v, other) }
     if name == "value_set" { return combine(v, other)? }
     if name == "value_set_change" { return change(v, other)? }
@@ -191,6 +192,23 @@ priv fn remove_unknown(layers: Layers, n: u64) -> bool fails { cty.ElementsError
     let null = deep_value(layers, n, cty.Value.set([cty.Value.null(.String)])?)?
     let both = cty.Value.set([move some, null.clone()])?
     both.with_mark("a").unknown_as_null() == cty.Value.set([move null])?.with_mark("a")
+}
+
+priv fn pair(n: u64, x: cty.Value) -> cty.Value {
+    cty.Value.tuple([cty.Value.number(cty.Number.from_u64(1000000000000000000 + n)), x.clone()])
+}
+
+/// Deep elements that share a hash, because their numbers differ only after ten
+/// digits.
+priv fn same_hash(v: cty.Value, other: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let set = cty.Value.set([pair(2, v), pair(1, v), pair(2, v)])?
+    let turned = cty.Value.set([pair(1, v), pair(2, v)])?
+    if set.count()? != 2 || !is_true(set.equals(turned)) || !is_false(set.equals(cty.Value.set([pair(1, v), pair(3, v)])?)) { return false }
+    if !is_true(set.has_element(pair(1, v))?) || !is_false(set.has_element(pair(3, v))?) || !is_false(set.has_element(pair(1, other))?) { return false }
+    let a = set.to_value_set()?
+    a.remove(pair(1, v))?
+    a.insert(pair(3, v))?
+    a.count() == 2 && a.contains(pair(3, v))? && !a.contains(pair(1, v))?
 }
 
 /// A path with a deep key, and a path with many steps.

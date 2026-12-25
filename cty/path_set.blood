@@ -10,9 +10,9 @@ namespace cty
 pub struct PathSet {
     priv paths: Vec<Path>,
     /// The hash of each path.
-    priv hashes: Vec<u32>,
+    priv hashes: Vec<u64>,
     /// The places of the paths with each hash.
-    priv places: Map<u32, Vec<u64>>,
+    priv places: Map<u64, Vec<u64>>,
 }
 
 /// Two sets are equal if they have the same paths, in any order.
@@ -25,21 +25,21 @@ impl std.Eq for PathSet {
 }
 
 /// A hash of the path. Equal paths have the same one.
-priv fn path_hash(p: Path) -> u32 {
-    let out = new_text(.Key)
+priv fn path_hash(p: Path) -> u64 {
+    let out = new_text(.Path)
     for step in p.steps {
         match step {
             .Attribute(name) => {
                 write_part(mut out, ".")
-                write_part(mut out, name)
+                write_part(mut out, quoted(name))
             },
             .Index(key) => {
                 write_part(mut out, "/")
-                write_text(key.ty, key.data, mut out, 1)
+                write_text(key.ty, key.data, mut out, WHOLE_TEXT)
             },
         }
     }
-    out.digest.crc
+    text_key(out.text)
 }
 
 /// The empty set.
@@ -61,7 +61,7 @@ pub fn PathSet.is_empty(s: PathSet) -> bool { s.paths.len() == 0 }
 
 pub fn PathSet.contains(s: PathSet, p: Path) -> bool { find_path(s, path_hash(p), p).is_some() }
 
-priv fn find_path(s: PathSet, hash: u32, p: Path) -> Option<u64> {
+priv fn find_path(s: PathSet, hash: u64, p: Path) -> Option<u64> {
     let .Some(places) = s.places.get_view(hash) else { return .None }
     for i in places.view_of() { if s.paths[i] == p { return .Some(i) } }
     .None

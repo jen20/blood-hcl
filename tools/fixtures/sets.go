@@ -93,6 +93,23 @@ func randomSetType(rnd *rand.Rand, depth int) string {
 
 func valueSetText(s cty.ValueSet) string { return programFor(cty.SetValFromValueSet(s)) }
 
+// combineSets writes the results of all operations on two sets of values.
+func combineSets(line func(fields ...string), x, y cty.ValueSet) {
+	a, b := valueSetText(x), valueSetText(y)
+	line("combine", a, b, valueSetText(x.Union(y)), valueSetText(x.Intersection(y)), valueSetText(x.Subtract(y)), valueSetText(x.SymmetricDifference(y)))
+	// The same with single changes of a set.
+	added, removed := x.Copy(), x.Copy()
+	found := 0
+	for _, e := range y.Values() {
+		if x.Has(e) {
+			found++
+		}
+		added.Add(e)
+		removed.Remove(e)
+	}
+	line("change", a, b, valueSetText(added), valueSetText(removed), strconv.Itoa(found))
+}
+
 func sets(path string) error {
 	out, err := os.Create(path)
 	if err != nil {
@@ -147,19 +164,7 @@ func sets(path string) error {
 	combine := func(a, b string) {
 		va, _ := valueOf(a).UnmarkDeep()
 		vb, _ := valueOf(b).UnmarkDeep()
-		x, y := va.AsValueSet(), vb.AsValueSet()
-		line("combine", programFor(va), programFor(vb), valueSetText(x.Union(y)), valueSetText(x.Intersection(y)), valueSetText(x.Subtract(y)), valueSetText(x.SymmetricDifference(y)))
-		// The same with single changes of a set.
-		added, removed := x.Copy(), x.Copy()
-		found := 0
-		for _, e := range y.Values() {
-			if x.Has(e) {
-				found++
-			}
-			added.Add(e)
-			removed.Remove(e)
-		}
-		line("change", programFor(va), programFor(vb), valueSetText(added), valueSetText(removed), strconv.Itoa(found))
+		combineSets(line, va.AsValueSet(), vb.AsValueSet())
 	}
 
 	values := []string{

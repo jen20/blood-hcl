@@ -72,8 +72,43 @@ func setOperations(path string) error {
 		single(p)
 		pair(p, withMarks(rnd, randomSetElement(rnd, t)))
 	}
+	for range 80 {
+		n := 1 + rnd.Intn(2)
+		p, q := collidingSet(rnd, n), collidingSet(rnd, n)
+		single(p)
+		pair(p, p)
+		pair(p, q)
+		x, y := valueOf(p).AsValueSet(), valueOf(q).AsValueSet()
+		combineSets(line, x, y)
+	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
 	return out.Close()
+}
+
+// collidingSet gives a program for a set in which many elements have the same
+// hash, because Go makes the hash from ten digits of each number. Zero and
+// negative zero have different hashes, but they are equal.
+func collidingSet(rnd *rand.Rand, levels int) string {
+	var b strings.Builder
+	n := 2 + rnd.Intn(8)
+	if levels > 1 {
+		n = 2 + rnd.Intn(3)
+	}
+	for range n {
+		switch {
+		case levels > 1:
+			b.WriteString(collidingSet(rnd, levels-1))
+		case rnd.Intn(8) == 0:
+			b.WriteString([]string{"number null", "number unknown", "n:0", "n:-0"}[rnd.Intn(4)])
+		default:
+			fmt.Fprintf(&b, "n:%s%d", []string{"100000000000000", "0.100000000000", "-100000000000000"}[rnd.Intn(3)], rnd.Intn(6))
+		}
+		if levels == 1 {
+			b.WriteString(" (1)")
+		}
+		b.WriteString(" ")
+	}
+	return fmt.Sprintf("%s#%d", b.String(), n)
 }

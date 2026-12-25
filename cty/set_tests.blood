@@ -84,3 +84,35 @@ test "the order of elements with long texts" {
     // The quote after a shorter string comes before each letter.
     assert got == ["a", "${long}", "${long}a", "${long}b"]
 }
+
+/// Tuples of consecutive large numbers. All of them have the same hash, because
+/// Go makes it from the first ten digits of each number.
+priv fn colliding(from: u64, n: u64) -> Vec<Value> {
+    let all = Vec.with_capacity<Value>(n)
+    for i in from..from + n { all.push(Value.tuple([Value.number(Number.from_u64(1000000000000000000 + i * 7919 % n))])) }
+    all
+}
+
+/// The budget fails the test if each element needs a comparison with all others.
+@budget(max_steps: 1500000000)
+priv fn check_wide_collision(n: u64) needs { std.test.Asserts } fails { Error, ElementsError } {
+    let set = Value.set(colliding(0, n))?
+    assert set.count()? == n && set.equals(Value.set(colliding(n, n))?).as_bool()?
+    let a = set.to_value_set()?
+    assert a.union(a)?.count() == n && a.intersection(a)?.count() == n
+    assert a.subtracting(a)?.is_empty() && a.symmetric_difference(a)?.is_empty()
+    for v in colliding(0, n) { assert a.contains(v)? && set.has_element(v)?.as_bool()? }
+    let marked: Vec<Value> = []
+    let open: Vec<Value> = []
+    let given = colliding(0, n)
+    for v in move given {
+        open.push(Value.tuple([Value.unknown(.Number)]))
+        open.push(v.clone())
+        marked.push(v.with_mark("a"))
+    }
+    assert Value.set(move marked)? == set.with_mark("a")
+    let some = Value.set(move open)?
+    assert some.count()? == 2 * n && !some.equals(some).as_bool()?
+}
+
+test "a set can have many elements with the same hash" { check_wide_collision(4000)? }

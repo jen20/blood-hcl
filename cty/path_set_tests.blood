@@ -70,3 +70,13 @@ test "a path set has many paths" {
     assert s.count() == 50000 && s == s.clone()
     assert s.subtracting(s).is_empty()
 }
+
+/// The budget fails the test if each path needs a comparison with all others.
+@budget(max_steps: 300000000)
+priv fn check_wide_paths() needs { std.test.Asserts } fails { NotANumber } {
+    let s = PathSet.new()
+    for i in 10000..14000 { s.insert(Path.new().index(Value.number(Number.parse("1000000000000000000000$i")?))) }
+    assert s.count() == 4000 && s.subtracting(s).is_empty()
+}
+
+test "a path set has many paths with large numbers as keys" { check_wide_paths()? }

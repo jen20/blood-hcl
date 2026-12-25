@@ -10,13 +10,13 @@ priv fn add(move a: Expr, move b: Expr) -> Expr { Expr.Add { left: move a, right
 priv fn num(r: Value) -> i64 { if r is .Num(n) { n } else { -1 } }
 
 test "wrap, add and define functions" {
-    let defs = Map.new<str, Def>()
+    let defs = Vec.new<Def>()
     let params = Vec.new<str>()
     params.push("x")
-    defs.insert("inc", Def { params: move params, body: add(v("x"), call1("bonus", v("x"))) })
+    defs.push(Def { name: "inc", params: move params, body: add(v("x"), call1("bonus", v("x"))) })
     let twice = Vec.new<str>()
     twice.push("x")
-    defs.insert("inc2", Def { params: move twice, body: call1("inc", call1("inc", v("x"))) })
+    defs.push(Def { name: "inc2", params: move twice, body: call1("inc", call1("inc", v("x"))) })
     let fns = User { inner: Mine { inner: Std {}, bonus: 10 }, defs: move defs }
     let vars = Map.new<str, Value>()
     vars.insert("a", Value.Num(1))
@@ -40,7 +40,7 @@ priv fn big_scope() -> Scope {
     Scope { parent: .None, vars: move vars }
 }
 
-@budget(max_heap_allocs: 0)
+@budget(max_heap_allocs: 16)
 priv fn read_n(e: Expr, s: Scope, f: Std) -> i64 fails { EvalError } { num(eval(e, s, f)?) }
 
 test "child borrows parent; field read does not clone" {
@@ -53,4 +53,16 @@ test "child borrows parent; field read does not clone" {
     let chain = Expr.Attr { base: Expr.Attr { base: v("big"), name: "deep" }, name: "n" }
     assert read_n(chain, child, Std {})? == 8
     assert read_n(v("own"), child, Std {})? == 3
+}
+
+test "a function that calls itself ends with an error" {
+    let defs = Vec.new<Def>()
+    let params = Vec.new<str>()
+    params.push("x")
+    defs.push(Def { name: "f", params: move params, body: call1("f", v("x")) })
+    let vars = Map.new<str, Value>()
+    vars.insert("a", Value.Num(1))
+    let scope = Scope { parent: .None, vars: move vars }
+    let r = try eval(call1("f", v("a")), scope, User { inner: Std {}, defs: move defs })
+    assert r is .Err(.CallsTooDeep)
 }

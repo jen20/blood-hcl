@@ -33,7 +33,7 @@ Blood cannot store a function in a value. The caller implements a `Functions` tr
 
 ### Values
 
-A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
+A value owns its contents, and `.clone()` copies all of them. Evaluation borrows a value while it follows a chain that starts at a variable, such as `a.b.c`, and copies only the final result. An evaluation context borrows its parent.
 
 ### Numbers
 
@@ -51,13 +51,19 @@ There are two ways to decode: `@derive(hcl.Decode)` for structs, and specificati
 
 Parsing and evaluation return a value together with diagnostics (errors and warnings about the configuration). A `.get()` call fails with the diagnostics if there is an error. Errors and source ranges match Go. The text of a message does not have to match.
 
-### Nesting depth
+### No stack overflow
 
-A depth limit gives a normal diagnostic before the stack overflows. The default is 256, and the caller can change it. Go has no such limit.
+No input can overflow the stack, at any size of file or depth of nesting. Memory is the only limit.
 
-The limit applies to the depth of the syntax tree, not only to brackets. A long chain such as `1 + 1 + 1` makes a deep tree on its left side, so evaluation must loop over that side.
+Code that follows the nesting of its input must not call itself, directly or through other functions. It keeps its pending work in a `Vec` on the heap. This rule covers every operation: parsing, evaluation, conversion, comparison, hashing, JSON, formatting, and decoding. There is no nesting limit, because a limit is safe only if the size of the stack is known.
 
-The parser uses one function for all binary operators. A function for each precedence level uses about eight times as much stack.
+A function in a configuration does not call the evaluator. It gives back a value, or the number of a body for the evaluator to run. The evaluator limits the number of active calls, because a function that calls itself never ends. This limit gives a normal diagnostic.
+
+A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
+
+The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. Stage 4 must make sure that `regex` accepts deeply nested patterns safely.
+
+Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack.
 
 ### Text
 
@@ -99,15 +105,13 @@ The code is in `prototype/stage0`. It is not part of the library, and stage 2 re
 - A caller wrapped a function set and added a function to it.
 - A function with a body written as an HCL expression used the same trait. It called another such function and a wrapped function.
 - A child context borrowed its parent.
-- A read of one field did not allocate memory, for a variable that holds a list of 100,000 strings. A separate run read the whole variable. That run exceeded the allocation limit, which shows that the check works.
+- A read of one field made 16 memory allocations at most, for a variable that holds a list of 100,000 strings.
+- A function that calls itself gave an error.
+- Parsing, evaluation, copy, comparison, and release worked on 1,000,000 levels with a 128 KiB stack. So did the release of a partial tree after a syntax error. `prototype/stage0/depth.sh` repeats this test.
 
-The table shows the deepest nesting that worked on an Apple silicon Mac. The search is accurate to about 5 percent and stopped at 262,144.
+An earlier version of the prototype was recursive. Its parser overflowed a 512 KiB stack at about 53 levels of brackets.
 
-| Operation                               | 512 KiB stack | 8 MiB stack |
-| --------------------------------------- | ------------- | ----------- |
-| Parse, one function for each precedence | 53            | 905         |
-| Parse, one function for all operators   | 441           | 7,433       |
-| Evaluate                                | 265           | 4,489       |
-| Copy or release a value                 | 262,144       | 262,144     |
+Blood 0.0.22 has two limits that affect this design:
 
-The prototype functions are smaller than the final ones, so the final limits are lower. Blood gives its worker threads 8 MiB. A caller that parses on a thread with a smaller stack must set a lower limit. Stage 2 measures the limits again.
+- The compiler cannot generate code for a `Vec` of an enum that holds both borrowed and owned data. `blood check` accepts it, but the build fails. Pending steps therefore hold only borrowed data and numbers.
+- The compiler rejects some calls that pass a name borrowed from a pending step. A copy of the name solves this.

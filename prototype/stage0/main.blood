@@ -1,71 +1,81 @@
 namespace s0
 
-/// Recursive descent through ten precedence levels, like the HCL parser.
-priv fn parens(src: [u8], at: u64, level: u64) -> (Expr, u64) {
-    if level < 10 {
-        let r = parens(src, at, level + 1)
-        let next = r.1
-        if next < src.len() { if src[next] == 43 {
-            let q = parens(src, next + 1, level + 1)
-            let (l, _) = move r
-            let (rr, end) = move q
-            return (Expr.Add { left: move l, right: move rr }, end)
-        } }
-        return move r
+/// One unfinished operator or bracket. These wait in a `Vec`, not on the stack.
+priv enum Frame { Paren, Plus { left: Expr } }
+
+/// Parses digits, `+` and brackets without recursion.
+pub fn parse(src: [u8]) -> Option<Expr> from {} {
+    let frames = Vec.new<Frame>()
+    let at: u64 = 0
+    while true {
+        while at < src.len() && src[at] == 40 {
+            frames.push(Frame.Paren)
+            at = at + 1
+        }
+        if at >= src.len() || src[at] != 49 { return .None }
+        at = at + 1
+        let done = Expr.Lit { value: Value.Num(1) }
+        // Close every operator and bracket that ends here.
+        while true {
+            if frames.len() > 0 && frames[frames.len() - 1] is .Plus { .. } {
+                let f = frames.pop() ?? Frame.Paren
+                if move f is .Plus { left } { done = Expr.Add { left: move left, right: move done } }
+            } else {
+                if at >= src.len() { if frames.len() > 0 { return .None }; return .Some(move done) }
+                if src[at] == 41 {
+                    if frames.len() == 0 { return .None }
+                    let _ = frames.pop() ?? Frame.Paren
+                    at = at + 1
+                } else { break }
+            }
+        }
+        if src[at] != 43 { return .None }
+        at = at + 1
+        frames.push(Frame.Plus { left: move done })
     }
-    if at < src.len() { if src[at] == 40 {
-        let (e, end) = parens(src, at + 1, 0)
-        return (move e, end + 1)
-    } }
-    (Expr.Lit { value: Value.Num(1) }, at + 1)
+    .None
 }
 
-/// One function for every binary operator: loops over operators of at least `min`.
-priv fn climb(src: [u8], at: u64, min: u8) -> (Expr, u64) {
-    let (left, pos) = term(src, at)
-    while pos < src.len() {
-        if src[pos] != 43 || min > 1 { break }
-        let (right, end) = climb(src, pos + 1, 2)
-        left = Expr.Add { left: move left, right: move right }
-        pos = end
-    }
-    (move left, pos)
+priv fn repeat(mut b: Vec<u8>, s: str, n: u64) {
+    for i in 0..n { for k in 0..s.len() { b.push(s.byte(k)) } }
 }
 
-priv fn term(src: [u8], at: u64) -> (Expr, u64) {
-    if at < src.len() { if src[at] == 40 {
-        let (e, end) = climb(src, at + 1, 0)
-        return (move e, end + 1)
-    } }
-    (Expr.Lit { value: Value.Num(1) }, at + 1)
-}
-
+/// Exits 0 if the operation in the first argument works at the depth in the second.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
         let mode = a[0].clone()
         let n = std.num.parse_u64(a[1]) ?? 0
-        if mode == "parse" || mode == "climb" {
-            let b = Vec.new<u8>()
-            for i in 0..n { b.push(40) }
-            b.push(49)
-            for i in 0..n { b.push(41) }
-            if mode == "climb" {
-                let (_, stop) = climb(b, 0, 0)
-                if stop == 2 * n + 1 { return 0 }
-                return 3
-            }
-            let (_, end) = parens(b, 0, 0)
-            if end == 2 * n + 1 { return 0 }
+        let b = Vec.new<u8>()
+        if mode == "chain" {
+            repeat(mut b, "1+", n)
+            repeat(mut b, "1", 1)
+        } else {
+            repeat(mut b, "(1+", n)
+            repeat(mut b, "1", 1)
+            repeat(mut b, ")", n)
+        }
+        if mode == "open" { b.truncate(3 * n) }
+        let parsed = parse(b)
+        if mode == "open" { if parsed.is_none() { return 0 }; return 3 }
+        let .Some(e) = move parsed else { return 4 }
+        if mode == "parse" { return 0 }
+        if mode == "clone" { let c = e.clone(); if c is .Add { .. } { return 0 }; return 3 }
+        if mode == "chain" || mode == "eval" {
+            let s = Scope { parent: .None, vars: Map.new<str, Value>() }
+            let r = try eval(e, s, Std {})
+            if r is .Ok(.Num(x)) { if x == n.to_i64() + 1 { return 0 } }
             return 3
         }
-        let e: Expr = Expr.Lit { value: Value.Num(1) }
-        for i in 0..n { e = Expr.Add { left: move e, right: Expr.Lit { value: Value.Num(1) } } }
-        if mode == "clone" { let c = e.clone(); if c is .Add { .. } { return 0 }; return 3 }
-        if mode == "drop" { return 0 }
-        let s = Scope { parent: .None, vars: Map.new<str, Value>() }
-        let r = try { eval(e, s, Std {})? } catch { EvalError.UnknownVariable { .. } | EvalError.UnknownFunction { .. } | EvalError.BadType => Value.Null }
-        if r is .Num(x) { if x == n.to_i64() + 1 { return 0 } }
-        3
+        let v = Value.Null
+        for i in 0..n {
+            let one = Vec.new<Value>()
+            one.push(move v)
+            v = Value.List(move one)
+        }
+        let w = v.clone()
+        if mode == "copy" { return 0 }
+        if mode == "eq" { if v == w { return 0 }; return 3 }
+        5
     }
 }

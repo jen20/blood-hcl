@@ -4,10 +4,11 @@ namespace s0
 pub struct Std { unused: u8 = 0 }
 
 impl Functions for Std {
-    fn call(self_: Std, name: str, args: [Value]) -> Value fails { EvalError } {
-        if name == "first" { if args.len() > 0 { return args[0].clone() } }
+    fn call(self_: Std, name: str, move args: Vec<Value>) -> Answer fails { EvalError } {
+        if name == "first" { if args.len() > 0 { return Answer.Done { value: args[0].clone() } } }
         fail EvalError.UnknownFunction { name: name.clone() }
     }
+    fn body(self_: Std, id: u64) -> Option<view Expr> { .None }
 }
 
 /// A caller's own function set, wrapped around any other.
@@ -15,23 +16,35 @@ impl Functions for Std {
 pub struct Mine<F> { inner: F, bonus: i64 }
 
 impl<F: Functions> Functions for Mine<F> {
-    fn call(self_: Mine<F>, name: str, args: [Value]) -> Value fails { EvalError } {
-        if name == "bonus" { return Value.Num(self_.bonus) }
-        F.call(self_.inner, name, args)?
+    fn call(self_: Mine<F>, name: str, move args: Vec<Value>) -> Answer fails { EvalError } {
+        if name == "bonus" { return Answer.Done { value: Value.Num(self_.bonus) } }
+        F.call(self_.inner, name, move args)?
     }
+    fn body(self_: Mine<F>, id: u64) -> Option<view Expr> { F.body(self_.inner, id) }
 }
 
-pub struct Def { params: Vec<str>, body: Expr }
+pub struct Def { name: str, params: Vec<str>, body: Expr }
 
-/// Functions defined inside the configuration (Go `userfunc`).
-pub struct User<F> { inner: F, defs: Map<str, Def> }
+/// Functions defined inside the configuration (Go `userfunc`). Its own bodies
+/// have the first numbers, and the bodies of `inner` follow them.
+pub struct User<F> { inner: F, defs: Vec<Def> }
 
 impl<F: Functions> Functions for User<F> {
-    fn call(self_: User<F>, name: str, args: [Value]) -> Value fails { EvalError } {
-        let .Some(d) = self_.defs.get_view(name) else { return F.call(self_.inner, name, args)? }
-        let vars = Map.new<str, Value>()
-        for i in 0..d.params.len() { vars.insert(d.params[i].clone(), args[i].clone()) }
-        let scope = Scope { parent: .None, vars: move vars }
-        eval(d.body, scope, self_)?
+    fn call(self_: User<F>, name: str, move args: Vec<Value>) -> Answer fails { EvalError } {
+        for i in 0..self_.defs.len() {
+            if self_.defs[i].name == name {
+                let vars = Map.new<str, Value>()
+                for k in 0..self_.defs[i].params.len() { vars.insert(self_.defs[i].params[k].clone(), args[k].clone()) }
+                return Answer.Body { id: i, vars: move vars }
+            }
+        }
+        match F.call(self_.inner, name, move args)? {
+            .Body { id, vars } => Answer.Body { id: id + self_.defs.len(), vars },
+            .Done { value } => Answer.Done { value },
+        }
+    }
+    fn body(self_: User<F>, id: u64) -> Option<view Expr> {
+        if id < self_.defs.len() { return .Some(self_.defs[id].body) }
+        F.body(self_.inner, id - self_.defs.len())
     }
 }

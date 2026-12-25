@@ -1,16 +1,13 @@
 #!/bin/bash
-# Finds the largest nesting (up to 2^18) at which the program exits 0.
-# Usage: depth.sh BIN parse|climb|eval|clone|drop STACK_KB
+# Makes sure that no operation uses more stack for deeper input.
+# Usage: depth.sh BIN [DEPTH] [STACK_KB]
 # Build BIN with: blood build s0.main --release -o BIN
-bin=$1 mode=$2 kb=$3
+bin=$1 depth=${2:-1000000} kb=${3:-512}
 ulimit -c 0
 ulimit -s "$kb" || exit 1
-ok() { timeout 2 "$bin" "$mode" "$1" >/dev/null 2>&1; }
-lo=10 hi=262144
-if ! ok "$lo"; then echo "$mode ${kb}KB: fails at $lo"; exit 1; fi
-if ok "$hi"; then echo "$mode ${kb}KB: >= $hi"; exit; fi
-while ((hi - lo > lo / 20 + 1)); do
-  m=$(((lo + hi) / 2))
-  if ok "$m"; then lo=$m; else hi=$m; fi
-done
-echo "$mode ${kb}KB: $lo"
+one() {
+  timeout 30 "$bin" "$1" "$depth" >/dev/null 2>&1
+  echo "$1: exit $?"
+}
+for mode in parse open chain eval clone copy eq; do one "$mode" & done | sort
+wait

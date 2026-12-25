@@ -1,5 +1,6 @@
 namespace s0
 
+@derive(Eq)
 pub enum Value { Null, Num(i64), Text(str), List(Vec<Value>), Object(Map<str, Value>) }
 
 pub enum Expr {
@@ -10,59 +11,180 @@ pub enum Expr {
     Call { name: str, args: Vec<Expr> },
 }
 
-pub enum EvalError { UnknownVariable { name: str }, UnknownFunction { name: str }, BadType }
+pub enum EvalError { UnknownVariable { name: str }, UnknownFunction { name: str }, BadType, CallsTooDeep }
+
+/// What a function gives back: a value, or an expression for the evaluator to
+/// run. A function never calls the evaluator, so calls do not use the stack.
+pub enum Answer {
+    Done { value: Value },
+    Body { id: u64, vars: Map<str, Value> },
+}
 
 pub trait Functions {
-    fn call(self_: Self, name: str, args: [Value]) -> Value from {} fails { EvalError }
+    fn call(self_: Self, name: str, move args: Vec<Value>) -> Answer from {} fails { EvalError }
+    /// Lends the body that `call` named.
+    fn body(self_: Self, id: u64) -> Option<view Expr> from { self_ }
 }
 
 pub struct Scope { parent: Option<view Scope>, vars: Map<str, Value> }
 
-pub fn Scope.find(s: Scope, name: str) -> Option<view Value> {
-    if s.vars.get_view(name) is .Some(v) { return .Some(v) }
-    if s.parent is .Some(p) { return p.find(name) }
+@derive(Copy)
+priv struct Link { base: view Expr, name: view str }
+
+priv fn attr_of(e: Expr) -> Option<Link> from { e } {
+    match e { .Attr { base, name } => .Some(Link { base, name }), _ => .None }
+}
+
+priv fn var_name(e: Expr) -> Option<str> from {} {
+    match e { .Var { name } => .Some(name.clone()), _ => .None }
+}
+
+priv fn arg_of(e: Expr, i: u64) -> Option<view Expr> from { e } {
+    match e { .Call { args, .. } => args.get_view(i), _ => .None }
+}
+
+priv fn call_name(e: Expr) -> str from {} {
+    match e { .Call { name, .. } => name.clone(), _ => "" }
+}
+
+/// The expression that a chain such as `a.b.c` starts from. Adds the names in
+/// the chain to `names`, last name first.
+priv fn chain_root(e: Expr, mut names: Vec<str>) -> view Expr from { e } {
+    let at: view Expr = e
+    while attr_of(at) is .Some(link) {
+        names.push(link.name.to_owned())
+        at = link.base
+    }
+    at
+}
+
+/// One step of pending work. Steps wait in a `Vec`, not on the stack.
+@derive(Copy)
+priv enum Step {
+    Eval { e: view Expr },
+    Add,
+    /// Evaluates an expression whose chain does not start at a variable.
+    Base { e: view Expr },
+    Attr { of: view Expr },
+    /// Evaluates argument `next`, or makes the call if there are no more.
+    Call { call: view Expr, next: u64 },
+    Leave,
+}
+
+/// Limits calls that are active at once, so `f(x) = f(x)` ends with an error.
+pub const MAX_CALLS: u64 = 10000
+
+pub fn eval<F: Functions>(root: Expr, scope: Scope, fns: F) -> Value from {} fails { EvalError } {
+    let steps = Vec.new<Step>()
+    let out = Vec.new<Value>()
+    let locals = Vec.new<Map<str, Value>>()
+    steps.push(Step.Eval { e: root })
+    while steps.len() > 0 {
+        let step = steps.pop() ?? Step.Leave
+        match move step {
+            .Eval { e } => match e {
+                .Lit { value } => out.push(value.clone()),
+                .Var { name } => out.push(lookup(name.clone(), locals, scope)?),
+                .Attr { .. } => {
+                    // Walk down the whole chain once, so a long chain stays linear.
+                    let names = Vec.new<str>()
+                    let root_of = chain_root(e, mut names)
+                    if var_name(root_of) is .Some(name) {
+                        out.push(select(name.clone(), names, locals, scope)?)
+                    } else {
+                        steps.push(Step.Base { e })
+                    }
+                },
+                .Add { left, right } => {
+                    steps.push(Step.Add)
+                    steps.push(Step.Eval { e: right })
+                    steps.push(Step.Eval { e: left })
+                },
+                .Call { .. } => steps.push(Step.Call { call: e, next: 0 }),
+            },
+            .Add => {
+                let b = out.pop() ?? Value.Null
+                let a = out.pop() ?? Value.Null
+                if a is .Num(x) && b is .Num(y) { out.push(Value.Num(x + y)) } else { fail EvalError.BadType }
+            },
+            .Base { e } => {
+                if attr_of(e) is .Some(link) {
+                    steps.push(Step.Attr { of: e })
+                    steps.push(Step.Base { e: link.base })
+                } else {
+                    steps.push(Step.Eval { e })
+                }
+            },
+            .Attr { of } => {
+                let b = out.pop() ?? Value.Null
+                let .Some(x) = take_attr(b, of) else { fail EvalError.BadType }
+                out.push(move x)
+            },
+            .Call { call, next } => {
+                if arg_of(call, next) is .Some(x) {
+                    steps.push(Step.Call { call, next: next + 1 })
+                    steps.push(Step.Eval { e: x })
+                    continue
+                }
+                let args = Vec.new<Value>()
+                for i in 0..next { args.push(out.pop() ?? Value.Null) }
+                args.reverse()
+                match F.call(fns, call_name(call), move args)? {
+                    .Done { value } => out.push(move value),
+                    .Body { id, vars } => {
+                        if locals.len() >= MAX_CALLS { fail EvalError.CallsTooDeep }
+                        locals.push(move vars)
+                        steps.push(Step.Leave)
+                        let .Some(b) = F.body(fns, id) else { fail EvalError.BadType }
+                        steps.push(Step.Eval { e: b })
+                    },
+                }
+            },
+            .Leave => { let _ = locals.pop() ?? Map.new<str, Value>() },
+        }
+    }
+    out.pop() ?? Value.Null
+}
+
+pub fn Scope.find(s: Scope, name: str) -> Option<view Value> from { s } {
+    let at: view Scope = s
+    while true {
+        if at.vars.get_view(name) is .Some(v) { return .Some(v) }
+        let .Some(up) = at.parent else { return .None }
+        at = up
+    }
     .None
 }
 
-pub fn eval<F: Functions>(e: Expr, scope: Scope, fns: F) -> Value from {} fails { EvalError } {
-    match e {
-        .Lit { value } => value.clone(),
-        .Var { name } => {
-            let .Some(v) = scope.find(name) else { fail EvalError.UnknownVariable { name: name.clone() } }
-            v.to_owned()
-        },
-        .Attr { base, name } => {
-            if place(e, scope) is .Some(v) { return v.to_owned() }
-            let b = eval(base, scope, fns)?
-            field(b, name)?
-        },
-        .Add { left, right } => {
-            let a = eval(left, scope, fns)?
-            let b = eval(right, scope, fns)?
-            if a is .Num(x) { if b is .Num(y) { return Value.Num(x + y) } }
-            fail EvalError.BadType
-        },
-        .Call { name, args } => {
-            let vals = Vec.new<Value>()
-            for a in args { vals.push(eval(a, scope, fns)?) }
-            F.call(fns, name, vals)?
-        },
-    }
+priv fn find(name: str, locals: Vec<Map<str, Value>>, scope: Scope) -> view Value from { locals, scope } fails { EvalError } {
+    let n = locals.len()
+    let hit = if n > 0 { locals[n - 1].get_view(name) } else { scope.find(name) }
+    let .Some(v) = hit else { fail EvalError.UnknownVariable { name: name.clone() } }
+    v
 }
 
-fn field(v: Value, name: str) -> Value from {} fails { EvalError } {
-    if v is .Object(m) { if m.get_view(name) is .Some(x) { return x.to_owned() } }
-    fail EvalError.BadType
+priv fn lookup(name: str, locals: Vec<Map<str, Value>>, scope: Scope) -> Value from {} fails { EvalError } {
+    find(name, locals, scope)?.to_owned()
 }
 
-/// The value a chain of names refers to, borrowed from the scope.
-fn place(e: Expr, scope: Scope) -> Option<view Value> from { scope } {
-    match e {
-        .Var { name } => scope.find(name),
-        .Attr { base, name } => {
-            let .Some(b) = place(base, scope) else { return .None }
-            match b { .Object(m) => m.get_view(name), _ => .None }
-        },
-        _ => .None,
+/// Follows a chain such as `a.b.c` by borrowing, and copies only the end.
+priv fn select(root: str, names: Vec<str>, locals: Vec<Map<str, Value>>, scope: Scope) -> Value from {} fails { EvalError } {
+    let at: view Value = find(root, locals, scope)?
+    let i = names.len()
+    while i > 0 {
+        i = i - 1
+        let .Some(next) = member(at, names[i]) else { fail EvalError.BadType }
+        at = next
     }
+    at.to_owned()
+}
+
+priv fn member(v: Value, name: str) -> Option<view Value> from { v } {
+    match v { .Object(m) => m.get_view(name), _ => .None }
+}
+
+priv fn take_attr(v: Value, of: Expr) -> Option<Value> from {} {
+    let .Some(link) = attr_of(of) else { return .None }
+    let .Some(x) = member(v, link.name) else { return .None }
+    .Some(x.to_owned())
 }

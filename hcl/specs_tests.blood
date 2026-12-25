@@ -361,7 +361,68 @@ test "a diagnostic does not show a value with marks" {
         shown.push(d.detail.clone())
         if d.evaluated is .Some(e) { for v in e.variables { shown.push(show_summary(v.value)?) } }
     }
-    assert std.text.join(shown, "|") == "Inappropriate value for attribute \"a\": a number is required.|marked|Inappropriate value for attribute \"b\": a number is required.|s:text"
+    assert std.text.join(shown, "|") == "Inappropriate value for attribute \"a\": number required.|marked|Inappropriate value for attribute \"b\": a number is required.|s:text"
+}
+
+/// The function "drop". It gives a null value of the type of its argument,
+/// without the marks.
+@derive(Copy)
+priv struct DropMarks { unused: u8 = 0 }
+
+impl cty.Function for DropMarks {
+    fn signature(_f: DropMarks) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { allow_marked: true, ..parameter("value", .Dynamic) }] } }
+
+    fn return_type(_f: DropMarks, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].type_of().to_owned() }
+
+    fn run(_f: DropMarks, move _args: Vec<cty.Value>, want: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { cty.Value.null(want.clone()) }
+}
+
+impl cty.FunctionSet for DropMarks {
+    fn list(s: DropMarks, mut l: cty.Lookup) { l.add("drop", s) }
+}
+
+/// The details of the diagnostics of a decode with a marked and an open name.
+priv fn details_with_marks(spec: Spec, source: str) -> str from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("secret", cty.Value.string("hunter2").with_mark("m"))
+    variables.insert("open", cty.Value.string("name"))
+    let result = spec.decode_with<Body, OnValues<DropMarks>, NoActions>(body_of(source), EvalContext.of(move variables), OnValues { set: DropMarks {} }, mut NoActions {})
+    std.text.join([d.detail.clone() for d in result.diagnostics.items], "|")
+}
+
+test "a diagnostic does not show a name that comes from a value with marks" {
+    let want: cty.Type = .Map(.List(.Number))
+    let attribute = Spec.attribute("a", want.clone())
+    let shown = details_with_marks(attribute, "a = { (open) = { x = true } }\n")
+    assert shown.contains("name")
+    let types: Vec<cty.Type> = [want.clone(), cty.Type.object([("p", .Number)]), .Map(cty.Type.object([("p", .Number)])), .List(.Number)]
+    // The function gives a value without marks, but its type has the name.
+    let sources: Vec<str> = ["drop({ (secret) = { x = true } })", "true ? null : { (secret) = { x = true } }", "[true ? null : { (secret) = { x = true } }]", "{ (secret) = { x = true } }", "[{ (secret) = [true] }, 1]", "{ p = { (secret) = 1 } }", "{ for k in [secret] : k => { (k) = true } }", "true ? { q = { (secret) = true } } : null"]
+    for ty in types {
+        for value in sources {
+            let one = details_with_marks(Spec.attribute("a", ty.clone()), "a = $value\n")
+            assert one != ""
+            assert !one.contains("hunter2")
+            let attributes = details_with_marks(Spec.block_attributes("b", ty.clone()), "b {\n a = $value\n}\n")
+            assert attributes != ""
+            assert !attributes.contains("hunter2")
+        }
+    }
+    let list = Spec.block_list("b", BlockCount {}, Spec.attribute("a", .Dynamic))
+    let open_list = details_with_marks(list, "b {\n a = { (open) = 1 }\n}\nb {\n a = [1]\n}\nb {\n a = { (open) = [1] }\n}\n")
+    assert open_list != ""
+    let secret_list = details_with_marks(list, "b {\n a = { (secret) = 1 }\n}\nb {\n a = [1]\n}\nb {\n a = { (secret) = [1] }\n}\n")
+    assert secret_list == "Corresponding attributes in all blocks of this type must be the same."
+}
+
+test "a diagnostic does not show the labels of a block with marks" {
+    let spec = Spec.block_map("b", ["k"], Spec.attribute("c", .Number))
+    let source = "b \"open\" {\n}\nb \"open\" {\n}\nb \"hunter2\" {\n marked = 1\n}\nb \"hunter2\" {\n marked = 1\n}\n"
+    let all = Spec.object([("x", move spec), ("marked", Spec.attribute("marked", .Number))])
+    let result = all.decode<TestBody>(TestBody { inner: body_of(source) }, .new())
+    let shown = std.text.join([d.detail.clone() for d in result.diagnostics.items], "|")
+    assert shown.contains("already defined")
+    assert !shown.contains("hunter2")
 }
 
 test "without actions, only an expression can change a value" {

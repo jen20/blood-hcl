@@ -221,6 +221,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - Two parts can need the same required attribute. In Go, the attribute then gives the error "Missing required argument" also if it is there.
 - A map of blocks with several labels has its implied type also if there are no blocks. In Go, the empty map then has only one level.
 - The source range of a label in a map or an object of blocks is that of the label. Go gives the range of another label.
+- The diagnostic about an attribute of the wrong type does not have the reason if the value has marks, or if the expression uses a variable with marks at any depth. It names only the type that the attribute needs, because the reason can name an attribute whose name comes from a marked value. The diagnostic about blocks of different types never has the reason. The diagnostic about two blocks with the same labels does not have the labels if the block has marks. Go shows all of these.
 - A constant has no source range. Go gives a range in a file with the name `<unknown>`.
 - The type of a value never has optional attributes. In Go, the type of an empty list, map or set of blocks keeps them.
 - A value that does not agree with the limits of `Spec.refine` gives an error. Go panics.

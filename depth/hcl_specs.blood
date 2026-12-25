@@ -219,6 +219,11 @@ priv fn check_deep(name: str, n: u64) -> bool {
         let body = body_of(deep_text(n))
         let spec = hcl.Spec.required_attribute("c", deep.clone())
         if spec.decode<hcl.Body>(move body, none).value.type_of() != deep || spec.implied_type() != deep { return false }
+        // The error looks for marks in the variable.
+        let variables: Map<str, cty.Value> = .new()
+        variables.insert("v", (move value).with_mark("m"))
+        let wrong = hcl.Spec.attribute("c", .Number).decode<hcl.Body>(body_of(b"c = v\n"), hcl.EvalContext.of(move variables))
+        if !ends_with_error(wrong, 1) { return false }
         // One has a wrong value, and one has no value.
         return ends_with_error(spec.decode<hcl.Body>(blocks("c = 1\n", 0), none), 1) && ends_with_error(spec.decode<hcl.Body>(blocks("", 0), none), 1)
     }

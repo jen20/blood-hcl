@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A program can build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, conversions to types of the caller, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The `hcl.write` package formats the native syntax, and the command `hclfmt` formats files. A struct can derive `hcl.Decode`, and then a body decodes to it. A program can also build a specification at run time, and decode a body with it. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -133,6 +133,20 @@ The command does not change a file that has a syntax error. It prints the error,
 - The bytes of a buffer are in a `BufferTable` of the caller, and `byteslen` and `bytesslice` take this table. So they are in `ByteFunctions`, and not in `Stdlib`. In Go, the capsule has a pointer to the bytes.
 - Two values for the same part of the same buffer are equal. In Go, each call of `BytesSlice` gives a different value.
 
+### Conversions to types of the caller
+
+These are the differences from the package `gocty`.
+
+- `Value.decode` is `FromCtyValue`, `Value.of` is `ToCtyValue`, and `Convertible.implied_type` is `ImpliedType`. `@derive(cty.Convertible)` gives a struct these functions. The compiler finds a type that has no conversion. Go gives an error or panics during the run.
+- All fields of a struct with the derive are attributes. In Go, only the fields with a `cty` tag are.
+- A field with a default is an optional attribute. It has the default if the attribute is missing or null.
+- A null list or map converts to an empty `Vec` or `Map`. Blood has no `nil` for them.
+- A number with a fraction gives an error for an unsigned integer. Go cuts the fraction off, but gives an error for a signed integer.
+- A number that is too large for an `f32` gives an error. Go gives an infinity.
+- A value with marks gives an error, if the type of the caller is not a `Value`. Go panics.
+- The derive refuses a struct that contains itself. In Go, `ImpliedType` does not end for such a struct.
+- A capsule converts to a type of the caller only if that type has the functions of `Convertible`. See the capsules below for the reason.
+
 ### Capsules
 
 - A capsule holds the name of its type and a number, which is the place of the data in a table of the caller. In Go, it holds a pointer to the data.
@@ -251,6 +265,23 @@ The command does not change a file that has a syntax error. It prints the error,
 - The order of diagnostics is that of the specification and of the source. In Go, it is random for the parts of an object and for the attributes of a block.
 - If two parts read blocks of the same type, each one decodes the blocks, as in Go. The decoder copies the bodies of these blocks. If this occurs at each level of a deep specification, the time is quadratic.
 - `Spec.evaluate` copies the value for each use of its variable, but Go shares it. So many of them around each other are slow if each one makes a larger value. `Spec.call` makes no copy.
+
+### Decodes to structs
+
+These are the differences from the package `gohcl`.
+
+- `@derive(hcl.Decode)` takes the place of the `hcl` tags. A field without a kind is an attribute with the name of the field. A field that must not decode has `@hcl.Decode(skip)`. In Go, a field without a tag does not decode.
+- The compiler finds the wrong use of a tag, for example a block that is not a struct, or two fields for the rest of the body. Go panics during the run.
+- A field is optional if it is an `Option` or has a default. There is no tag for it. A `Vec` or `Map` without a default is a required attribute, as in Go.
+- A field of the type `hcl.Attribute` is a required attribute. In Go, `*hcl.Attribute` is always optional. `Option<hcl.Attribute>` is the same as in Go.
+- If there is an error, the result has all the diagnostics but no struct. Go gives a struct with the parts that did decode.
+- The diagnostics come in the order of the fields. In Go, the order is random.
+- A field cannot hold a body, because the body can be of any kind. It holds a `KeptBody`, and `KeptBodies.take` of the same result gives the body.
+- A field with `body` needs a copy of the whole body. If each level of a deep struct has one, the time is quadratic.
+- A range for something that is not there is none, or the place where it is missing if the field is not an `Option`. Go gives a range without a file.
+- A value with marks gives an error, and the reason in a diagnostic does not have parts of a value with marks. Go panics for the first, and shows the second.
+- A struct can contain itself only as `Vec<Self>` or `Option<Box<Self>>` blocks. It then decodes at any depth. The derive refuses a struct that contains itself through another type. Go decodes it, but calls itself for each level.
+- The type of a field cannot have a type parameter of the struct.
 
 ### Syntax tree
 

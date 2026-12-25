@@ -245,7 +245,7 @@ impl Function for DoorName {
 priv struct Doors { doors: Vec<str> }
 
 impl FunctionSet for Doors {
-    fn list(s: Doors, mut l: Lookup) { l.add("name", DoorName { doors: s.doors }) }
+    fn list(s: Doors, mut l: Lookup) { if l.needs("name") { l.add("name", DoorName { doors: s.doors }) } }
 }
 
 test "a function reads the table of the caller for a capsule" {
@@ -254,6 +254,7 @@ test "a function reads the table of the caller for a capsule" {
     assert (try call_named(set, "name", [Value.capsule("door", 2)])) is .Err(.Argument { index: 0, .. })
     let .Err(e) = try call_named(set, "name", [Value.capsule("key", 1)]) else { assert false; return }
     assert "$e" == "door required, but received key"
+    assert function_names(set).len() == 1 && find_signature(set, "names").is_none()
 }
 
 /// The example in function.blood.

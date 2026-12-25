@@ -69,6 +69,11 @@ priv struct TypeGroup {
 
 /// The types with the more general ones first, in the topological order of Go.
 /// Types in a cycle, and those below one, are not in the result.
+///
+/// As in Go, this takes time for the square of the number of types. [[Search]]
+/// avoids it for most types. One case that remains is many objects with the same
+/// names and different types in two or more attributes, together with a string
+/// and the dynamic type.
 priv fn general_first(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec<u64>> {
     let numbers = Map.new<u64, u64>()
     let groups: Vec<TypeGroup> = []

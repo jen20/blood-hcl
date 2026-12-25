@@ -39,6 +39,21 @@ priv fn decode_char(src: [u8], at: u64) -> Option<(u32, u64)> {
     .Some((code, end))
 }
 
+/// Adds bytes as text. Each byte that is not a part of valid UTF-8 becomes
+/// `U+FFFD`.
+priv fn push_valid(mut out: str, src: [u8]) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < src.len() {
+        if decode_char(src, at) is .Some((_, end)) { at = end; continue }
+        out.push(std.text.from_utf8_lossy(src[from..at]))
+        out.push("\u{FFFD}")
+        at = at + 1
+        from = at
+    }
+    out.push(std.text.from_utf8_lossy(src[from..]))
+}
+
 /// The end of the grapheme cluster that starts at byte `at`, or the end of the
 /// source if `at` is not before it. A byte that is not UTF-8 is a cluster.
 ///

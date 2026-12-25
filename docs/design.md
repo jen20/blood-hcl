@@ -82,6 +82,8 @@ The nodes of an expression are in one `Vec`, and a node names the nodes in it by
 
 Each group of constructs has its own files, for example `parse_operators.blood` and `evaluate_operators.blood`. The parser is one loop over the constructs that wait for an expression (`Pending`). A new construct adds a case to `Pending` and a kind of node. It also adds the nodes in this node to `children`, the steps for them to `prepare`, and its result to `apply`.
 
+The nodes are private, so their form can change. `SyntaxNode` and `ExpressionView` are the public form: small borrowed references to a part of a tree. `ExpressionView.kind` gives an `ExpressionKind`, which has a case for each kind of node, with borrowed parts. A new kind of node adds a case to it, and a missing one does not compile. The walk through a tree uses only `children`, so it needs no change.
+
 One function parses all binary operators. It keeps the operators that wait for a right operand in a `Vec`. An operator takes its operands when the next operator does not bind more strongly.
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.
@@ -141,6 +143,8 @@ Parsing and evaluation return a value together with diagnostics (errors and warn
 A diagnostic of an evaluation owns the source range of its expression and a summary of each variable in it. It does not borrow the context, so a caller can keep it. The evaluation makes the summary at once, because only then are the variables of a `for` expression known. The summary never holds the contents of a marked value, which can be a secret.
 
 An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
+
+The text of a diagnostic comes from that summary and from a `SourceFile`, which owns the bytes of a file and an index of its lines and top-level blocks. A caller makes it once for each file. Without the index, each diagnostic would need time for the size of the file. The causes of a diagnostic can be as deep as the source, and all of them can be on one long line. Thus the writer keeps them in a list, and limits the source that they show together.
 
 ### Loops in the conditions of loops
 

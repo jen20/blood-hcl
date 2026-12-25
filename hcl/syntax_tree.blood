@@ -1,0 +1,171 @@
+/// Public read access to the syntax tree.
+///
+/// The tree itself holds the nodes of an expression in one `Vec`. The types
+/// here lend its parts, so a change of that form does not change them. A new
+/// [[NodeKind]] needs a kind here, and a case in `kind_of`.
+namespace hcl
+
+/// Lends a part of a configuration, for [[SyntaxNode.walk]].
+@derive(Copy)
+pub enum SyntaxNode {
+    Body(view Body),
+    Attribute(view Attribute),
+    Block(view Block<Body>),
+    Expression(ExpressionView),
+}
+
+/// The kind of an expression, and what is in it. A kind that is not here yet
+/// can come with a later version.
+@derive(Copy)
+pub enum ExpressionKind {
+    /// A value that the source gives, or a placeholder for one that has an
+    /// error. [[ExpressionView.literal]] gives a copy of it: Blood 0.0.22
+    /// refuses to lend it.
+    Literal,
+    Parentheses { inner: ExpressionView },
+    /// A variable, and the attributes and literal keys after it.
+    Variable { name: view str, name_span: Span, steps: [TraversalStep] },
+    /// The attributes and literal keys after another expression.
+    Steps { source: ExpressionView, steps: [TraversalStep] },
+    /// `collection[key]` with a key that is not a literal. `brackets` is the
+    /// source from the opening bracket to the closing one.
+    Index { collection: ExpressionView, key: ExpressionView, brackets: Span },
+    Unary { op: UnaryOperator, operand: ExpressionView, symbol: Span },
+    Binary { op: BinaryOperator, left: ExpressionView, right: ExpressionView },
+    Conditional { condition: ExpressionView, yes: ExpressionView, no: ExpressionView },
+    /// A tuple such as `[a, b]`. See [[ExpressionView.elements]].
+    Tuple,
+    /// An object such as `{ a = b }`. See [[ExpressionView.pairs]].
+    Object,
+    /// A key of an object. If it is only a name, the key is that name, and not
+    /// the value of a variable. The walk then does not visit `wrapped`, and
+    /// [[ExpressionView.keyword]] of `wrapped` gives the name.
+    ObjectKey { wrapped: ExpressionView, is_name: bool },
+    /// A `for` expression. The result is an object if there is a key, and
+    /// `group` is for the `...` after the value. All parts but the collection
+    /// can use its variables. See [[ExpressionView.loop_names]].
+    For { collection: ExpressionView, key: Option<ExpressionView>, value: ExpressionView, condition: Option<ExpressionView>, group: bool },
+    /// `source[*]`, or `source.*` if it is only for attributes. `each` is the
+    /// expression for an element, which is an `Item` in it.
+    Splat { source: ExpressionView, each: ExpressionView, marker: Span, only_attributes: bool },
+    /// The element of the splat around it.
+    Item,
+    /// A function call. A name in a namespace has `::` between its parts, and
+    /// `expands` is for the `...` after the last argument. See
+    /// [[ExpressionView.as_call]].
+    Call { name: view str, name_span: Span, expands: bool },
+    /// A template such as `"a${b}"`, also one without an interpolation. Its
+    /// parts are its [[SyntaxNode.children]]. Text is a literal, and an `if`
+    /// directive is a conditional.
+    Template,
+    /// A template that is only one interpolation, and has its value.
+    Interpolation { inner: ExpressionView },
+    /// A `for` directive in a template. `body` is a template, which can use the
+    /// variables, and `open` is the source of the first marker. See
+    /// [[ExpressionView.loop_names]].
+    ForDirective { collection: ExpressionView, body: ExpressionView, open: Span },
+    /// A part that the parser could not read, with the errors about it.
+    SyntaxError { errors: [Diagnostic] },
+}
+
+/// Lends what is in the node.
+pub fn ExpressionView.kind(move n: ExpressionView) -> ExpressionKind from { n } { kind_of(n.tree, n.node) }
+
+/// The value of a literal, or none for another kind.
+pub fn ExpressionView.literal(n: ExpressionView) -> Option<cty.Value> from {} {
+    match n.tree.nodes[n.node].kind { .Literal(v) => .Some(v.clone()), _ => .None }
+}
+
+/// The names of the variables of a loop, or none for another kind.
+pub fn ExpressionView.loop_names(n: ExpressionView) -> Option<LoopNames> from {} { loop_names(n.tree.nodes[n.node].kind) }
+
+priv fn kind_of(e: Expression, id: u64) -> ExpressionKind from { e } {
+    match e.nodes[id].kind {
+        .Literal(_) => .Literal,
+        .Parentheses { inner } => .Parentheses { inner: node_at(e, inner) },
+        .Variable { name, name_span, steps } => .Variable { name, name_span, steps },
+        .Steps { source, steps } => .Steps { source: node_at(e, source), steps },
+        .Index { collection, key, brackets } => .Index { collection: node_at(e, collection), key: node_at(e, key), brackets },
+        .Unary { op, operand, symbol } => .Unary { op, operand: node_at(e, operand), symbol },
+        .Binary { op, left, right } => .Binary { op, left: node_at(e, left), right: node_at(e, right) },
+        .Conditional { condition, yes, no } => .Conditional { condition: node_at(e, condition), yes: node_at(e, yes), no: node_at(e, no) },
+        .Tuple { .. } => .Tuple,
+        .Object { .. } => .Object,
+        .ObjectKey { wrapped, name } => .ObjectKey { wrapped: node_at(e, wrapped), is_name: name.is_some() },
+        .For { collection, key, value, condition, group, .. } => .For { collection: node_at(e, collection), key: optional_node(e, key), value: node_at(e, value), condition: optional_node(e, condition), group },
+        .Splat { source, each, marker, only_attributes } => .Splat { source: node_at(e, source), each: node_at(e, each), marker, only_attributes },
+        .Item => .Item,
+        .Call(one) => .Call { name: one[0].name, name_span: name_span(one[0], e.nodes[id].span), expands: one[0].expands },
+        .Template { .. } => .Template,
+        .Interpolation { inner } => .Interpolation { inner: node_at(e, inner) },
+        .ForDirective { collection, body, open, .. } => .ForDirective { collection: node_at(e, collection), body: node_at(e, body), open },
+        .SyntaxError { first, end } => .SyntaxError { errors: e.errors[first..end] },
+    }
+}
+
+priv fn node_at(e: Expression, node: u64) -> ExpressionView from { e } { ExpressionView { tree: e, node } }
+
+/// Lends a node that is not always there.
+priv fn optional_node(e: Expression, node: Option<u64>) -> Option<ExpressionView> from { e } { if node is .Some(i) { .Some(node_at(e, i)) } else { .None } }
+
+/// The source of the node.
+pub fn SyntaxNode.range(n: SyntaxNode) -> Range {
+    match n { .Body(b) => b.range(), .Attribute(a) => a.range(), .Block(b) => b.range(), .Expression(e) => e.range() }
+}
+
+/// Lends the nodes directly in this one, in the order of the source. In a body,
+/// the attributes come before the blocks.
+pub fn SyntaxNode.children(move n: SyntaxNode) -> Vec<SyntaxNode> from { n } {
+    let out: Vec<SyntaxNode> = []
+    push_child_nodes(n, mut out)
+    out
+}
+
+priv fn push_child_nodes(move n: SyntaxNode, mut out: Vec<SyntaxNode>) from { out, n } {
+    match n {
+        .Body(b) => {
+            for a in b.attributes() { out.push(SyntaxNode.Attribute(a)) }
+            for x in b.blocks() { out.push(SyntaxNode.Block(x)) }
+        },
+        .Attribute(a) => out.push(SyntaxNode.Expression(a.expression.as_view())),
+        .Block(b) => out.push(SyntaxNode.Body(b.body)),
+        .Expression(e) => {
+            let inside: Vec<u64> = []
+            children(e.tree.nodes[e.node].kind, mut inside)
+            for id in inside { out.push(SyntaxNode.Expression(node_at(e.tree, id))) }
+        },
+    }
+}
+
+/// What a walk found.
+@derive(Copy)
+pub enum WalkEvent {
+    /// A node, before the nodes in it.
+    Enter(SyntaxNode),
+    /// The same node, after the nodes in it. It also comes for a node that the
+    /// walk did not go into.
+    Leave(SyntaxNode),
+}
+
+/// Goes through this node and all the nodes in it, in the order of
+/// [[SyntaxNode.children]].
+///
+/// The answer to [[WalkEvent.Enter]] says whether to go into the node. For
+/// [[WalkEvent.Leave]], only [[cty.WalkNext.Stop]] has an effect.
+pub fn SyntaxNode.walk(move n: SyntaxNode, visit: |WalkEvent| -> cty.WalkNext fails E) fails E {
+    let work: Vec<WalkEvent> = [WalkEvent.Enter(n)]
+    while work.len() > 0 {
+        let event = work.pop() ?? { return }
+        let next = visit(event)?
+        if next is .Stop { return }
+        let .Enter(node) = event else { continue }
+        work.push(WalkEvent.Leave(node))
+        if next is .Enter { push_events(node, mut work) }
+    }
+}
+
+/// Adds the nodes in a node. The last one is the first to visit.
+priv fn push_events(move n: SyntaxNode, mut work: Vec<WalkEvent>) from { work, n } {
+    let inside = n.children()
+    for i in 0..inside.len() { work.push(WalkEvent.Enter(inside[inside.len() - 1 - i])) }
+}

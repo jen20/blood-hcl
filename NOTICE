@@ -47,6 +47,12 @@ go-textseg (github.com/apparentlymart/go-textseg)
             Atkins")
   Source:   https://github.com/apparentlymart/go-textseg (v17.0.1)
 
+go-wordwrap (github.com/mitchellh/go-wordwrap)
+  Location: hcl/word_wrap.blood
+  License:  MIT (the notice for cty, above, with "Copyright (c) 2014
+            Mitchell Hashimoto")
+  Source:   https://github.com/mitchellh/go-wordwrap (v1.0.1)
+
 Go (the Go standard library: src/math, src/math/big, src/strconv,
 src/strings, src/unicode, src/regexp and src/encoding/json)
   Location: cty/number.blood, cty/number_text.blood, cty/number_whole.blood,

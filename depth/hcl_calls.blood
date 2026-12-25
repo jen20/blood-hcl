@@ -145,6 +145,13 @@ priv fn fails_with(src: [u8], errors: u64) -> bool {
         if d.causes().is_some() { depth = depth + 1 }
         if "$d".len() == 0 || "${d.first_cause()}".len() == 0 { return false }
     }
+    let w = hcl.DiagnosticWriter.new(.Some(78), true)
+    w.add("f", hcl.SourceFile.new(src))
+    // As in Go, each separate error shows its whole line, which is the whole
+    // source here. Thus this writes only some of them, with all their causes.
+    let text = ""
+    for i in 0..std.num.min(copy.len(), 3) { w.write(copy[i], mut text) }
+    if text.len() > 200000 + 1000 * src.len() { return false }
     copy == found.diagnostics.items && copy.len() == errors && depth <= errors
 }
 

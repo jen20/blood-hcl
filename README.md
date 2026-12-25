@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -188,7 +188,7 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - For each call that it reaches, the evaluator evaluates each argument and each body at most one time. In Go, `try` and functions that are defined in HCL evaluate them twice, so calls in calls can take time that doubles with each level. The part of a `for` or a splat for each element is evaluated for each element, with its calls. The evaluator can evaluate a part again, for example after an error in a splat, and it can use a result again and not call the functions in it. So a function must always give the same result for the same arguments.
 - A function gets copies of its arguments. If each call in many nested calls adds a level to a value, the time grows with the square of the number of calls.
 - If more than 1,000 bodies of functions wait for each other, the evaluation ends with one error, and `try` and `can` do not catch it. In Go, a function that calls itself without end stops the program.
-- If a call fails because of errors in a body or in an argument, the diagnostic holds these errors as its causes. Its detail does not repeat them. Go puts their text in the detail.
+- If a call fails because of errors in a body or in an argument, the diagnostic holds these errors as its causes. Its detail does not repeat them, but a `DiagnosticWriter` writes them after it. Go puts their text in the detail.
 - If a function name in a namespace is unknown, the error suggests a similar name from the same namespace. Go compares the short name with full names, so it finds almost none.
 - If a call has an error and no closing parenthesis, its source goes to the end of the file. In Go, the range has an end at line 0.
 - There is one type for a parameter that takes an expression, `hcl.expression_type()`. Go has the types `ExpressionType` and `ExpressionClosureType`. A function here can read or evaluate the expression only during the call. A capsule type has no decoder of its own, so the function itself reads the expression.
@@ -199,6 +199,21 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.
 - A `for` directive copies each element of its collection. If loops are nested over the levels of a deep value, each loop copies all the levels below it. In Go, the elements share one value.
 - `Token.decoded` gives none for a token that is not text. `ParseStringLiteralToken` panics in Go.
+
+### Syntax tree
+
+- `SyntaxNode.walk` takes one function, which gets each node before and after the nodes in it. The function can skip a node or stop the walk. It collects its own results, and gives no diagnostics.
+- The lists of attributes and of blocks in a body are not nodes. The attributes come in the order of the source. In Go, their order is random.
+- `ExpressionView.kind` says what an expression is made of. A `for` directive is one node, and not a `ForExpr` in a `TemplateJoinExpr`. The part of a `for` expression that can use its variables is not a node of its own, as `ChildScope` is in Go.
+
+### Text of diagnostics
+
+- A `DiagnosticWriter` writes to a string. It gets the files as `SourceFile` values, which index their lines and blocks once. Go looks at the whole file again for each diagnostic.
+- Each byte of the source that is not part of valid UTF-8 becomes `U+FFFD`. Go writes the raw bytes.
+- If the source of a diagnostic is empty, Go gives a color to the next byte, which can be only a part of a character. Here, the whole character has the color.
+- A variable with marks is never in the text. Go says that a null value with marks is null.
+- After a diagnostic, the text has its causes, each with a level that says how deep it is. Go has only the text of these errors in the detail. The causes of one diagnostic show at most about 64 KiB of source. After that, they have only their line and column.
+- A `RangeScanner` can start at any position. In Go, `NewRangeScannerFragment` also skips as many bytes as the byte offset of that position.
 
 ## License
 

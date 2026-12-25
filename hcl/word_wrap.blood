@@ -1,0 +1,56 @@
+/// Text in lines of a limited width.
+namespace hcl
+
+/// Adds the text to `out`, with a newline in place of a space where a line is
+/// longer than `limit` characters. A long word stays whole, so its line can be
+/// longer. The rules are those of the Go package `go-wordwrap`.
+priv fn push_wrapped(mut out: str, text: str, limit: u64) {
+    let bytes: [u8] = text
+    // The number of characters in the current line of `out`.
+    let line: u64 = 0
+    // The spaces that are not in `out` yet, and the word after them.
+    let space_from: u64 = 0
+    let spaces: u64 = 0
+    let word_from: u64 = 0
+    let letters: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.scalar_at(text, at)
+        let next = at + std.text.scalar_len(bytes[at])
+        if c == 10 {
+            // Spaces at the end of a line stay only if they fit.
+            if letters > 0 || line + spaces <= limit { out.push(text[space_from..at]) }
+            out.push("\n")
+            line = 0
+            spaces = 0
+            letters = 0
+            space_from = next
+            word_from = next
+        } else if is_wrap_space(c) {
+            if letters > 0 {
+                line = line + spaces + letters
+                out.push(text[space_from..at])
+                spaces = 0
+                letters = 0
+                space_from = at
+            }
+            spaces = spaces + 1
+            word_from = next
+        } else {
+            letters = letters + 1
+            if line + letters + spaces > limit && letters < limit {
+                out.push("\n")
+                line = 0
+                spaces = 0
+                space_from = word_from
+            }
+        }
+        at = next
+    }
+    if letters > 0 || line + spaces <= limit { out.push(text[space_from..]) }
+}
+
+/// Whether a line can end at this character: any space but U+00A0.
+priv fn is_wrap_space(c: u32) -> bool {
+    c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0x1680 || c >= 0x2000 && c <= 0x200A || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}

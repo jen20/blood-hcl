@@ -109,7 +109,7 @@ priv fn children(kind: NodeKind, mut out: Vec<u64>) {
 
 /// The names of the variables of a loop: that of the key, if there is one, and
 /// that of the value.
-priv struct LoopNames { key: Option<str>, value: str }
+pub struct LoopNames { pub key: Option<str>, pub value: str }
 
 /// The names that a loop adds, or none for another node. The first node of
 /// [[children]] is the collection. All the others can use these names.

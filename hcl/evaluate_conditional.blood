@@ -1,0 +1,114 @@
+/// The evaluation of conditionals.
+namespace hcl
+
+/// The type of the result, and the type that each side converts to, if it does.
+priv struct Agreement { ty: cty.Type, yes: Option<cty.Conversion>, no: Option<cty.Conversion> }
+
+/// Finds a type for the results of both sides, or none if they do not fit
+/// together. The side that is not used also counts, so that the type does not
+/// depend on the condition.
+priv fn agree(yes: cty.Value, no: cty.Value) -> Option<Agreement> from {} {
+    let a = yes.type_of()
+    let b = no.type_of()
+    // A null without a type gets the type of the other side.
+    if is_untyped_null(yes) { return .Some(Agreement { ty: b.to_owned(), yes: cty.Conversion.find(.Dynamic, b, .Unsafe), no: .None }) }
+    if is_untyped_null(no) { return .Some(Agreement { ty: a.to_owned(), yes: .None, no: cty.Conversion.find(.Dynamic, a, .Unsafe) }) }
+    if a is .Dynamic || b is .Dynamic { return .Some(Agreement { ty: .Dynamic, yes: .None, no: .None }) }
+    let .Some(found) = cty.Type.unify([a.to_owned(), b.to_owned()], .Unsafe) else { return .None }
+    let cty.Unified { ty, conversions } = move found
+    let second = conversions.pop() ?? .None
+    let first = conversions.pop() ?? .None
+    .Some(Agreement { ty, yes: first, no: second })
+}
+
+priv fn is_untyped_null(v: cty.Value) -> bool { v.type_of() is .Dynamic && v.is_null() && !v.as_view().is_marked() }
+
+priv fn apply_conditional(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64, condition: u64, yes: u64, no: u64) -> Found from {} {
+    let Found { value: no_value, problems: no_problems } = pop_result(mut ev)
+    let Found { value: yes_value, problems: yes_problems } = pop_result(mut ev)
+    let Found { value: asked, problems: test_problems } = pop_result(mut ev)
+    let .Some(agreed) = agree(yes_value, no_value) else {
+        let detail = type_mismatch(yes_value.type_of(), no_value.type_of())
+        let span = e.nodes[yes].span.to(e.nodes[no].span)
+        let problems = problem_about(mut ev, e, ctx, node, Problem { summary: "Inconsistent conditional result types", detail }, span, .Some(node))
+        return Found { value: cty.Value.unknown(.Dynamic), problems }
+    }
+    let Agreement { ty, yes: yes_conversion, no: no_conversion } = move agreed
+    if asked.is_null() {
+        let found = problem_about(mut ev, e, ctx, condition, Problem { summary: "Null condition", detail: "The condition is null, but it must be true or false." }, e.nodes[condition].span, .Some(node))
+        return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
+    }
+    // All marks count, because the result depends on all three values.
+    let (bare, marks) = asked.unmark()
+    let (yes_bare, yes_marks) = yes_value.unmark()
+    let (no_bare, no_marks) = no_value.unmark()
+    marks.add(yes_marks)
+    marks.add(no_marks)
+    if !bare.is_known() { return Found { value: either_of(yes_bare, no_bare, ty).with_marks(marks), problems: test_problems } }
+    let chosen: Option<bool> = .None
+    if (try bare.convert(.Bool)) is .Ok(b) { if (try b.as_bool()) is .Ok(x) { chosen = .Some(x) } }
+    let .Some(is_yes) = chosen else {
+        let found = problem_about(mut ev, e, ctx, condition, Problem { summary: "Incorrect condition type", detail: "The condition must be a bool, or a value that converts to one." }, e.nodes[condition].span, .Some(node))
+        return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, test_problems, found) }
+    }
+    let side = if is_yes { yes } else { no }
+    let problems = join_problems(mut ev.problems, test_problems, if is_yes { yes_problems } else { no_problems })
+    let result = if is_yes { move yes_bare } else { move no_bare }
+    let conversion = if is_yes { move yes_conversion } else { move no_conversion }
+    let .Some(c) = move conversion else { return Found { value: result.with_marks(marks), problems } }
+    let value = c.convert(result) catch {
+        err => {
+            let detail = "The result for ${if is_yes { "true" } else { "false" }} does not have the type that the conditional gives: $err."
+            let found = problem_about(mut ev, e, ctx, side, Problem { summary: "Inconsistent conditional result types", detail }, e.nodes[side].span, .Some(node))
+            problems = join_problems(mut ev.problems, problems, found)
+            cty.Value.unknown(ty)
+        }
+    }
+    Found { value: value.with_marks(marks), problems }
+}
+
+/// What is known about the result if the condition is unknown. The values have
+/// no own marks.
+priv fn either_of(yes: cty.Value, no: cty.Value, ty: cty.Type) -> cty.Value from {} {
+    if yes.is_null() && no.is_null() { return cty.Value.null(ty.clone()) }
+    let plain = cty.Value.unknown(ty.clone())
+    let refined: Option<cty.Value> = try refine_either(plain.clone(), yes, no)
+    let v = refined ?? move plain
+    if yes.is_definitely_not_null() && no.is_definitely_not_null() { v.clone().refine_not_null() ?? v } else { v }
+}
+
+/// Gives an unknown value the range that contains both values.
+priv fn refine_either(move plain: cty.Value, yes: cty.Value, no: cty.Value) -> cty.Value from {} fails { cty.Error, cty.RefineError } {
+    let a = yes.type_of()
+    let b = no.type_of()
+    let refined = plain.refine()
+    // The null state is a part of the range, and with it equal bounds give a
+    // known value.
+    if yes.is_definitely_not_null() && no.is_definitely_not_null() { refined = refined.not_null()? }
+    if a is .Number && b is .Number {
+        let x = yes.range()?
+        let y = no.range()?
+        return refined.number_range(wider(x.lower_bound()?, y.lower_bound()?, true), wider(x.upper_bound()?, y.upper_bound()?, false))?.finish()
+    }
+    if a is .List(_) | .Map(_) | .Set(_) && a == b {
+        let x = yes.range()?
+        let y = no.range()?
+        let max: Option<u64> = .None
+        if x.max_length()? is .Some(m) { if y.max_length()? is .Some(n) { max = .Some(std.num.max(m, n)) } }
+        return refined.length_range(std.num.min(x.min_length()?, y.min_length()?), max)?.finish()
+    }
+    refined.finish()
+}
+
+/// The bound that lets more numbers in.
+priv fn wider(move a: cty.Bound, move b: cty.Bound, is_lower: bool) -> cty.Bound {
+    let .Some((x, x_in)) = limit_of(a) else { return .Unbounded }
+    let .Some((y, y_in)) = limit_of(b) else { return .Unbounded }
+    if x == y { return if x_in { a } else { b } }
+    if (x < y) == is_lower { a } else { b }
+}
+
+/// The number of a bound, and whether it is in the range.
+priv fn limit_of(b: cty.Bound) -> Option<(cty.Number, bool)> from {} {
+    match b { .Unbounded => .None, .Inclusive(n) => .Some((n.clone(), true)), .Exclusive(n) => .Some((n.clone(), false)) }
+}

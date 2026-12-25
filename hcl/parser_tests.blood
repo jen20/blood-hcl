@@ -19,7 +19,7 @@ test "attributes, ranges, values and diagnostics agree with Go" {
                 let result = parse_expression(src, "f", read_pos(f[1]))
                 assert "${f[2]} ${show_diagnostics(result.diagnostics)}" == "${f[2]} ${f[3]}"
                 let e = result.value
-                assert "${f[2]} ${show_range(e.range())} ${show_value(e.value().value)?}" == "${f[2]} ${f[4]}"
+                assert "${f[2]} ${show_range(e.range())} ${show_value(e.value(EvalContext.new()).value)?}" == "${f[2]} ${f[4]}"
                 continue
             }
             let result = parse_at(src, "f", read_pos(f[1]))
@@ -29,21 +29,21 @@ test "attributes, ranges, values and diagnostics agree with Go" {
             let list: Vec<str> = []
             for a in body.attributes() {
                 let ranges = [a.range(), a.name_range(), a.equals_range(), a.expression().range()]
-                list.push("${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value().value)?}")
+                list.push("${a.name()} ${std.text.join([show_range(r) for r in ranges], " ")} ${show_value(a.value(EvalContext.new()).value)?}")
             }
             let all = if list.len() == 0 { "none" } else { std.text.join(list, ";") }
             assert "${f[2]} $all" == "${f[2]} ${f[5]}"
         }
-        assert rows == 2711
+        assert rows == 4718
     }
 }
 
 test "a caller gets the value of an attribute from bytes" {
     let body = parse(b"a = 1\nb = (true)\n", "main.hcl").get()?
     let .Some(a) = body.attribute("a") else { fail cty.Error.NoSuchElement }
-    assert a.value().get()? == cty.Value.number(cty.Number.from_i64(1))
+    assert a.value(EvalContext.new()).get()? == cty.Value.number(cty.Number.from_i64(1))
     let .Some(b) = body.attribute("b") else { fail cty.Error.NoSuchElement }
-    assert b.value().get()? == cty.Value.bool(true)
+    assert b.value(EvalContext.new()).get()? == cty.Value.bool(true)
     assert body.attribute("c").is_none()
 }
 

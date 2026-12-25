@@ -1,0 +1,33 @@
+/// Suggestions for names with a typing error.
+namespace hcl
+
+/// Whether at most two characters must be added, removed or replaced to make
+/// one name from the other.
+priv fn is_similar(a: str, b: str) -> bool {
+    let x: Vec<u32> = characters_of(a)
+    let y: Vec<u32> = characters_of(b)
+    if x.len() > y.len() + 2 || y.len() > x.len() + 2 { return false }
+    // The distances from a start of `a` to each start of `b`. Only starts with
+    // almost the same length matter, so the time does not grow with the square
+    // of the length.
+    let far: u64 = 3
+    let row: Vec<u64> = [std.num.min(j, far) for j in 0..=y.len()]
+    for i in 1..=x.len() {
+        let first = if i > 2 { i - 2 } else { 1 }
+        let diagonal = row[first - 1]
+        row[first - 1] = if first == 1 { std.num.min(i, far) } else { far }
+        for j in first..=std.num.min(i + 2, y.len()) {
+            let above = if j == i + 2 { far } else { row[j] }
+            let replaced = diagonal + (if x[i - 1] == y[j - 1] { 0 } else { 1 })
+            diagonal = above
+            row[j] = std.num.min(far, std.num.min(replaced, std.num.min(above, row[j - 1]) + 1))
+        }
+    }
+    row[y.len()] < far
+}
+
+priv fn characters_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() { { let n: u32 = c; out.push(n) } }
+    out
+}

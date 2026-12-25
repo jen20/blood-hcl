@@ -1,0 +1,62 @@
+/// The evaluation of operators.
+namespace hcl
+
+/// Converts an operand to the type that an operator needs. None is any type.
+priv fn convert_operand(move v: cty.Value, want: Option<cty.Type>, side: str) -> cty.Value from {} fails { Problem } {
+    let .Some(ty) = want else { return v }
+    v.convert(ty) catch { e => fail Problem { summary: "Invalid operand", detail: "The $side operand does not have a type that fits: $e." } }
+}
+
+priv fn apply_unary_node(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64, op: UnaryOperator, operand: u64) -> Found from {} {
+    let Found { value, problems } = pop_result(mut ev)
+    let ty: cty.Type = if op == .Not { .Bool } else { .Number }
+    let v = convert_operand(value, .Some(ty.clone()), "only") catch {
+        Problem { summary, detail } => {
+            let found = problem_about(mut ev, e, ctx, operand, Problem { summary, detail }, e.nodes[operand].span, .Some(node))
+            return Found { value: cty.Value.unknown(ty), problems: join_problems(mut ev.problems, problems, found) }
+        }
+    }
+    if problems != 0 { return Found { value: cty.Value.unknown(ty), problems } }
+    let result = apply_unary(op, v) catch { err => { return failed_operation(mut ev, e, ctx, node, err, ty) } }
+    Found { value: move result, problems: 0 }
+}
+
+priv fn failed_operation(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64, err: cty.Error, ty: cty.Type) -> Found from {} {
+    let problem = Problem { summary: "Operation failed", detail: operation_error(err) }
+    Found { problems: problem_about(mut ev, e, ctx, node, problem, e.nodes[node].span, .None), value: cty.Value.unknown(ty.clone()) }
+}
+
+priv fn apply_binary_node(mut ev: Evaluator, e: Expression, ctx: EvalContext, node: u64, op: BinaryOperator, left: u64, right: u64) -> Found from {} {
+    let Found { value: right_value, problems: right_problems } = pop_result(mut ev)
+    let Found { value: left_value, problems: left_problems } = pop_result(mut ev)
+    // The errors of the conversions come before those of the operands.
+    let unfit: u64 = 0
+    let a = convert_operand(left_value, operand_type(op), "left") catch {
+        Problem { summary, detail } => {
+            unfit = problem_about(mut ev, e, ctx, left, Problem { summary, detail }, e.nodes[left].span, .Some(node))
+            cty.Value.unknown(.Dynamic)
+        }
+    }
+    let b = convert_operand(right_value, operand_type(op), "right") catch {
+        Problem { summary, detail } => {
+            let found = problem_about(mut ev, e, ctx, right, Problem { summary, detail }, e.nodes[right].span, .Some(node))
+            unfit = join_problems(mut ev.problems, unfit, found)
+            cty.Value.unknown(.Dynamic)
+        }
+    }
+    if unfit != 0 {
+        let problems = join_problems(mut ev.problems, join_problems(mut ev.problems, unfit, left_problems), right_problems)
+        return Found { value: cty.Value.unknown(result_type(op)), problems }
+    }
+    let (x, marks) = a.unmark()
+    let (y, right_marks) = b.unmark()
+    marks.add(right_marks)
+    if short_circuit(op, x, y, left_problems != 0) is .Some(decided) {
+        let (value, side) = decided
+        return Found { value: value.with_marks(marks), problems: match side { .Left => left_problems, .Right => right_problems } }
+    }
+    let problems = join_problems(mut ev.problems, left_problems, right_problems)
+    if problems != 0 { return Found { value: cty.Value.unknown(result_type(op)).with_marks(marks), problems } }
+    let result = apply_binary(op, x, y) catch { err => { return failed_operation(mut ev, e, ctx, node, err, result_type(op)) } }
+    Found { value: result.with_marks(marks), problems: 0 }
+}

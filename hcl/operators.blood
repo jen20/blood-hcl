@@ -1,0 +1,112 @@
+/// The operators of expressions.
+namespace hcl
+
+@derive(Copy, Eq)
+priv enum BinaryOperator { Or, And, Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual, Add, Subtract, Multiply, Divide, Remainder }
+
+@derive(Copy, Eq)
+priv enum UnaryOperator { Negate, Not }
+
+priv fn binary_operator(kind: TokenKind) -> Option<BinaryOperator> {
+    match kind {
+        .Or => .Some(.Or), .And => .Some(.And),
+        .EqualOp => .Some(.Equal), .NotEqual => .Some(.NotEqual),
+        .GreaterThan => .Some(.Greater), .GreaterThanEq => .Some(.GreaterOrEqual),
+        .LessThan => .Some(.Less), .LessThanEq => .Some(.LessOrEqual),
+        .Plus => .Some(.Add), .Minus => .Some(.Subtract),
+        .Star => .Some(.Multiply), .Slash => .Some(.Divide), .Percent => .Some(.Remainder),
+        _ => .None,
+    }
+}
+
+/// How strongly the operator binds its operands. `*` binds more strongly than
+/// `+`, so it has a greater number.
+priv fn precedence(op: BinaryOperator) -> u64 {
+    match op {
+        .Or => 1,
+        .And => 2,
+        .Equal | .NotEqual => 3,
+        .Greater | .GreaterOrEqual | .Less | .LessOrEqual => 4,
+        .Add | .Subtract => 5,
+        .Multiply | .Divide | .Remainder => 6,
+    }
+}
+
+/// The type that the operands convert to. None is any type.
+priv fn operand_type(op: BinaryOperator) -> Option<cty.Type> {
+    match op {
+        .Or | .And => .Some(.Bool),
+        .Equal | .NotEqual => .None,
+        _ => .Some(.Number),
+    }
+}
+
+priv fn result_type(op: BinaryOperator) -> cty.Type { if op is .Add | .Subtract | .Multiply | .Divide | .Remainder { .Number } else { .Bool } }
+
+/// An unknown value that is not null.
+priv fn unknown_result(move ty: cty.Type) -> cty.Value from {} {
+    let v = cty.Value.unknown(move ty)
+    v.clone().refine_not_null() ?? v
+}
+
+/// The result for two values without own marks, which have the type that
+/// [[operand_type]] gives.
+priv fn apply_binary(op: BinaryOperator, a: cty.Value, b: cty.Value) -> cty.Value from {} fails { cty.Error } {
+    if op is .Equal { return a.equals(b) }
+    if op is .NotEqual { return a.not_equal(b) }
+    // cty accepts a null operand if the other one is unknown, but HCL does not.
+    if a.is_null() || b.is_null() { fail cty.Error.Null }
+    let known = a.is_known() && b.is_known()
+    match op {
+        .Or => a.or(b)?,
+        .And => a.and(b)?,
+        .Greater => a.greater_than(b)?,
+        .GreaterOrEqual => a.greater_or_equal(b)?,
+        .Less => a.less_than(b)?,
+        .LessOrEqual => a.less_or_equal(b)?,
+        // As in Go, the bounds of an unknown operand do not matter.
+        _ if !known => unknown_result(.Number),
+        .Add => a.add(b)?,
+        .Subtract => a.sub(b)?,
+        .Multiply => a.mul(b)?,
+        .Divide => a.div(b)?,
+        _ => a.rem(b)?,
+    }
+}
+
+priv fn apply_unary(op: UnaryOperator, a: cty.Value) -> cty.Value from {} fails { cty.Error } {
+    if a.is_null() { fail cty.Error.Null }
+    // As in Go, an unknown result has no marks.
+    if !a.is_known() { return unknown_result(if op == .Not { .Bool } else { .Number }) }
+    if op == .Not { a.not()? } else { a.neg()? }
+}
+
+/// Why an operation has no result.
+priv fn operation_error(e: cty.Error) -> str {
+    match e {
+        .Null => "An operand is null.",
+        .Undefined => "There is no result for these numbers, such as for zero divided by zero.",
+        _ => "The operands do not fit the operator.",
+    }
+}
+
+/// The side that decides the result of a logical operator.
+@derive(Copy)
+priv enum Side { Left, Right }
+
+/// The result of `&&` or `||` if one side decides it, and that side. The result
+/// then has only the diagnostics of that side. The operands are bools without
+/// own marks, and `left_failed` says if the left one has an error.
+priv fn short_circuit(op: BinaryOperator, a: cty.Value, b: cty.Value, left_failed: bool) -> Option<(cty.Value, Side)> from {} {
+    if !(op is .And | .Or) { return .None }
+    let decisive = op == .Or
+    if !a.is_known() && !b.is_known() { return if left_failed { .None } else { .Some((unknown_result(.Bool), .Left)) } }
+    // As in Go, null is the same as false here.
+    let x = a.is_known() && (a.as_bool() ?? false) == decisive
+    let y = b.is_known() && (b.as_bool() ?? false) == decisive
+    if x { return .Some((cty.Value.bool(decisive), .Left)) }
+    if y { return .Some((cty.Value.bool(decisive), .Right)) }
+    if !a.is_known() { return .Some((unknown_result(.Bool), .Left)) }
+    if !b.is_known() { return .Some((unknown_result(.Bool), .Right)) }
+    .None
+}

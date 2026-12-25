@@ -1,0 +1,141 @@
+/// Reads of an attribute or an element, with the rules of HCL.
+///
+/// They accept more than those of `cty`: a key converts to the type that the
+/// collection needs, and a name also finds an element of a map.
+namespace hcl
+
+/// An error without its place in the source.
+priv struct Problem { summary: str, detail: str }
+
+/// The element of a value with a key, as `v[key]` gives it in an expression.
+/// `subject` is the source for a diagnostic. After an error, the value is
+/// unknown.
+pub fn index(v: cty.Value, key: cty.Value, subject: Option<Range>) -> Outcome<cty.Value> from {} {
+    let step: TraversalStep = .Index { key: key.clone(), span: no_span() }
+    follow_one(v, step, subject)
+}
+
+/// The attribute of an object or the element of a map, as `v.name` gives it in
+/// an expression. See [[index]].
+pub fn attribute(v: cty.Value, name: str, subject: Option<Range>) -> Outcome<cty.Value> from {} {
+    let step: TraversalStep = .Attribute { name: name.clone(), span: no_span() }
+    follow_one(v, step, subject)
+}
+
+/// The value at the end of a path, with the rules of [[index]] and
+/// [[attribute]] for each step.
+pub fn apply_path(v: cty.Value, path: cty.Path, subject: Option<Range>) -> Outcome<cty.Value> from {} {
+    let unknown = cty.Value.unknown(.Dynamic)
+    let marks = cty.Marks.new()
+    let at = follow_path(v.as_view(), path.steps(), unknown.as_view(), mut marks) catch { Problem { summary, detail } => { return failed_step(Problem { summary, detail }, subject.clone()) } }
+    Outcome { value: at.to_value().with_marks(move marks), diagnostics: .new() }
+}
+
+priv fn follow_path(move v: cty.ValueView, steps: [cty.PathStep], move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    let at = v
+    for i in 0..steps.len() { at = path_step(at, steps[i], unknown, mut marks)? }
+    at
+}
+
+priv fn path_step(move v: cty.ValueView, step: cty.PathStep, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    match step {
+        .Attribute(name) => attribute_of(v, name, mut marks)?,
+        .Index(key) => element_of(v, key, unknown, mut marks)?,
+    }
+}
+
+priv fn no_span() -> Span { Span { start: .initial(), end: .initial() } }
+
+priv fn follow_one(v: cty.Value, step: TraversalStep, subject: Option<Range>) -> Outcome<cty.Value> from {} {
+    let unknown = cty.Value.unknown(.Dynamic)
+    let marks = cty.Marks.new()
+    let at = follow_step(v.as_view(), step, unknown.as_view(), mut marks) catch { Problem { summary, detail } => { return failed_step(Problem { summary, detail }, subject.clone()) } }
+    Outcome { value: at.to_value().with_marks(move marks), diagnostics: .new() }
+}
+
+priv fn attribute_problem(detail: str) -> Problem { Problem { summary: "Unsupported attribute", detail: detail.clone() } }
+
+/// Lends an attribute, and adds the marks of `v` to `marks`.
+priv fn attribute_of(move v: cty.ValueView, name: str, mut marks: cty.Marks) -> cty.ValueView from { v } fails { Problem } {
+    if v.is_null() { fail Problem { summary: "Attempt to get attribute from null value", detail: "This value is null, so it has no attributes." } }
+    if v.known_type() is .Some(ty) {
+        if ty is .Map(_) { return map_element(v, name, mut marks)? }
+        if !ty.is_object() { fail attribute_problem(no_attributes(ty, name)) }
+    }
+    v.attribute(name, mut marks) ?? { fail attribute_problem("This object has no attribute with the name \"$name\".") }
+}
+
+priv fn map_element(move v: cty.ValueView, name: str, mut marks: cty.Marks) -> cty.ValueView from { v } fails { Problem } {
+    let key = cty.Value.string(name)
+    if has_element(v, key) is .Some(false) { fail Problem { summary: "Missing map element", detail: "This map has no element with the key \"$name\"." } }
+    element_at(v, key, mut marks)?
+}
+
+/// Whether there is an element with the key, or none if that is not known.
+priv fn has_element(move v: cty.ValueView, key: cty.Value) -> Option<bool> {
+    let found = v.has_index(key) ?? { return .Some(false) }
+    let (bare, _) = found.unmark()
+    if bare.is_known() { .Some(bare.as_bool() ?? false) } else { .None }
+}
+
+/// Why a value of this type has no attributes.
+priv fn no_attributes(ty: cty.Type, name: str) -> str {
+    if ty is .String | .Number | .Bool { return "A value of the type ${ty.name()} has no attributes." }
+    let element = ty.element_type() ?? { return "This value has no attributes." }
+    if !element.is_object() { return "This value has no attributes." }
+    let kind = if ty is .Set(_) { "set" } else { "list" }
+    if element.attribute_type(name).is_some() && kind == "list" {
+        return "A list of objects has no attributes. Did you mean the attribute \"$name\" of one element, or of all elements?"
+    }
+    "A $kind of objects has no attributes. Did you mean an attribute of its elements?"
+}
+
+priv fn invalid_index(detail: str) -> Problem { Problem { summary: "Invalid index", detail: detail.clone() } }
+
+/// Lends the element with a key, and adds the marks of `v` and of the key to
+/// `marks`. As in Go, the marks of the key do not count for an object, or if
+/// the element is not known. `unknown` is as for [[follow]].
+priv fn element_of(move v: cty.ValueView, key: cty.Value, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    if v.is_null() { fail Problem { summary: "Attempt to index null value", detail: "This value is null, so it has no elements." } }
+    if key.is_null() { fail invalid_index("The key is null.") }
+    let bare = v.unmark(mut marks)
+    let .Some(ty) = bare.known_type() else { return unknown }
+    if key.type_of() is .Dynamic { return unknown }
+    if ty is .Set(_) { fail invalid_index("The elements of a set have no keys, so an expression can use only all of them together.") }
+    if ty is .String | .Number | .Bool { fail invalid_index("This value has no elements.") }
+    let want: cty.Type = if ty is .List(_) | .Tuple(_) { .Number } else { .String }
+    let k = key.clone().convert(want) catch { e => fail invalid_index("The key does not fit this value: $e.") }
+    if ty.is_object() {
+        if !k.is_known() { return unknown }
+        let (name, _) = k.unmark()
+        let detail = "This object has no attribute with that name."
+        if key.type_of() is .Number { detail.push(" A number cannot select an attribute by its place.") }
+        return bare.attribute(name.as_str() ?? "", mut marks) ?? { fail invalid_index(detail) }
+    }
+    let found = has_element(bare, k)
+    if found is .Some(false) { fail invalid_index(no_element(ty, k, bare.count() ?? 1)) }
+    let own = cty.Marks.new()
+    if found.is_none() {
+        if ty is .Tuple(_) { return unknown }
+        return element_at(bare, k, mut own)?
+    }
+    element_at(bare, k, mut marks)?
+}
+
+/// Lends the element with a key of the right type. The caller made sure that it
+/// can exist.
+priv fn element_at(move v: cty.ValueView, move key: cty.Value, mut marks: cty.Marks) -> cty.ValueView from { v } fails { Problem } {
+    v.index(key, mut marks) ?? { fail invalid_index("There is no element with that key.") }
+}
+
+/// Why there is no element with a known key. The text does not show the key,
+/// because its marks can mean that it is a secret.
+priv fn no_element(ty: cty.Type, key: cty.Value, count: u64) -> str {
+    if ty is .Map(_) { return "This map has no element with that key." }
+    let (bare, _) = key.clone().unmark()
+    if (try bare.as_number()) is .Ok(n) {
+        if !n.is_integer() { return "The index must be a whole number, but it has a fraction. A division can give a fraction." }
+        if n.is_negative() { return "The index must not be negative." }
+    }
+    if count == 0 { "There are no elements." } else { "The index is not less than the number of elements." }
+}

@@ -1,0 +1,240 @@
+namespace hcl
+
+/// The variables that the rows of the kind "variable" build.
+priv fn fixture_variables(text: str) -> Map<str, cty.Value> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    let out: Map<str, cty.Value> = Map.new()
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] == "variable" { let _ = out.insert(f[1].clone(), value_of_program(f[2])?) }
+    }
+    out
+}
+
+/// A traversal, as the function traversalText in Go writes it.
+priv fn show_traversal(t: Traversal) -> str fails { cty.TooManyDigits, cty.Error } {
+    let out = "${t.root}@${show_span(t.root_span)}"
+    for s in t.steps {
+        match s {
+            .Attribute { name, .. } => out.push(" .$name"),
+            .Index { key, .. } => out.push(" [${program_for(key.as_view())?}]"),
+            .Splat { .. } => out.push(" [*]"),
+        }
+        out.push("@${show_span(s.span())}")
+    }
+    out
+}
+
+priv fn show_summary(v: ValueSummary) -> str fails { cty.TooManyDigits, cty.Error } {
+    match v {
+        .Marked => "marked",
+        .Null(ty) => "null $ty",
+        .Unknown(ty) => "unknown $ty",
+        .Primitive(x) => program_for(x.as_view())?,
+        .Object { attributes, .. } => "object $attributes",
+        .Collection { type_name, elements } => "$type_name $elements",
+    }
+}
+
+/// The diagnostics with their expressions, as the function
+/// evaluationDiagnostics in Go writes them.
+priv fn show_evaluation(d: Diagnostics) -> str fails { cty.TooManyDigits, cty.Error } {
+    let all: Vec<str> = []
+    for x in d.items {
+        let text = show_diagnostics(Diagnostics { items: [x.clone()] })
+        if x.evaluated is .Some(e) {
+            text.push("@${show_range(e.range)}")
+            for v in e.variables { text.push("@${show_traversal(v.traversal)?}=${show_summary(v.value)?}") }
+        }
+        all.push(move text)
+    }
+    if all.len() == 0 { "none" } else { std.text.join(all, ";") }
+}
+
+priv fn show_outcome(o: Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${program_for(o.value.as_view())?}\t${show_evaluation(o.diagnostics)?}" }
+
+/// The fields of a row about an expression, from the ranges to the keyword.
+priv fn show_expression(e: Expression, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } {
+    let uses: Vec<str> = []
+    for t in e.variables() { uses.push(show_traversal(t)?) }
+    let variables = if uses.len() == 0 { "none" } else { std.text.join(uses, ";") }
+    let traversal = if (try e.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value(ctx))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
+}
+
+priv fn show_optional_traversal(t: Option<Traversal>) -> str fails { cty.TooManyDigits, cty.Error } { if t is .Some(x) { show_traversal(x)? } else { "none" } }
+
+test "expressions, traversals and paths agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/expressions.tsv")?
+        let root = EvalContext.of(fixture_variables(text)?)
+        let middle = EvalContext.child(root, Map.new())
+        let own: Map<str, cty.Value> = Map.new()
+        let _ = own.insert("half", value_of_program("n:0.5")?)
+        let _ = own.insert("inner", cty.Value.string("in"))
+        let ctx = middle.child(move own)
+        let empty = EvalContext.new()
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            let got = ""
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            if f[0] == "variable" { continue }
+            if f[0] == "path" {
+                let subject = Option.Some(Range { filename: "f", start: .initial(), end: .initial() })
+                let v = root.variable(f[1]) ?? { fail cty.Error.NoSuchElement }
+                let result = apply_path(v, path_of(f[2])?, subject)
+                got = "${program_for(result.value.as_view())?}\t${show_diagnostics(result.diagnostics)}"
+            } else if f[0] == "suggestion" {
+                let only: Map<str, cty.Value> = Map.new()
+                let _ = only.insert(f[2].clone(), cty.Value.bool(true))
+                let bytes: [u8] = f[1]
+                let result = parse_expression(bytes, "f", .initial()).value.value(EvalContext.of(move only))
+                let suggests = result.diagnostics.items.len() > 0 && result.diagnostics.items[0].detail.contains("Did you mean \"${f[2]}\"?")
+                got = "$suggests"
+            } else {
+                let src = read_hex(f[2])?
+                let start = read_pos(f[1])
+                if f[0] == "traversal" || f[0] == "pattern" {
+                    let result = if f[0] == "pattern" { parse_traversal_pattern(src, "f", start) } else { parse_traversal(src, "f", start) }
+                    got = "${show_diagnostics(result.diagnostics)}\t${show_optional_traversal(result.value)?}"
+                } else {
+                    let result = parse_expression(src, "f", start)
+                    let shown = if f[0] == "alone" { show_expression(result.value, empty)? } else { show_expression(result.value, ctx)? }
+                    got = "${show_diagnostics(result.diagnostics)}\t$shown"
+                }
+            }
+            rows = rows + 1
+            if got != want {
+                wrong = wrong + 1
+                if wrong <= 12 {
+                    let source = if f[0] == "path" || f[0] == "suggestion" { f[2].clone() } else { std.text.from_utf8_lossy(read_hex(f[2])?) }
+                    let _ = dbg("${f[0]} $source\n  want $want\n  got  $got")
+                }
+            }
+        }
+        assert wrong == 0
+        assert rows > 7000
+    }
+}
+
+/// Reads the text of a path. tools/fixtures/marks.go describes it.
+priv fn path_of(text: str) -> cty.Path fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    let p = cty.Path.new()
+    for step in text.split(";") { p = if step.starts_with(".") { p.attribute(step[1..].clone()) } else { p.index(value_of_program(step)?) } }
+    p
+}
+
+priv fn numbers(all: [i64]) -> cty.Value fails { cty.ElementsError } {
+    let items: Vec<cty.Value> = []
+    for n in all { items.push(cty.Value.number(cty.Number.from_i64(n))) }
+    cty.Value.list(move items)?
+}
+
+priv fn parsed(text: str) -> Expression from {} fails { Diagnostics } {
+    let bytes: [u8] = text
+    parse_expression(bytes, "main.hcl", .initial()).get()?
+}
+
+test "a caller evaluates an expression with its variables" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("var", cty.Value.object([("a", numbers([41, 7])?)]))
+    let ctx = EvalContext.of(move all)
+    let e = parsed("var.a[0] + 1")?
+    assert e.value(ctx).get()? == cty.Value.number(cty.Number.from_i64(42))
+    assert "${e.variables()[0].range()}" == "main.hcl:1,1-9"
+    assert e.variables()[0].value(ctx).get()? == cty.Value.number(cty.Number.from_i64(41))
+}
+
+test "a child context hides and adds variables, and does not change its parent" {
+    let outer: Map<str, cty.Value> = Map.new()
+    let _ = outer.insert("a", cty.Value.string("outer"))
+    let _ = outer.insert("b", cty.Value.string("b"))
+    let parent = EvalContext.of(move outer)
+    let inner: Map<str, cty.Value> = Map.new()
+    let _ = inner.insert("a", cty.Value.string("inner"))
+    let child = parent.child(move inner)
+    let a = parsed("a")?
+    assert a.value(child).get()? == cty.Value.string("inner")
+    assert a.value(parent).get()? == cty.Value.string("outer")
+    assert parsed("b")?.value(child).get()? == cty.Value.string("b")
+    assert child.parent().is_some()
+    assert parent.parent().is_none()
+}
+
+test "a diagnostic has a summary of the variables, and not of marked ones" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", cty.Value.object([("name", cty.Value.bool(true))]))
+    let _ = all.insert("secret", cty.Value.string("password").with_mark("sensitive"))
+    let _ = all.insert("list", numbers([1, 2, 3])?)
+    let result = parsed("(one == secret) + list")?.value(EvalContext.of(move all))
+    let found: Vec<str> = []
+    for d in result.diagnostics.items {
+        let .Some(e) = d.evaluated else { continue }
+        for v in e.variables { found.push("${v.traversal.root}: ${show_summary(v.value)?}") }
+        if e.variables.len() > 0 { if e.variables[0].value is .Object { only, .. } { assert only == .Some("name") } }
+    }
+    assert std.text.join(found, "; ") == "one: object 1; secret: marked; list: list of number 3"
+}
+
+test "the difference between the types of a conditional names the place" {
+    let all: Map<str, cty.Value> = Map.new()
+    for row in [("a", "(0) s:x <b,c> (1)"), ("c", "(0) <b> (1)"), ("d", "s:x (1)"), ("e", "s:x true (2)"), ("l", "(0) [1]"), ("m", "s:x [1]")] {
+        let (name, program) = row
+        let _ = all.insert(name.clone(), value_of_program(program)?)
+    }
+    let ctx = EvalContext.of(move all)
+    let details: Vec<str> = []
+    for text in ["true ? a : c", "true ? c : a", "true ? a : d", "true ? a : e", "true ? l : m"] {
+        let bytes: [u8] = text
+        for d in parse_expression(bytes, "f", .initial()).value.value(ctx).diagnostics.items { details.push(d.detail.clone()) }
+    }
+    assert details.len() == 5
+    let start = "The results for true and for false must have types that fit together."
+    assert details[0] == "$start In the element 0: Only the result for true has the attribute \"c\"."
+    assert details[1] == "$start In the element 0: Only the result for false has the attribute \"c\"."
+    assert details[2] == "$start In the element 0: The result for true is object, but the result for false is string."
+    assert details[3] == "$start The result for true has 1 element(s), but the result for false has 2."
+    assert details[4] == "$start In the type of the elements: The result for true is tuple, but the result for false is string."
+}
+
+/// Evaluates an expression with few allocations. A copy of the large variable
+/// needs one for each of its elements.
+@budget(max_heap_allocs: 40)
+priv fn value_without_copies(e: Expression, ctx: EvalContext) -> bool { e.value(ctx).value.is_known() }
+
+test "a read through a chain of names does not copy the variable" {
+    let items: Vec<cty.Value> = []
+    for i in 0..2000 { items.push(cty.Value.object([("name", cty.Value.string("a name that is too long to be in the value itself: $i"))])) }
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("var", cty.Value.object([("list", cty.Value.list(move items)?), ("i", cty.Value.number(cty.Number.from_i64(7)))]))
+    let ctx = EvalContext.of(move all)
+    assert value_without_copies(parsed("var.list[7].name")?, ctx)
+    assert value_without_copies(parsed("(((var).list)[var.i]).name")?, ctx)
+}
+
+test "traversals work without an expression" {
+    let v = cty.Value.object([("list", numbers([5, 6])?)])
+    let t = parse_traversal(b"list[1]", "main.hcl", .initial()).get()? ?? { fail cty.Error.Null }
+    assert !t.is_pattern()
+    assert "${t.range()}" == "main.hcl:1,1-8"
+    let steps = t.into_relative()
+    assert follow_steps(v, steps, "main.hcl").get()? == cty.Value.number(cty.Number.from_i64(6))
+    assert parsed("list[1]")?.as_relative_traversal()?.len() == 2
+    assert (try parsed("(list)")?.as_traversal()) is .Err(_)
+    let pattern = parse_traversal_pattern(b"list[*].a", "main.hcl", .initial()).get()? ?? { fail cty.Error.Null }
+    assert pattern.is_pattern()
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("list", numbers([5])?)
+    assert "${pattern.value(EvalContext.of(move all)).diagnostics}".starts_with("main.hcl:1,5-8: Cannot evaluate traversal pattern; ")
+    assert attribute(v, "list", .None).get()? == numbers([5, 6])?
+    assert index(numbers([5, 6])?, cty.Value.string("1"), .None).get()? == cty.Value.number(cty.Number.from_i64(6))
+    assert index(v, cty.Value.string("none"), .None).diagnostics.has_errors()
+}
+
+test "a constant takes the place of an expression from a file" {
+    let e = Expression.constant(cty.Value.string("x"), Range { filename: "main.hcl", start: .initial(), end: .initial() })
+    assert e.value(EvalContext.new()).get()? == cty.Value.string("x")
+    assert e.variables().len() == 0
+    assert "${e.start_range()}".starts_with("main.hcl:1,1")
+}

@@ -1,0 +1,82 @@
+/// The description of the difference between two types.
+namespace hcl
+
+/// Two types at the same place in two larger types, and the number of the
+/// parts in them that are the same.
+@derive(Copy)
+priv struct TypePair { a: view cty.Type, b: view cty.Type, same: u64 }
+
+/// What the comparison of the parts of a pair finds next.
+priv enum PairStep {
+    /// The types in the pair are the same.
+    Same,
+    /// The next two parts to compare.
+    Part,
+    /// The difference.
+    Different(str),
+}
+
+/// Describes the first difference between the types of the results of a
+/// conditional. It reads each part of the types at most once.
+priv fn type_mismatch(a: cty.Type, b: cty.Type) -> str {
+    let pairs: Vec<TypePair> = [TypePair { a, b, same: 0 }]
+    let text = "The results for true and for false must have types that fit together."
+    while pairs.len() > 0 {
+        let top = pairs[pairs.len() - 1]
+        match compare_pair(top.a, top.b, top.same) {
+            .Same => { let _ = pairs.try_pop() },
+            .Different(what) => {
+                for i in 0..pairs.len() - 1 { push_place(pairs[i].a, pairs[i].same - 1, mut text) }
+                text.push(" ")
+                text.push(what)
+                return text
+            },
+            .Part => {
+                pairs[pairs.len() - 1].same = top.same + 1
+                if part_pair(top.a, top.b, top.same) is .Some(next) { pairs.push(next) }
+            },
+        }
+    }
+    text
+}
+
+/// Says in which part of a type the difference is.
+priv fn push_place(ty: cty.Type, part: u64, mut text: str) {
+    if ty.attribute_names() is .Some(names) { text.push(" In the attribute \"${names[part]}\":"); return }
+    match ty {
+        .Tuple(_) => text.push(" In the element $part:"),
+        _ => text.push(" In the type of the elements:"),
+    }
+}
+
+/// Two parts of the types that have the same place.
+priv fn part_pair(a: cty.Type, b: cty.Type, part: u64) -> Option<TypePair> from { a, b } {
+    if a.attribute_names() is .Some(names) {
+        let .Some(all) = a.attribute_types() else { return .None }
+        let .Some(other) = b.attribute_type(names[part]) else { return .None }
+        return .Some(TypePair { a: all[part], b: other, same: 0 })
+    }
+    if a is .Tuple(xs) { if b is .Tuple(ys) { return .Some(TypePair { a: xs[part], b: ys[part], same: 0 }) } }
+    let .Some(x) = a.element_type() else { return .None }
+    let .Some(y) = b.element_type() else { return .None }
+    .Some(TypePair { a: x, b: y, same: 0 })
+}
+
+priv fn compare_pair(a: cty.Type, b: cty.Type, same: u64) -> PairStep from {} {
+    if a.attribute_names() is .Some(names) && b.attribute_names() is .Some(others) {
+        if same < names.len() {
+            if b.attribute_type(names[same]).is_some() { return .Part }
+            return .Different("Only the result for true has the attribute \"${names[same]}\".")
+        }
+        for name in others { if a.attribute_type(name).is_none() { return .Different("Only the result for false has the attribute \"$name\".") } }
+        for name in others { if a.is_optional(name) != b.is_optional(name) { return .Different("The attribute \"$name\" is optional in only one of them.") } }
+        return .Same
+    }
+    if a is .Tuple(xs) && b is .Tuple(ys) {
+        if xs.len() != ys.len() { return .Different("The result for true has ${xs.len()} element(s), but the result for false has ${ys.len()}.") }
+        return if same < xs.len() { .Part } else { .Same }
+    }
+    if a is .List(_) && b is .List(_) || a is .Map(_) && b is .Map(_) || a is .Set(_) && b is .Set(_) { return if same == 0 { .Part } else { .Same } }
+    if a == b { return .Same }
+    .Different("The result for true is ${a.name()}, but the result for false is ${b.name()}.")
+}

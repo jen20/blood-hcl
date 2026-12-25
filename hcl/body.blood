@@ -88,7 +88,7 @@ pub fn Attribute.name(a: Attribute) -> view str from { a } { a.name }
 pub fn Attribute.expression(a: Attribute) -> view Expression from { a } { a.expression }
 
 /// The value of the attribute, as [[Expression.value]] gives it.
-pub fn Attribute.value(a: Attribute) -> Outcome<cty.Value> from {} { a.expression.value() }
+pub fn Attribute.value(a: Attribute, ctx: EvalContext) -> Outcome<cty.Value> from {} { a.expression.value(ctx) }
 
 /// The source of the whole definition.
 pub fn Attribute.range(a: Attribute) -> Range { a.span.in_file(a.expression.filename) }

@@ -16,6 +16,43 @@ pub struct Diagnostic {
     pub subject: Option<Range>,
     /// A larger range around the subject, to show with it.
     pub context: Option<Range>,
+    /// The expression that has the problem, if it was found in an evaluation.
+    pub evaluated: Option<EvaluatedExpression> = .None,
+}
+
+/// An expression with the variables that it had when a diagnostic was made.
+///
+/// It owns a summary of each value, and not the value. Thus a diagnostic can
+/// outlive the variables, and a large variable does not make it large.
+@derive(Eq)
+pub struct EvaluatedExpression {
+    pub range: Range,
+    /// The variables in the order of the source. Those without a value are not
+    /// here. There are none if the diagnostics of one evaluation would together
+    /// have more than about a million names and steps.
+    pub variables: Vec<EvaluatedVariable>,
+}
+
+@derive(Eq)
+pub struct EvaluatedVariable { pub traversal: Traversal, pub value: ValueSummary }
+
+/// What a diagnostic can say about a value.
+@derive(Eq)
+pub enum ValueSummary {
+    /// The value has marks. They can mean that it is a secret, so nothing else
+    /// is known here.
+    Marked,
+    /// A null value, with the name of its type.
+    Null(str),
+    /// An unknown value, with the name of its type.
+    Unknown(str),
+    /// A string, number or bool.
+    Primitive(cty.Value),
+    /// An object with this number of attributes. `only` is the name of the
+    /// attribute if there is one.
+    Object { attributes: u64, only: Option<str> },
+    /// Another value, with the name of its type and the number of its elements.
+    Collection { type_name: str, elements: u64 },
 }
 
 impl std.Show for Diagnostic {

@@ -1,0 +1,58 @@
+/// The parser of operators and conditionals.
+namespace hcl
+
+/// Gives an operand to the operator before it, and reads the operator after it.
+///
+/// This one function parses all binary operators. The operators that wait for
+/// their right operand are on top of `waiting`, and each one binds more strongly
+/// than the one below it. An operator takes its operands when one comes that
+/// does not bind more strongly.
+priv fn finish_operand(mut p: Parser, mut waiting: Vec<Pending>, move node: u64) -> ParseState {
+    if waiting[waiting.len() - 1] is .Unary { op, symbol } {
+        let _ = waiting.try_pop()
+        let span = symbol.to(p.nodes[node].span)
+        return .Operand { node: add_node(mut p, span, .Unary { op, operand: node, symbol }) }
+    }
+    let lost = match waiting[waiting.len() - 1] { .Binary { before, .. } => is_lost(p, before), .Expression { before, .. } => is_lost(p, before), _ => false }
+    let after = peek(p).kind
+    let next = binary_operator(after)
+    while waiting[waiting.len() - 1] is .Binary { left, op, .. } {
+        if lost {
+            // As in Go, the expression is then all that is before the operator
+            // with the lowest precedence.
+            node = left
+        } else {
+            if next is .Some(n) { if precedence(n) > precedence(op) { break } }
+            let span = p.nodes[left].span.to(p.nodes[node].span)
+            node = add_node(mut p, span, .Binary { op, left, right: node })
+        }
+        let _ = waiting.try_pop()
+    }
+    if !lost && next is .Some(op) {
+        let _ = read(mut p)
+        waiting.push(Pending.Binary { left: node, op, before: p.diagnostics.items.len() })
+        return .Start
+    }
+    if waiting.try_pop() is .Some(.Expression { start, .. }) {
+        if !lost && after == .Question {
+            let _ = read(mut p)
+            waiting.push(Pending.FirstResult { condition: node, start, before: p.diagnostics.items.len() })
+            return start_expression(p, mut waiting)
+        }
+    }
+    .Whole { node }
+}
+
+/// Reads the colon of a conditional. As in Go, a conditional with an error is
+/// only its condition.
+priv fn finish_first_result(mut p: Parser, mut waiting: Vec<Pending>, condition: u64, start: Span, before: u64, yes: u64) -> ParseState {
+    if is_lost(p, before) { return .Whole { node: condition } }
+    let colon = peek(p)
+    if colon.kind != .Colon {
+        report_in(mut p, "Missing false expression in conditional", "After the result for true there must be a colon and the result for false.", colon.span, .Some(start.to(colon.span)))
+        return .Whole { node: condition }
+    }
+    let _ = read(mut p)
+    waiting.push(Pending.SecondResult { condition, yes, start, before: p.diagnostics.items.len() })
+    start_expression(p, mut waiting)
+}

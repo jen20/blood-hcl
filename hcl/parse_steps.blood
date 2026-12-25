@@ -1,0 +1,185 @@
+/// The parser of the steps after a term, and of traversals.
+namespace hcl
+
+/// A value and the steps after it that the parser read already. `start` is the
+/// source of the term, and `before` is the number of diagnostics before the
+/// first step.
+@derive(Copy)
+priv struct StepsOf { node: u64, start: Span, before: u64 }
+
+priv fn new_steps(p: Parser, node: u64) -> StepsOf { StepsOf { node, start: p.nodes[node].span, before: p.diagnostics.items.len() } }
+
+/// Reads steps up to the end of the operand, or up to a key that is an
+/// expression.
+priv fn parse_steps(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf) -> ParseState {
+    while true {
+        match peek(p).kind {
+            .Dot => of.node = parse_dot(mut p, of),
+            .OBrack => {
+                let open = read(mut p).span
+                p.newlines.push(false)
+                waiting.push(Pending.Key { of, open, before: p.diagnostics.items.len() })
+                return start_expression(p, mut waiting)
+            },
+            _ => return .Operand { node: of.node },
+        }
+    }
+    .Operand { node: of.node }
+}
+
+/// Reads a dot and the name or number after it.
+priv fn parse_dot(mut p: Parser, of: StepsOf) -> u64 {
+    let dot = read(mut p).span
+    let t = peek(p)
+    let span = dot.to(t.span)
+    match t.kind {
+        .Ident => {
+            let _ = read(mut p)
+            add_step(mut p, of.node, .Attribute { name: text_of(p, t), span })
+        },
+        // An old form of an index, such as `list.0`.
+        .NumberLit => {
+            let _ = read(mut p)
+            let key = if text_of(p, t).contains(".") {
+                // `list.0.1` has the number 0.1, and it is not clear what it means.
+                report(mut p, "Invalid legacy index syntax", "Only one index can follow a dot. Use brackets for each index, such as [0][1].", t.span)
+                cty.Value.unknown(.Dynamic)
+            } else { number_value(mut p, t) }
+            add_step(mut p, of.node, .Index { key: move key, span })
+        },
+        _ => {
+            report(mut p, "Invalid attribute name", "The name of an attribute must come after a dot.", t.span)
+            p.recovery = true
+            p.syntax_errors = true
+            let first = of.before - p.expression_from
+            let end = p.diagnostics.items.len() - p.expression_from
+            add_node(mut p, of.start.to(dot), .SyntaxError { first, end })
+        },
+    }
+}
+
+/// Adds a step to a variable or to other steps, or makes a new node for the
+/// first step of another expression.
+priv fn add_step(mut p: Parser, node: u64, move step: TraversalStep) -> u64 {
+    let span = p.nodes[node].span.to(step.span())
+    if !(p.nodes[node].kind is .Variable { .. } | .Steps { .. }) { return add_node(mut p, span, .Steps { source: node, steps: [move step] }) }
+    p.nodes[node].span = span
+    let empty: NodeKind = .SyntaxError { first: 0, end: 0 }
+    p.nodes[node].kind = match move std.mem.replace(mut p.nodes[node].kind, move empty) {
+        .Variable { name, name_span, steps } => {
+            steps.push(move step)
+            NodeKind.Variable { name: move name, name_span, steps: move steps }
+        },
+        .Steps { source, steps } => {
+            steps.push(move step)
+            NodeKind.Steps { source, steps: move steps }
+        },
+        other => move other,
+    }
+    node
+}
+
+/// Reads the closing bracket after a key, and goes on with the steps.
+priv fn finish_key(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf, open: Span, before: u64, key: u64) -> ParseState {
+    let close = open
+    if is_lost(p, before) {
+        recover(mut p, .CBrack)
+        close = previous_span(p)
+    } else {
+        let t = read(mut p)
+        close = t.span
+        if t.kind != .CBrack && !p.recovery {
+            recover(mut p, .CBrack)
+            close = previous_span(p)
+            // As in Go, the subject is where the parser goes on.
+            report(mut p, "Missing close bracket on index", "A closing bracket must come after the key of an index.", close)
+        }
+    }
+    let _ = p.newlines.pop() ?? true
+    let brackets = open.to(close)
+    of.node = if p.nodes[key].kind is .Literal(v) {
+        let step: TraversalStep = .Index { key: v.clone(), span: brackets }
+        add_step(mut p, of.node, move step)
+    } else {
+        add_node(mut p, of.start.to(close), .Index { collection: of.node, key, brackets })
+    }
+    parse_steps(mut p, mut waiting, of)
+}
+
+/// Parses a traversal alone, such as `var.list[0]`. A key can be only a number
+/// or a string. `start` is the position of the first byte.
+///
+/// If there is an error, the result is the part before it. It is none if there
+/// is no name of a variable.
+pub fn parse_traversal(src: [u8], filename: str, start: Pos) -> Outcome<Option<Traversal>> from {} { traversal_with(src, filename, start, false) }
+
+/// Parses a traversal alone that can also have splats in brackets, such as
+/// `var.list[*].name`. See [[parse_traversal]].
+pub fn parse_traversal_pattern(src: [u8], filename: str, start: Pos) -> Outcome<Option<Traversal>> from {} { traversal_with(src, filename, start, true) }
+
+priv fn traversal_with(src: [u8], filename: str, start: Pos, splats: bool) -> Outcome<Option<Traversal>> from {} {
+    let p = parser(src, filename, start)
+    p.newlines.push(false)
+    let value = read_traversal(mut p, splats)
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+priv fn read_traversal(mut p: Parser, splats: bool) -> Option<Traversal> from {} {
+    let root = read(mut p)
+    if root.kind != .Ident {
+        report(mut p, "Variable name required", "A traversal must start with the name of a variable.", root.span)
+        return .None
+    }
+    let before = p.diagnostics.items.len()
+    let steps: Vec<TraversalStep> = []
+    while p.diagnostics.items.len() == before {
+        let next = peek(p)
+        let step: Option<TraversalStep> = match next.kind {
+            .EOF => break,
+            .Dot => read_dot_step(mut p, root.span),
+            .OBrack => read_bracket_step(mut p, root.span, splats),
+            _ => {
+                report_in(mut p, "Invalid character", "Only a dot or an opening bracket can come here.", next.span, .Some(root.span.to(next.span)))
+                .None
+            },
+        }
+        if move step is .Some(s) { steps.push(s) }
+    }
+    .Some(Traversal { filename: p.filename.clone(), root: text_of(p, root), root_span: root.span, steps: move steps })
+}
+
+priv fn read_dot_step(mut p: Parser, root: Span) -> Option<TraversalStep> from {} {
+    let dot = read(mut p).span
+    let t = read(mut p)
+    if t.kind == .Ident { return .Some(.Attribute { name: text_of(p, t), span: dot.to(t.span) }) }
+    let detail = if t.kind == .Star { "A splat cannot be here." } else { "The name of an attribute must come after a dot." }
+    report_in(mut p, "Attribute name required", detail, t.span, .Some(root.to(t.span)))
+    .None
+}
+
+/// Reads an index or a splat in brackets. An index with an error is still a
+/// step.
+priv fn read_bracket_step(mut p: Parser, root: Span, splats: bool) -> Option<TraversalStep> from {} {
+    let open = read(mut p).span
+    let t = peek(p)
+    let key: Option<cty.Value> = .None
+    if t.kind == .NumberLit {
+        let _ = read(mut p)
+        key = .Some(number_value(mut p, t))
+    } else if t.kind == .OQuote {
+        let Label { text, .. } = parse_quoted_label(mut p)
+        key = .Some(cty.Value.string(text))
+    } else if t.kind == .Star && splats {
+        let _ = read(mut p)
+    } else if t.kind == .Star {
+        report_in(mut p, "Attribute name required", "A splat cannot be here.", t.span, .Some(root.to(t.span)))
+        return .None
+    } else {
+        report_in(mut p, "Index value required", "There must be a number or a string in quotes between the brackets.", t.span, .Some(root.to(t.span)))
+        return .None
+    }
+    let close = read(mut p)
+    let span = open.to(close.span)
+    if close.kind != .CBrack { report_in(mut p, "Unclosed index brackets", "A closing bracket must come after the key of an index.", close.span, .Some(span)) }
+    if move key is .Some(k) { .Some(.Index { key: k, span }) } else { .Some(.Splat { span }) }
+}

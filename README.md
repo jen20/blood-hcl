@@ -125,6 +125,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - An evaluation copies the value at the end of a chain of names. If an expression uses a large variable many times, there is a copy for each use. In Go, the uses share one value.
 - `hcl.index`, `hcl.attribute` and `hcl.apply_path` give a value with diagnostics, as `hcl.Index`, `hcl.GetAttr` and `hcl.ApplyPath` do in Go. A traversal that is relative in Go is a `Vec` of steps here, for `hcl.follow_steps`.
 
+### Syntax tree
+
+- `SyntaxNode.walk` takes one function, which gets each node before and after the nodes in it. The function can skip a node or stop the walk. It collects its own results, and gives no diagnostics.
+- The lists of attributes and of blocks in a body are not nodes. The attributes come in the order of the source. In Go, their order is random.
+- An `ExpressionNode` lends a part of an expression, and does not own it.
+
 ### Text of diagnostics
 
 - A `DiagnosticWriter` writes to a string. It gets the files as `SourceFile` values, which index their lines and blocks once. Go looks at the whole file again for each diagnostic.

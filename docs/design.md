@@ -71,6 +71,8 @@ The nodes of an expression are in one `Vec`, and a node names the nodes in it by
 
 Each group of constructs has its own files, for example `parse_operators.blood` and `evaluate_operators.blood`. The parser is one loop over the constructs that wait for an expression (`Pending`). A new construct adds a case to `Pending` and a kind of node. It also adds the nodes in this node to `children`, the steps for them to `prepare`, and its result to `apply`.
 
+The nodes are private, so their form can change. `SyntaxNode` and `ExpressionNode` are the public form: small borrowed references to a part of a tree. `ExpressionNode.kind` gives an `ExpressionKind`, which has a case for each kind of node, with borrowed parts. A new kind of node adds a case to it, and a missing one does not compile. The walk through a tree uses only `children`, so it needs no change.
+
 One function parses all binary operators. It keeps the operators that wait for a right operand in a `Vec`. An operator takes its operands when the next operator does not bind more strongly.
 
 A part of the tree holds only its positions (a `Span`). A body and an expression hold the file name, and a function that returns a `Range` or a diagnostic adds it. Thus the file name is not copied for each node.

@@ -1,0 +1,65 @@
+/// Public access to the syntax tree of HCL: walk and read.
+namespace depth.hcl_tree
+
+priv const CHECKS: [str; 7] = ["walk_operators", "walk_conditionals", "walk_blocks", "walk_wide", "walk_skip", "read", "literal"]
+
+/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+/// The number of nodes that a walk enters and leaves, and the largest number of
+/// open nodes.
+priv fn count(move n: hcl.SyntaxNode, skip: bool) -> (u64, u64, u64) {
+    let entered: u64 = 0
+    let left: u64 = 0
+    let most: u64 = 0
+    n.walk({ event =>
+        if event is .Enter(_) { entered = entered + 1 } else { left = left + 1 }
+        most = std.num.max(most, entered - left)
+        if skip && entered == 2 { cty.WalkNext.Skip } else { cty.WalkNext.Enter }
+    })
+    (entered, left, most)
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name == "walk_blocks" {
+        let body = hcl.parse(nested("b {\na = 1\n", "", "}\n", n), "f").value
+        return count(.Body(body), false) == (4 * n + 1, 4 * n + 1, 2 * n + 3)
+    }
+    if name == "walk_wide" {
+        let src: Vec<u8> = []
+        for i in 0..n { src.push_str("a$i = 1\nb {}\n") }
+        let body = hcl.parse(src, "f").value
+        return count(.Body(body), false) == (4 * n + 1, 4 * n + 1, 3) && hcl.SyntaxNode.Body(body).children().len() == 2 * n
+    }
+    if name == "literal" {
+        let v = cty.Value.bool(true)
+        for _ in 0..n { v = cty.Value.tuple([move v]) }
+        let e = hcl.Expression.constant(move v, hcl.Range { filename: "f", start: .initial(), end: .initial() })
+        return e.node().kind() is .Literal && (e.node().literal() ?? { return false }) == e.value(hcl.EvalContext.new()).value
+    }
+    let src = if name == "walk_conditionals" { nested("a ? (", "b[c]", ") : 1", n) } else { nested("-(a + ", "b", ")", n) }
+    let e = hcl.parse_expression(src, "f", .initial()).value
+    if name == "walk_conditionals" { return count(.Expression(e.node()), false) == (4 * n + 3, 4 * n + 3, 2 * n + 2) }
+    if name == "walk_skip" { return count(.Expression(e.node()), true) == (2, 2, 2) }
+    if name == "walk_operators" { return count(.Expression(e.node()), false) == (4 * n + 1, 4 * n + 1, 3 * n + 1) }
+    // Reads the tree without a walk, down to its innermost node.
+    let at = e.node()
+    let levels: u64 = 0
+    while true {
+        match at.kind() {
+            .Unary { operand, .. } => { at = operand; levels = levels + 1 },
+            .Parentheses { inner } => at = inner,
+            .Binary { right, .. } => at = right,
+            _ => break,
+        }
+    }
+    levels == n && at.range().start.byte == 6 * n
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

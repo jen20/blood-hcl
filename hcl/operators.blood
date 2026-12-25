@@ -1,11 +1,11 @@
 /// The operators of expressions.
 namespace hcl
 
-@derive(Copy, Eq)
-priv enum BinaryOperator { Or, And, Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual, Add, Subtract, Multiply, Divide, Remainder }
+@derive(Copy, Eq, Show)
+pub enum BinaryOperator { Or, And, Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual, Add, Subtract, Multiply, Divide, Remainder }
 
-@derive(Copy, Eq)
-priv enum UnaryOperator { Negate, Not }
+@derive(Copy, Eq, Show)
+pub enum UnaryOperator { Negate, Not }
 
 priv fn binary_operator(kind: TokenKind) -> Option<BinaryOperator> {
     match kind {

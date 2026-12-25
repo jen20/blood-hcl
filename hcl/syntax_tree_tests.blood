@@ -1,0 +1,88 @@
+namespace hcl
+
+/// A node as the function nodeName in Go writes it.
+priv fn show_node(n: SyntaxNode) -> str fails { cty.TooManyDigits, cty.Error } {
+    match n {
+        .Body(_) => "body",
+        .Attribute(a) => "attribute ${a.name()}",
+        .Block(b) => "block ${b.type_name}",
+        .Expression(e) => show_expression_node(e)?,
+    }
+}
+
+priv fn show_steps(steps: [TraversalStep]) -> str fails { cty.TooManyDigits, cty.Error } {
+    let t = Traversal { filename: "f", root: "", root_span: no_span(), steps: steps.to_vec() }
+    let text = show_traversal(t)?
+    text["@${show_span(no_span())} ".len()..].clone()
+}
+
+priv fn show_expression_node(e: ExpressionNode) -> str fails { cty.TooManyDigits, cty.Error } {
+    match e.kind() {
+        .Literal => {
+            let v = e.literal() ?? cty.Value.unknown(.Dynamic)
+            "literal ${program_for(v.as_view())?}"
+        },
+        .Parentheses { .. } => "parentheses",
+        .Variable { name, name_span, steps } => {
+            let rest = if steps.len() == 0 { "" } else { " ${show_steps(steps)?}" }
+            "variable $name@${show_span(name_span)}$rest"
+        },
+        .Steps { steps, .. } => "steps ${show_steps(steps)?}",
+        .Index { brackets, .. } => "index ${show_span(brackets)}",
+        .Unary { op, symbol, .. } => "unary $op ${show_span(symbol)}",
+        .Binary { op, .. } => "binary $op",
+        .Conditional { .. } => "conditional",
+        .SyntaxError { errors } => "error ${errors.len()}",
+    }
+}
+
+test "a walk visits the same nodes as in Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/testdata/tree.tsv")?.lines() {
+            let f = line.split("\t")
+            let body = parse(read_hex(f[0])?, "f").value
+            let got = ""
+            SyntaxNode.Body(body).walk({ event =>
+                match event {
+                    .Enter(n) => got.push("${show_node(n)?} ${show_range(n.range())}["),
+                    .Leave(_) => got.push("]"),
+                }
+                cty.WalkNext.Enter
+            })?
+            assert "${f[0]} ${got.replace("BinaryOperator.", "").replace("UnaryOperator.", "")}" == "${f[0]} ${f[1]}"
+            rows = rows + 1
+        }
+        assert rows == 1443
+    }
+}
+
+test "a walk skips nodes and stops" {
+    let body = parse(b"b {\n  c {\n    d = 1\n  }\n}\ne = f + 2\ng = h\n", "main.hcl").get()?
+    let names: Vec<str> = []
+    SyntaxNode.Body(body).walk({ event =>
+        match event {
+            .Enter(.Block(b)) => { names.push(b.type_name.clone()); cty.WalkNext.Skip },
+            .Leave(.Block(b)) => { names.push("end ${b.type_name}"); cty.WalkNext.Skip },
+            .Enter(.Attribute(a)) => { names.push(a.name().to_owned()); cty.WalkNext.Enter },
+            _ => cty.WalkNext.Enter,
+        }
+    })
+    assert std.text.join(names, ", ") == "e, g, b, end b"
+    let events: u64 = 0
+    SyntaxNode.Body(body).walk({ event => events = events + 1; if event is .Leave(_) { cty.WalkNext.Stop } else { cty.WalkNext.Enter } })
+    assert events == 5
+}
+
+test "a caller reads an expression node by node" {
+    let e = parsed("-(a.b) + (c ? 1 : d[e])")?
+    let .Binary { op, left, right } = e.node().kind() else { fail cty.Error.Null }
+    assert op == .Add
+    assert "${left.range()}" == "main.hcl:1,1-7"
+    assert left.kind() is .Unary { op: .Negate, .. }
+    let .Parentheses { inner } = right.kind() else { fail cty.Error.Null }
+    let .Conditional { yes, no, .. } = inner.kind() else { fail cty.Error.Null }
+    assert yes.literal() == .Some(cty.Value.number(cty.Number.from_i64(1)))
+    assert no.literal().is_none()
+    assert SyntaxNode.Expression(no).children().len() == 2
+}

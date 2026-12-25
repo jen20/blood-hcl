@@ -191,7 +191,9 @@ priv fn check_deep(name: str, n: u64) -> bool {
     if name == "failed_types" {
         // Each level has an error, and an unknown value of a nested type.
         let spec = hcl.Spec.attribute("c", .Number)
-        for _ in 0..n { spec = hcl.Spec.block("b", hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec]).refine([.NotNull])) }
+        for _ in 0..n { spec = hcl.Spec.required_block("b", hcl.Spec.tuple([hcl.Spec.label(0, "name"), move spec]).refine([.NotNull])) }
+        // The last body does not have the block that it needs.
+        if !ends_with_error(spec.decode<hcl.Body>(blocks("", n - 1), none), 1) { return false }
         return ends_with_error(spec.decode<hcl.Body>(blocks("c = []\n", n), none), 1)
     }
     if name == "read_twice" {

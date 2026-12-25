@@ -1,2 +1,7 @@
 /// Programs that run operations on deeply nested input. `run.sh` runs them.
-Package { name: "depth", deps: [Dep { name: "cty" }, Dep { name: "cty.msgpack" }, Dep { name: "cty.stdlib" }, Dep { name: "hcl" }, Dep { name: "hcl.ext" }] }
+Package {
+    name: "depth", deps: [
+        Dep { name: "cty" }, Dep { name: "cty.msgpack" }, Dep { name: "cty.stdlib" }, Dep { name: "hcl" }, Dep { name: "hcl.ext" }, Dep { name: "hcl.write" },
+        Dep { name: "hclfmt", caps: [.Env, .Fs, .Stdio] },
+    ]
+}

@@ -45,6 +45,7 @@ func hclFixtures(dir string) error {
 		"tree.tsv":                             hclTree,
 		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
+		"../write/testdata/layouts.tsv":        hclLayouts,
 	} {
 		out, err := os.Create(filepath.Join(dir, path))
 		if err != nil {

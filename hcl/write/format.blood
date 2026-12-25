@@ -1,0 +1,193 @@
+/// The canonical layout.
+namespace hcl.write
+
+/// Changes the spaces in a source to the canonical layout.
+///
+/// Only the spaces and tabs between tokens change. So blank lines, the ends of
+/// lines, comments and the text of strings and heredocs stay. A byte order mark
+/// at the start goes away.
+///
+/// It gives no errors, so it also works on a part of a configuration. If the
+/// source has syntax errors, the result can be strange.
+pub fn format(src: [u8]) -> Vec<u8> {
+    let tokens = Tokens.lex(src)
+    tokens.format()
+    tokens.to_bytes()
+}
+
+/// Gives the tokens the canonical layout. Only `spaces_before` changes, and not
+/// that of an `EOF` token.
+pub fn Tokens.format(mut all: Tokens) {
+    let lines = split_lines(all.items)
+    set_indents(lines, mut all.items)
+    for line in lines { set_spaces(line, mut all.items) }
+    align(lines, .Assign, mut all.items)
+    align(lines, .Comment, mut all.items)
+}
+
+/// A line has up to three cells. The spaces before the first token of a cell put
+/// it below the same cell of the line before.
+@derive(Copy, Eq)
+priv enum Cell { Assign, Comment }
+
+/// The places of the tokens of a line. The lead cell is from `from` to `assign`,
+/// the assign cell is from there to `comment`, and the comment cell is from
+/// there to `to`. If a cell is not there, it is empty.
+@derive(Copy)
+priv struct Line {
+    from: u64,
+    /// The equals sign of an attribute with a value that ends on this line.
+    assign: u64,
+    /// The comment at the end of a line that also has other tokens.
+    comment: u64,
+    to: u64,
+}
+
+priv fn cell_start(line: Line, cell: Cell) -> u64 { if cell == .Assign { line.assign } else { line.comment } }
+
+priv fn has_cell(line: Line, cell: Cell) -> bool { if cell == .Assign { line.assign < line.comment } else { line.comment < line.to } }
+
+priv fn split_lines(items: [Token]) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let from: u64 = 0
+    for i in 0..items.len() {
+        if items[i].kind == .EOF { break }
+        if ends_line(items[i]) || i + 1 == items.len() || items[i + 1].kind == .EOF {
+            lines.push(split_cells(items, from, i + 1))
+            from = i + 1
+        }
+    }
+    lines
+}
+
+priv fn split_cells(items: [Token], from: u64, to: u64) -> Line {
+    let comment = if to - from > 1 && items[to - 1].kind == .Comment { to - 1 } else { to }
+    let assign = comment
+    for i in from + 1..comment {
+        if items[i].kind == .Equal {
+            // If brackets stay open, the value goes on in the next lines.
+            let open: i64 = 0
+            for j in i..comment { open = open + bracket_change(items[j].kind) }
+            if open == 0 { assign = i }
+            break
+        }
+    }
+    Line { from, assign, comment, to }
+}
+
+/// Whether the token ends a line. Some comments hold their newline.
+priv fn ends_line(t: Token) -> bool { t.kind == .Newline || t.kind == .Comment && t.bytes.view_of().ends_with(b"\n") }
+
+/// How a token changes the number of open brackets.
+priv fn bracket_change(kind: hcl.TokenKind) -> i64 {
+    match kind {
+        .OBrace | .OBrack | .OParen | .TemplateControl | .TemplateInterp => 1,
+        .CBrace | .CBrack | .CParen | .TemplateSeqEnd => -1,
+        _ => 0,
+    }
+}
+
+/// Sets the spaces before each line.
+///
+/// A line that opens brackets adds one level, for any number of brackets. The
+/// line that closes the last of them ends the level.
+priv fn set_indents(lines: [Line], mut items: Vec<Token>) {
+    // The number of open brackets of each level.
+    let levels: Vec<i64> = []
+    for line in lines {
+        if items[line.from].kind == .Newline {
+            items[line.from].spaces_before = 0
+            continue
+        }
+        let change: i64 = 0
+        for i in line.from..line.assign {
+            change = change + bracket_change(items[i].kind)
+            // The brackets in the text of a heredoc do not count.
+            if items[i].kind == .OHeredoc { break }
+        }
+        for i in line.assign..line.comment { change = change + bracket_change(items[i].kind) }
+        while change < 0 && levels.len() > 0 {
+            let last = levels.len() - 1
+            change = change + levels[last]
+            if change <= 0 { let _ = levels.pop() ?? 0 } else { levels[last] = change; change = 0 }
+        }
+        items[line.from].spaces_before = 2 * levels.len()
+        if change > 0 { levels.push(change) }
+    }
+}
+
+/// Sets the spaces between the tokens of each cell.
+priv fn set_spaces(line: Line, mut items: Vec<Token>) {
+    if has_cell(line, .Assign) { items[line.assign].spaces_before = 1 }
+    for i in line.from..line.comment {
+        // The first token of a cell has its spaces from elsewhere.
+        if i + 1 == line.assign || i + 1 == line.comment { continue }
+        let starts_cell = i == line.from || i == line.assign
+        let before: Option<hcl.TokenKind> = if starts_cell { .None } else { .Some(items[i - 1].kind) }
+        let space = has_space_after(before, items[i], items[i + 1].kind) || i + 2 < line.comment && joins_number(items[i], items[i + 1].kind, items[i + 2])
+        items[i + 1].spaces_before = if space { 1 } else { 0 }
+    }
+}
+
+/// Aligns a cell in each group of lines without another line between them.
+priv fn align(lines: [Line], cell: Cell, mut items: Vec<Token>) {
+    let first: u64 = 0
+    while first < lines.len() {
+        // The columns before the cell of each line in the group.
+        let before: Vec<u64> = []
+        let most: u64 = 0
+        while first + before.len() < lines.len() {
+            let line = lines[first + before.len()]
+            if !has_cell(line, cell) { break }
+            let n = columns(items, line.from, cell_start(line, cell))
+            most = std.num.max(most, n)
+            before.push(n)
+        }
+        for i in 0..before.len() { items[cell_start(lines[first + i], cell)].spaces_before = most - before[i] + 1 }
+        // The next line does not have the cell.
+        first = first + before.len() + 1
+    }
+}
+
+/// Whether a space comes after the token. `before` is none at the start of a
+/// cell. The order of the rules is important.
+priv fn has_space_after(before: Option<hcl.TokenKind>, t: Token, after: hcl.TokenKind) -> bool {
+    let kind = t.kind
+    if after == .Newline { return false }
+    // The name of a function, and its namespaces.
+    if kind == .Ident && after is .OParen | .DoubleColon || kind == .DoubleColon && after == .Ident { return false }
+    if kind == .Dot || after is .Dot | .Comma | .Ellipsis { return false }
+    if kind == .Comma { return true }
+    // A space in a template would be text.
+    if kind is .QuotedLit | .StringLit | .OQuote | .OHeredoc || after is .QuotedLit | .StringLit | .CQuote | .CHeredoc { return false }
+    // This `in` is a keyword and not a variable with an index: `for x in [1]`.
+    if kind == .Ident && before == .Some(.Ident) && t.bytes.view_of() == b"in" { return true }
+    if after == .OBrack && (kind is .Ident | .NumberLit || bracket_change(kind) < 0) { return false }
+    if kind == .Bang { return false }
+    if kind == .Minus { return !is_negation(before) }
+    // Braces have a space on their inner side: `{ a = 1 }`.
+    if kind == .OBrace || after == .CBrace { return !(kind == .OBrace && after == .CBrace) }
+    if kind is .TemplateInterp | .TemplateControl && after == .OBrace || kind == .CBrace && after == .TemplateSeqEnd { return true }
+    if kind == .TemplateSeqEnd && after is .TemplateInterp | .TemplateControl { return false }
+    !(bracket_change(kind) > 0 || bracket_change(after) < 0)
+}
+
+/// Whether a number and the next two tokens would be one number without a space.
+///
+/// `x.1 .2` means `x[1][2]`, but `x.1.2` is an error. `x.1 .e5` is the attribute
+/// `e5` of `x[1]`, but `1.e5` is a number.
+priv fn joins_number(t: Token, dot: hcl.TokenKind, after: Token) -> bool {
+    if t.kind != .NumberLit || dot != .Dot { return false }
+    if after.kind == .NumberLit { return true }
+    if after.kind != .Ident || !(after.bytes[0] is 'e' | 'E') { return false }
+    let digit: u64 = if after.bytes.len() > 1 && after.bytes[1] == '-' { 2 } else { 1 }
+    digit < after.bytes.len() && after.bytes[digit] >= '0' && after.bytes[digit] <= '9'
+}
+
+/// Whether a minus is a negation and not a subtraction, because no value can end
+/// with the token before it.
+priv fn is_negation(before: Option<hcl.TokenKind>) -> bool {
+    let .Some(kind) = before else { return true }
+    kind is .OParen | .OBrace | .OBrack | .Equal | .Colon | .Comma | .Question | .Plus | .Star | .Slash | .Percent | .Minus | .EqualOp | .NotEqual
+        | .GreaterThan | .GreaterThanEq | .LessThan | .LessThanEq | .And | .Or | .Bang
+}

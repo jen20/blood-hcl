@@ -35,7 +35,7 @@ cty (github.com/zclconf/go-cty)
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 HCL (github.com/hashicorp/hcl)
-  Location: hcl, cty/defaults.blood, cty/type_builder.blood
+  Location: hcl, hclfmt, cty/defaults.blood, cty/type_builder.blood
   License:  MPL-2.0 (see LICENSE)
   Source:   https://github.com/hashicorp/hcl (v2.26.0)
 

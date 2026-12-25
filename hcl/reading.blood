@@ -1,0 +1,109 @@
+/// The read of a body that needs values, such as one with dynamic blocks.
+///
+/// A body cannot keep the variables and functions of a caller, and a method of a
+/// trait cannot take functions of any type. So a body asks for values:
+/// [[AnyBody.prepare]] gives the expressions, and a [[Reading]] evaluates them.
+namespace hcl
+
+/// What bodies need during a read: the variables and the functions for the
+/// expressions that they ask for.
+///
+/// Use the same reading for a body and for all the bodies that come out of it.
+/// To evaluate an attribute from them, use the context that [[Reading.context]]
+/// gives:
+///
+/// ```blood
+/// let reading = hcl.Reading.new(ctx, functions)
+/// let hcl.Outcome { value, diagnostics } = reading.content(move body, schema)
+/// for a in value.attributes { let result = a.value_with(reading.context(), functions) }
+/// ```
+pub struct Reading<F> { priv context: view EvalContext, priv functions: view F, priv iterators: Iterators, priv marked: Map<str, bool> }
+
+/// An expression whose value a body needs.
+pub struct Question {
+    pub expression: Expression,
+    /// Whether the body needs [[QuestionAnswer.evaluated]] for all values. If not, it is
+    /// there only for a value that is null, unknown, marked or not primitive.
+    pub always_describes: bool = false,
+}
+
+/// The value for a [[Question]].
+pub struct QuestionAnswer {
+    pub expression: Expression,
+    pub result: Outcome<cty.Value>,
+    /// The variables in the expression, for a diagnostic about the value.
+    pub evaluated: Option<EvaluatedExpression>,
+    /// Whether the value can share its type with a marked value. The names of
+    /// attributes in it can then be secret. This is always false for a question
+    /// without [[Question.always_describes]].
+    pub shares_marks: bool,
+}
+
+pub fn Reading.new<F: Functions>(context: EvalContext, functions: view F) -> Reading<F> { Reading { context, functions, iterators: Iterators.new(), marked: .new() } }
+
+/// The context for the attributes of the bodies that this read.
+pub fn Reading.context<F: Functions>(r: Reading<F>) -> EvalContext from { r } { EvalContext { parent: .Some(r.context), variables: .None, iterators: .Some(r.iterators) } }
+
+/// Reads all of a body. See [[AnyBody.content]].
+pub fn Reading.content<F: Functions, B: AnyBody>(mut r: Reading<F>, move body: B, schema: BodySchema) -> Outcome<Content<B>> from { body } {
+    prepare_body<F, B>(mut r, mut body, schema, false)
+    AnyBody.content<B>(move body, schema)
+}
+
+/// Reads the part of a body that the schema names. See
+/// [[AnyBody.partial_content]].
+pub fn Reading.partial_content<F: Functions, B: AnyBody>(mut r: Reading<F>, move body: B, schema: BodySchema) -> Outcome<Partial<B>> from { body } {
+    prepare_body<F, B>(mut r, mut body, schema, true)
+    AnyBody.partial_content<B>(move body, schema)
+}
+
+/// Answers the questions of a body until it has no more.
+priv fn prepare_body<F: Functions, B: AnyBody>(mut r: Reading<F>, mut body: B, schema: BodySchema, partial: bool) {
+    let answers: Vec<QuestionAnswer> = []
+    while true {
+        let asked = AnyBody.prepare<B>(mut body, schema, partial, move answers, mut r.iterators)
+        if asked.len() == 0 { return }
+        answers = Vec.with_capacity(asked.len())
+        for q in move asked {
+            let shares = q.always_describes && uses_marked_variable<F>(mut r, q.expression)
+            let next = answer<F>(move q, r.context(), r.functions)
+            next.shares_marks = shares || next.shares_marks
+            answers.push(move next)
+        }
+    }
+}
+
+priv fn answer<F: Functions>(move q: Question, ctx: EvalContext, functions: F) -> QuestionAnswer from {} {
+    let Question { expression, always_describes } = move q
+    let result = expression.value_with<F>(ctx, functions)
+    let budget = DESCRIPTION_BUDGET()
+    let evaluated: Option<EvaluatedExpression> = if always_describes || !is_plain(result.value) { .Some(describe_expression(expression, scope_for(expression, ctx), expression.root, mut budget)) } else { .None }
+    let shares_marks = always_describes && result.value.contains_marks()
+    QuestionAnswer { expression, result, evaluated, shares_marks }
+}
+
+/// Whether the expression uses a variable with marks at any depth. It looks at
+/// each variable only once.
+priv fn uses_marked_variable<F: Functions>(mut r: Reading<F>, e: Expression) -> bool {
+    if secrecy_of(e) != .Open { return true }
+    for t in e.variables() {
+        let known = r.marked.lookup(t.root) ?? {
+            let marked = if r.context.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
+            r.marked.insert(t.root.clone(), marked)
+            marked
+        }
+        if known { return true }
+    }
+    false
+}
+
+/// Whether this is a known string, number or bool without marks.
+priv fn is_plain(v: cty.Value) -> bool { !v.as_view().is_marked() && !v.is_null() && v.is_known() && v.type_of() is .String | .Number | .Bool }
+
+/// Prepares a body for a read without variables and functions. A body with
+/// questions uses this if its caller has no [[Reading]].
+pub fn prepare_alone<B: AnyBody>(mut body: B, schema: BodySchema, partial: bool) {
+    let none = EvalContext.new()
+    let r = Reading.new(none, NoFunctions {})
+    prepare_body<NoFunctions, B>(mut r, mut body, schema, partial)
+}

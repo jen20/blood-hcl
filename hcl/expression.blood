@@ -15,6 +15,8 @@ pub struct Expression {
     /// The errors of the parser in this expression, if it has a
     /// [[NodeKind.SyntaxError]].
     priv errors: Vec<Diagnostic>,
+    /// The variables that extensions give the expression: none, or one item.
+    priv placement: Vec<Placement> = [],
 }
 
 /// `is_text` is true if the evaluator can write the value into the text of a
@@ -204,7 +206,8 @@ pub fn Expression.is_string_literal(e: Expression) -> bool {
 
 /// The variables that the expression uses, with the steps after each one, in
 /// the order of the source. A variable that occurs twice is here twice. The
-/// variables that a `for` makes are not here.
+/// variables that a `for` makes are not here, and neither are the iterators of
+/// dynamic blocks around the expression.
 ///
 /// A caller can use this to find what it must evaluate first.
 pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} { variables_at(e, e.root) }
@@ -212,7 +215,7 @@ pub fn Expression.variables(e: Expression) -> Vec<Traversal> from {} { variables
 priv fn variables_at(e: Expression, node: u64) -> Vec<Traversal> from {} {
     let out: Vec<Traversal> = []
     let no_limit: u64 = 18446744073709551615
-    for i in variable_nodes(e, node, mut no_limit) { if variable_of(e, i) is .Some(t) { out.push(t) } }
+    for i in variable_nodes(e, node, mut no_limit) { if variable_of(e, i) is .Some(t) { if !is_around(e, t.root) { out.push(t) } } }
     out
 }
 

@@ -113,9 +113,10 @@ pub fn ExpressionView.value_with<F: Functions>(move v: ExpressionView, ctx: Eval
 priv struct Caller { e: view Expression, root: u64, context: view EvalContext, first: u64, first_loop: u64, within: Option<u64>, call: u64 }
 
 priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> Outcome<cty.Value> from {} {
+    if !fits_context(root.tree, ctx) { return wrong_context(root.tree) }
     let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
     let no_variables = EvalContext.new()
-    let scope = new_scope(ctx)
+    let scope = scope_for(root.tree, ctx)
     let callers: Vec<Caller> = []
     let e: view Expression = root.tree
     let top = root.node
@@ -143,6 +144,7 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
                 ev.reuse = ev.callers_reuse.pop() ?? no_reuse()
                 within = within2
                 scope.context = context
+                scope.around = around_expression(e2, context)
                 scope.first = first
                 scope.first_loop = first_loop
                 leave_body(mut ev, e, mut scope, node)
@@ -166,10 +168,12 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
         top = entered.expression.node
         within = .Some(id)
         scope.context = if entered.variables is .Some(c) { c } else { no_variables }
+        scope.around = around_expression(e, scope.context)
         scope.first = scope.added.len() - 1
         scope.first_loop = scope.elements.len()
     }
     let Found { value, problems } = pop_result(mut ev)
+    if root.tree.placement.len() > 0 { value = value.with_marks(marks_around(root.tree)) }
     Outcome { value, diagnostics: Diagnostics { items: take_problems(mut ev.problems, problems) } }
 }
 

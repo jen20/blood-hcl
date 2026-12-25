@@ -78,6 +78,7 @@ priv struct ReadBody {
     definition: Span,
     unknown: bool,
     marks: cty.Marks,
+    hides_labels: bool,
     /// The diagnostics of the read, as a number from [[Problems]].
     problems: u64,
     failed: bool,
@@ -97,28 +98,28 @@ priv fn add_problems(mut p: Problems, first: u64, move more: Diagnostics) -> u64
 /// Reads a body with the first plan, and all the bodies in it.
 ///
 /// If two readers need the same block, the first one gets a copy.
-priv fn read_all_bodies<B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems) -> Vec<ReadBody> from {} {
+priv fn read_all_bodies<F: Functions, B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems, mut reading: Reading<F>) -> Vec<ReadBody> from {} {
     let bodies: Vec<ReadBody> = [new_body<B>(0, root, [], "", nowhere())]
     let waiting: Vec<WaitingBody<B>> = [WaitingBody { body: move root, at: 0 }]
-    read_waiting<B>(plans, mut bodies, mut waiting, mut p)
+    read_waiting<F, B>(plans, mut bodies, mut waiting, mut p, mut reading)
     bodies
 }
 
 /// The same as [[read_all_bodies]], but the first body can have parts that the
 /// plan does not name. The result has a body with these parts.
-priv fn read_part_of_body<B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems) -> (Vec<ReadBody>, B) from {} {
+priv fn read_part_of_body<F: Functions, B: AnyBody + std.Clone>(plans: [BodyPlan], move root: B, mut p: Problems, mut reading: Reading<F>) -> (Vec<ReadBody>, B) from { root } {
     let bodies: Vec<ReadBody> = [new_body<B>(0, root, [], "", nowhere())]
     let waiting: Vec<WaitingBody<B>> = []
-    let Outcome { value: Partial { content, rest }, diagnostics } = AnyBody.partial_content<B>(move root, plans[0].schema)
+    let Outcome { value: Partial { content, rest }, diagnostics } = reading.partial_content<F, B>(move root, plans[0].schema)
     take_content<B>(plans[0], move content, move diagnostics, 0, mut bodies, mut waiting, mut p)
-    read_waiting<B>(plans, mut bodies, mut waiting, mut p)
+    read_waiting<F, B>(plans, mut bodies, mut waiting, mut p, mut reading)
     (move bodies, move rest)
 }
 
 priv fn nowhere() -> Span { Span { start: Pos.initial(), end: Pos.initial() } }
 
 /// Reads the bodies that wait, and the bodies in them.
-priv fn read_waiting<B: AnyBody + std.Clone>(plans: [BodyPlan], mut bodies: Vec<ReadBody>, mut waiting: Vec<WaitingBody<B>>, mut p: Problems) {
+priv fn read_waiting<F: Functions, B: AnyBody + std.Clone>(plans: [BodyPlan], mut bodies: Vec<ReadBody>, mut waiting: Vec<WaitingBody<B>>, mut p: Problems, mut reading: Reading<F>) {
     while (try waiting.pop()) is .Ok(next) {
         let WaitingBody { body, at } = move next
         let plan = plans[bodies[at].plan]
@@ -129,7 +130,7 @@ priv fn read_waiting<B: AnyBody + std.Clone>(plans: [BodyPlan], mut bodies: Vec<
             bodies[at].attributes = move value
             continue
         }
-        let Outcome { value, diagnostics } = AnyBody.content<B>(move body, plan.schema)
+        let Outcome { value, diagnostics } = reading.content<F, B>(move body, plan.schema)
         take_content<B>(plan, move value, move diagnostics, at, mut bodies, mut waiting, mut p)
     }
 }
@@ -174,6 +175,6 @@ priv fn add_block<B: AnyBody + std.Clone>(plan: BodyPlan, move block: Block<B>, 
 priv fn new_body<B: AnyBody + std.Clone>(plan: u64, body: B, move labels: Vec<Label>, filename: str, definition: Span) -> ReadBody from {} {
     ReadBody {
         plan, attributes: [], found: [], blocks: [], repeated: .new(), missing_item: AnyBody.missing_item_range<B>(body), labels, filename: filename.clone(), definition,
-        unknown: AnyBody.is_unknown<B>(body), marks: AnyBody.value_marks<B>(body), problems: 0, failed: false,
+        unknown: AnyBody.is_unknown<B>(body), marks: AnyBody.value_marks<B>(body), hides_labels: AnyBody.hides_labels<B>(body), problems: 0, failed: false,
     }
 }

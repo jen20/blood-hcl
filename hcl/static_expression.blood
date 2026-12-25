@@ -37,7 +37,7 @@ pub fn ExpressionView.to_expression(move v: ExpressionView) -> Expression from {
     for i in first..end { own.push(e.errors[i].clone()) }
     let nodes = Vec.with_capacity<Node>(v.node - from + 1)
     for i in from..=v.node { nodes.push(moved_node(e.nodes[i], from, first)) }
-    Expression { filename: e.filename.clone(), nodes: move nodes, root: v.node - from, errors: move own }
+    Expression { filename: e.filename.clone(), nodes: move nodes, root: v.node - from, errors: move own, placement: e.placement.clone() }
 }
 
 /// See [[Expression.range]].

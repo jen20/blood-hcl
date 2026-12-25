@@ -101,6 +101,16 @@ pub fn Attribute.name(a: Attribute) -> view str from { a } { a.name }
 
 pub fn Attribute.expression(a: Attribute) -> view Expression from { a } { a.expression }
 
+/// Takes the expression out of the attribute.
+pub fn Attribute.into_expression(move a: Attribute) -> Expression {
+    let Attribute { expression, .. } = move a
+    expression
+}
+
+/// The attribute with another expression, for a body that changes its
+/// attributes.
+pub fn Attribute.with_expression(move a: Attribute, move expression: Expression) -> Attribute { Attribute { expression, ..a } }
+
 /// The value of the attribute, as [[Expression.value]] gives it.
 pub fn Attribute.value(a: Attribute, ctx: EvalContext) -> Outcome<cty.Value> from {} { a.expression.value(ctx) }
 

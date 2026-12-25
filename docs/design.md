@@ -119,6 +119,14 @@ A diagnostic of an evaluation owns the source range of its expression and a summ
 
 An operator can drop the diagnostics of an operand, and most operators add those of both. The evaluator thus keeps a list of diagnostics as a number that stands for two other lists. If it copied the lists, a long chain of operators would need time for the square of its length.
 
+### Loops in the conditions of loops
+
+As in Go, a `for` expression evaluates its condition once without an element, to find errors that do not depend on one, and then for each element. A splat evaluates the keys after it for each element. If such a part contains another loop with such a part, and so on, a direct evaluation needs time that doubles for each level.
+
+The evaluator thus keeps the result of the first loop in such a part. A number stands for each element of a loop. The key of a result is the node and the numbers of the elements whose variables the node uses. A search of the tree finds these variables before the first such loop, in time that is proportional to the number of nodes. A loop that uses the variables of more than 16 other loops does not keep its result, so a key has a fixed largest size. The evaluator drops all kept results after the outermost loop.
+
+A new kind of loop takes its numbers from `element_numbers` and gives them to `enter_loop`. If it evaluates a part more than once, it also needs a case in `repeated_part`.
+
 ### No stack overflow
 
 No input can overflow the stack, at any size of file or depth of nesting. Memory is the only limit.

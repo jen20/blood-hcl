@@ -24,6 +24,8 @@ priv struct ForLoop {
     /// The number of elements, and the place of the next one.
     count: u64 = 0,
     next: u64 = 0,
+    /// The number that stands for the first element.
+    first: u64 = 0,
     marks: cty.Marks,
     problems: u64,
     /// Whether all conditions and keys are known up to now. If not, the loop
@@ -54,7 +56,7 @@ priv fn step_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, ctx
         if start_loop(mut ev, e, Scope { ctx, loops }, node, nodes, move found) is .Some(done) { ev.results.push(done); return }
         let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut loops, e, node, nodes, mut steps) }
         let any = cty.Value.unknown(.Dynamic)
-        enter_for(mut loops, e, node, any.clone(), any)
+        enter_for(mut loops, e, node, any.clone(), any, ANY_ELEMENT())
         steps.push(EvalStep.For { node, stage: .TrialCondition })
         steps.push(EvalStep.Prepare(condition))
         return
@@ -98,7 +100,8 @@ priv fn start_loop(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, no
     }
     let (collection, marks) = value.unmark()
     let count = if collection.is_known() { collection.count() ?? 0 } else { 0 }
-    ev.fors.push(ForLoop { collection, count, marks, problems, places: Map.new() })
+    let first = element_numbers(mut ev.reuse, scope.loops, nodes.collection, count, ev.quiet > 0)
+    ev.fors.push(ForLoop { collection, count, first, marks, problems, places: Map.new() })
     .None
 }
 
@@ -142,17 +145,22 @@ priv fn next_in_for(mut ev: Evaluator, mut loops: LoopVariables, e: Expression, 
     let any = cty.Value.unknown(.Dynamic)
     let key = ev.fors[last].collection.key_at(i) ?? any.clone()
     let value: Option<cty.Value> = if (try ev.fors[last].collection.value_at(i)) is .Ok(v) { .Some(v.to_value()) } else { .None }
-    enter_for(mut loops, e, node, move key, value ?? any)
+    let item = value ?? any.clone()
+    // This element gives the same results as the check of a condition.
+    let is_any = item == any && !has_key_name(e, node)
+    enter_for(mut loops, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i })
     let .Some(condition) = nodes.condition else { return evaluate_element(node, nodes, false, mut steps) }
     steps.push(EvalStep.For { node, stage: .Condition })
     steps.push(EvalStep.Prepare(condition))
 }
 
+priv fn has_key_name(e: Expression, node: u64) -> bool { if e.nodes[node].kind is .For { key_name, .. } { key_name.is_some() } else { false } }
+
 /// Starts the scope of an element.
-priv fn enter_for(mut loops: LoopVariables, e: Expression, node: u64, move key: cty.Value, move value: cty.Value) {
+priv fn enter_for(mut loops: LoopVariables, e: Expression, node: u64, move key: cty.Value, move value: cty.Value, element: u64) {
     let .For { key_name, value_name, .. } = e.nodes[node].kind else { return }
     let own: Option<(str, cty.Value)> = if key_name is .Some(k) { .Some((k.clone(), move key)) } else { .None }
-    enter_loop(mut loops, move own, value_name, move value)
+    enter_loop(mut loops, move own, value_name, move value, element)
 }
 
 /// Adds the steps for the key of an element, or for its value if there is no

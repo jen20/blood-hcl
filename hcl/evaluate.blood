@@ -21,6 +21,10 @@ priv enum EvalStep {
     StartSplat { node: u64 },
     /// Goes on with a splat after the evaluation for an element.
     Splat { node: u64 },
+    /// Keeps the last result for the next evaluation of the same node.
+    Keep { place: u64 },
+    /// Drops the results that the evaluator kept.
+    Forget,
 }
 
 /// What the evaluation of the nodes shares.
@@ -40,6 +44,7 @@ priv struct Evaluator {
     /// The number of open splats whose diagnostics do not count. A diagnostic
     /// then needs no variables.
     quiet: u64,
+    reuse: Reuse,
 }
 
 priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
@@ -54,12 +59,13 @@ pub fn Expression.value(e: Expression, ctx: EvalContext) -> Outcome<cty.Value> f
 
 /// Evaluates the part of an expression at a node.
 priv fn evaluate(e: Expression, root: u64, ctx: EvalContext) -> Outcome<cty.Value> from {} {
-    let ev = Evaluator { results: [], problems: Problems { items: [] }, budget: DESCRIPTION_BUDGET(), fors: [], splats: [], items: [], quiet: 0 }
+    let ev = Evaluator { results: [], problems: Problems { items: [], shared: false }, budget: DESCRIPTION_BUDGET(), fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse() }
     let loops = no_loop_variables()
     let steps: Vec<EvalStep> = [EvalStep.Prepare(root)]
     while (try steps.pop()) is .Ok(step) {
         match step {
             .Prepare(node) => {
+                if reuse_result(mut ev, e, root, loops, node, mut steps) { continue }
                 steps.push(step_after(e.nodes[node].kind, node))
                 prepare(e, node, mut steps)
             },
@@ -70,6 +76,8 @@ priv fn evaluate(e: Expression, root: u64, ctx: EvalContext) -> Outcome<cty.Valu
             .For { node, stage } => step_for(mut ev, mut loops, e, ctx, node, stage, mut steps),
             .StartSplat { node } => start_splat_loop(mut ev, e, Scope { ctx, loops }, node, mut steps),
             .Splat { node } => step_splat(mut ev, e, node, mut steps),
+            .Keep { place } => keep_result(mut ev, place),
+            .Forget => forget_results(mut ev.reuse),
         }
     }
     let Found { value, problems } = pop_result(mut ev)
@@ -185,7 +193,12 @@ priv fn summary_of(move v: cty.ValueView) -> ValueSummary from {} {
 /// Many nodes add their diagnostics to those of their operands, and others drop
 /// them. So a list of diagnostics is only a number, and two lists make a new one
 /// in constant time. The number 0 is the empty list, and `n` is the item `n - 1`.
-priv struct Problems { items: Vec<ProblemItem> }
+priv struct Problems {
+    items: Vec<ProblemItem>,
+    /// Whether a list can contain an item twice, because the evaluator used a
+    /// result again.
+    shared: bool,
+}
 
 priv enum ProblemItem { One(Diagnostic), Two { first: u64, second: u64 } }
 
@@ -206,12 +219,31 @@ priv fn add_problem(mut p: Problems, first: u64, move d: Diagnostic) -> u64 {
     join_problems(mut p, first, second)
 }
 
+/// The most items that a list gives more than once. A loop that uses a result
+/// again gives its diagnostics again. For loops in loops, the number of times
+/// can grow exponentially.
+priv fn MOST_REPEATS() -> u64 { 100000 }
+
 /// Takes the diagnostics of a list out, in order.
 priv fn take_problems(mut p: Problems, list: u64) -> Vec<Diagnostic> from {} {
     let out: Vec<Diagnostic> = []
     let work: Vec<u64> = [list]
+    // Without repeats, there is no need for copies.
+    let seen: Vec<bool> = if p.shared { [false for _ in 0..p.items.len()] } else { [] }
+    let repeats = MOST_REPEATS()
     while (try work.pop()) is .Ok(n) {
         if n == 0 { continue }
+        if p.shared {
+            if std.mem.replace(mut seen[n - 1], true) {
+                if repeats == 0 { continue }
+                repeats = repeats - 1
+            }
+            match p.items[n - 1] {
+                .One(d) => out.push(d.clone()),
+                .Two { first, second } => { work.push(second); work.push(first) },
+            }
+            continue
+        }
         match move std.mem.replace(mut p.items[n - 1], .Two { first: 0, second: 0 }) {
             .One(d) => out.push(d),
             .Two { first, second } => { work.push(second); work.push(first) },

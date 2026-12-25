@@ -1,0 +1,194 @@
+/// Sets of cty: build, read, compare, search, combine and mark.
+namespace depth.cty_sets
+
+priv const CHECKS: [str; 10] = [
+    "set_type", "set_build", "set_equal", "set_read", "set_element", "set_marks", "set_paths", "value_set", "value_set_change", "wide_set",
+]
+
+/// The layers of a deep value. A chain is only sets, and a mix has a set at
+/// each fifth level, and a list, a map, a tuple and an object between them.
+@derive(Copy, Eq)
+priv enum Layers { Chain, Mix }
+
+priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..depth {
+        t = match if layers == .Chain { 4 } else { i % 5 } {
+            0 => cty.Type.List(move t),
+            1 => cty.Type.Map(move t),
+            2 => cty.Type.Tuple([.Bool, move t]),
+            3 => cty.Type.object([("a", .Bool), ("b", move t)]),
+            _ => cty.Type.Set(move t),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..depth {
+        v = match if layers == .Chain { 4 } else { i % 5 } {
+            0 => cty.Value.list([move v])?,
+            1 => cty.Value.map([("k", move v)])?,
+            2 => cty.Value.tuple([cty.Value.bool(true), move v]),
+            3 => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+    }
+    v
+}
+
+/// Runs a check on a chain, and on a mix with each kind of layer outside. A fifth
+/// of the levels is still far too deep for recursion with a small stack, so only
+/// the chain and one mix have all levels. The outer layer of that one is a set.
+priv fn check(name: str, levels: u64) -> bool {
+    if name == "wide_set" { return wide() ?? false }
+    if !(check_layers(name, .Chain, levels) ?? false) { return false }
+    if !(check_layers(name, .Mix, levels - levels % 5 + 5) ?? false) { return false }
+    for kind in 1..5 { if !(check_layers(name, .Mix, levels / 25 * 5 + kind) ?? false) { return false } }
+    true
+}
+
+priv fn text(s: str) -> cty.Value { cty.Value.string(s) }
+
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
+    if name == "set_type" { return check_type(layers, n) }
+    let v = deep_value(layers, n, text("a"))?
+    if name == "set_build" { return v.clone() == v && v.type_of() == deep_type(layers, n, .String) }
+    let other = deep_value(layers, n, text("b"))?
+    if name == "set_equal" { return compare(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    if name == "set_read" { return read(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    if name == "set_element" { return search(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    if name == "set_marks" { return use_marks(layers, v, n)? }
+    if name == "set_paths" { return use_paths(v, other)? }
+    if name == "value_set" { return combine(v, other)? }
+    if name == "value_set_change" { return change(v, other)? }
+    false
+}
+
+priv fn check_type(layers: Layers, n: u64) -> bool {
+    let t = cty.Type.Set(deep_type(layers, n, .String))
+    if t != t.clone() || t == cty.Type.Set(deep_type(layers, n, .Bool)) { return false }
+    if !t.name().starts_with("set of ") || !t.constraint_name().starts_with("set of ") || !"$t".starts_with("set of ") { return false }
+    if t.element_type().is_none() || t.is_object() || t.attribute_names().is_some() { return false }
+    let unknown = cty.Value.unknown(t.clone())
+    // The type does not fit, so the results are not unknown.
+    t.without_optional_attributes() == t && !(unknown.equals(cty.Value.bool(true)).as_bool() ?? true)
+}
+
+priv fn is_true(v: cty.Value) -> bool { v.as_bool() ?? false }
+
+priv fn is_false(v: cty.Value) -> bool { !(v.as_bool() ?? true) }
+
+priv fn compare(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.ElementsError } {
+    if !is_true(v.equals(v)) || !is_false(v.equals(other)) || v == other { return false }
+    // Nothing known makes a set with an unknown value equal or different.
+    if is_true(v.equals(unknown)) || is_true(unknown.equals(unknown)) || unknown != unknown.clone() { return false }
+    let set = cty.Value.set([v.clone(), other.clone()])?
+    let turned = cty.Value.set([other.clone(), v.clone(), other.clone()])?
+    set == turned && is_true(set.equals(turned)) && is_false(set.equals(cty.Value.set([v.clone()])?))
+}
+
+priv fn read(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let ty = v.type_of().to_owned()
+    let set = cty.Value.set_of(ty.clone(), [cty.Value.null(ty.clone()), unknown.clone(), other.clone(), v.clone(), v.clone()])?
+    if set.count()? != 4 || set.length()?.is_known() || set.is_wholly_known() || set.as_view().is_wholly_known() { return false }
+    if !v.is_wholly_known() || unknown.is_wholly_known() || !set.value_at(3)?.is_null() || set.contains_marks() { return false }
+    let first = set.key_at(0)?
+    if set.value_at(0)?.to_value() != first || !(first == v || first == other || first == unknown) { return false }
+    let known = cty.Value.set([v.clone(), other.clone()])?
+    let two = cty.Value.number(cty.Number.from_i64(2))
+    if known.length()? != two || known.as_view().to_value() != known { return false }
+    let marks = cty.Marks.new()
+    // A set has no index and no attribute.
+    (try known.index(v, mut marks)) is .Err(.WrongType) && (try known.has_index(v)) is .Err(.WrongType) && (try known.attribute("a", mut marks)) is .Err(.WrongType)
+}
+
+priv fn search(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let set = cty.Value.set([v.clone()])?
+    if !is_true(set.has_element(v)?) || !is_true(set.as_view().has_element(v)?) || !is_false(set.has_element(other)?) { return false }
+    if !is_false(set.has_element(set)?) || is_true(set.has_element(unknown)?) { return false }
+    let open = cty.Value.set([v.clone(), unknown.clone()])?
+    is_true(open.has_element(v)?) && !open.has_element(other)?.is_known()
+}
+
+priv fn use_marks(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
+    // The sets take the mark of the leaf, so it is on the first set around it.
+    let marked = deep_value(layers, n, text("a").with_mark("leaf"))?
+    if !marked.contains_marks() || !marked.has_mark_deep("leaf") || marked == v { return false }
+    let set = cty.Value.set([marked.clone(), v.clone()])?
+    if set.marks() != cty.Marks.of(["leaf"]) || (try set.count()) is .Ok(_) { return false }
+    let (plain, marks) = set.clone().unmark_deep()
+    if plain != cty.Value.set([v.clone()])? || marks != cty.Marks.of(["leaf"]) { return false }
+    let kept = set.clone().rewrite_marks { _, _ => cty.MarkAction.Keep }
+    if kept != set { return false }
+    let (bare, paths) = set.clone().unmark_with_paths()
+    if bare != plain || bare.with_marks_at(paths) != set { return false }
+    let found = plain.has_element(marked)?
+    found.has_mark("leaf") && is_true(set.equals(set).unmark().0) && !marked.unmark_deep().0.contains_marks()
+}
+
+/// The elements of a set are also the keys of the paths into it.
+priv fn use_paths(v: cty.Value, other: cty.Value) -> bool fails { cty.ElementsError } {
+    let set = cty.Value.set([v.clone(), other.clone()])?
+    let at = [cty.PathMarks { path: cty.Path.new().index(v.clone()), marks: cty.Marks.of(["a"]) }]
+    let absent = [cty.PathMarks { path: cty.Path.new().index(set.clone()), marks: cty.Marks.of(["a"]) }]
+    set.clone().with_marks_at(at) == set.clone().with_mark("a") && set.clone().with_marks_at(absent) == set
+}
+
+priv fn combine(v: cty.Value, other: cty.Value) -> bool fails { cty.Error, cty.ElementsError } {
+    let ty = v.type_of().to_owned()
+    let a = cty.ValueSet.of(ty.clone(), [v.clone(), v.clone()])?
+    let both = cty.ValueSet.of(ty.clone(), [other.clone(), v.clone()])?
+    let b = cty.ValueSet.of(ty.clone(), [other.clone()])?
+    if a.count() != 1 || both.count() != 2 || a == b || a.element_type() != ty { return false }
+    if a.union(b)? != both || a.intersection(both)? != a || both.subtracting(a)? != b { return false }
+    if a.symmetric_difference(both)? != b || !a.intersection(b)?.is_empty() || a.clone() != a { return false }
+    if a.value_at(0)?.to_value() != v || !both.contains(other)? || a.contains(other)? { return false }
+    let list = cty.Value.list([v.clone(), other.clone()])?
+    if list.to_value_set()? != both || list.as_view().to_value_set()? != both { return false }
+    both.into_value() == cty.Value.set([v.clone(), other.clone()])?
+}
+
+priv fn change(v: cty.Value, other: cty.Value) -> bool fails { cty.Error } {
+    let s = cty.ValueSet.new(v.type_of().to_owned())
+    s.insert(v.clone())?
+    s.insert(other.clone())?
+    s.insert(v.clone())?
+    if s.count() != 2 || (try s.insert(cty.Value.bool(true))) is .Ok(_) { return false }
+    s.remove(v)?
+    s.count() == 1 && s.contains(other)? && !s.contains(v)? && s.value_at(0)?.to_value() == other
+}
+
+/// A set with many elements takes no time for the square of their number.
+priv fn wide() -> bool fails { cty.Error, cty.ElementsError, cty.NotANumber } {
+    let n: u64 = 100000
+    let texts: Vec<cty.Value> = []
+    let numbers: Vec<cty.Value> = []
+    let objects: Vec<cty.Value> = []
+    let unknown: Vec<cty.Value> = []
+    for i in 0..n {
+        let k = (i * 7919) % n
+        texts.push(cty.Value.string("text $k"))
+        // The text of a number takes much longer to make.
+        if k < n / 10 { numbers.push(cty.Value.number(cty.Number.parse("$k.5")?)) }
+        objects.push(cty.Value.object([("name", cty.Value.string("name $k")), ("size", cty.Value.number(cty.Number.from_u64(k)))]))
+        unknown.push(cty.Value.unknown(.String))
+    }
+    let one = objects[5].clone()
+    let kinds = [move texts, move numbers, move objects, move unknown]
+    for all in move kinds {
+        let size = all.len()
+        let set = cty.Value.set(all.clone())?
+        if set.count()? != size || set != cty.Value.set(move all)? { return false }
+        let elements = set.to_value_set()?
+        if elements.union(elements)?.count() < size || elements.intersection(elements)?.count() > size { return false }
+        let is_object = match set.type_of().element_type() { .Some(e) => e.is_object(), .None => false }
+        if !is_object { continue }
+        if !is_true(set.equals(set)) || !is_true(set.has_element(one)?) { return false }
+    }
+    true
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

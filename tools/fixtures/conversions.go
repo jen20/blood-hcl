@@ -390,6 +390,22 @@ func conversions(path string) error {
 		unify(programForType(t), to, programForType(valueOf(q).Type()))
 	}
 
+	// Null and unknown parts can have optional attributes in their types.
+	for _, inner := range []string{"string object/a?", "string object/a? list", "string object/a? map", "string object/a? set", "string object/a? tuple/1", "string object/a? object/x"} {
+		for _, state := range []string{" unknown", " null"} {
+			for _, around := range []string{"", " [1]", " {x}", " (1)", " <x>", " #1", " n:1 (2)", " n:1 <x,y>", " " + inner + " null (2)", " " + inner + " null <x,y>"} {
+				for _, t := range []string{
+					"dynamic", "dynamic list", "dynamic map", "dynamic set", "dynamic tuple/1", "dynamic object/x", "dynamic object/x?", "dynamic list list", "dynamic map map", "dynamic list map", "dynamic map list",
+					"dynamic set list", "dynamic list set", "dynamic object/a list", "dynamic object/a map", "dynamic object/x list", "dynamic object/x map", "dynamic object/a? list", inner + " list", inner + " map", inner + " tuple/1", inner + " object/x",
+				} {
+					if convert.GetConversionUnsafe(valueOf(inner+state+around).Type(), typeOf(t)) != nil {
+						change(inner+state+around, t)
+					}
+				}
+			}
+		}
+	}
+
 	unify()
 	for _, group := range [][]string{
 		{"number", "string", "bool"},

@@ -6,6 +6,8 @@ This document records the decisions for the port of HCL and cty to Blood, and th
 
 The goal is a complete public library with the features of `swift-hcl`.
 
+The port leaves out `HCLTest`, the mock bodies and expressions of `swift-hcl`.
+
 Go defines the behavior. The reference versions are HCL v2.26.0 (commit `94e232b58b12531a80299e3aa7566f345e17c21b`) and `go-cty` v1.19.0. `swift-hcl` is the guide to structure. The port keeps the fixes that `swift-hcl` makes to Go bugs, and its rule that an invalid operation gives an error and not a panic. It does not keep differences that exist only because of Swift.
 
 ## Packages
@@ -97,7 +99,7 @@ Tests run locally for now. GitHub Actions comes later. The README lists each dif
 5. `hcl.write` and `hclfmt`.
 6. `hcl.ext` and `cty.msgpack`.
 
-The work happens on `main`, in small commits.
+The work happens on `main`, in small commits. The tickets are in `.scratch/blood-hcl/issues`. A ticket can start when all the tickets that block it are done.
 
 ## Results of stage 0
 

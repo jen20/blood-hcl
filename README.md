@@ -20,7 +20,7 @@ With no files, the command reads standard input. Add `--write` to change the fil
 
 The command does not change a file that has a syntax error. It prints the error, goes on with the next file, and exits with status 1. Use `--skip-check` to format such a file too.
 
-`--write` makes a new file in the same directory, and then gives it the name of the old file. So the file is complete at each moment, also if the command stops in the middle. The new file has the permissions of the old file.
+`--write` makes a new file in the same directory, and then gives it the name of the old file. So the file is complete at each moment, also if the command stops in the middle. The new file has the read, write and execute permissions of the old file, but not its setuid, setgid and sticky bits. If a signal ends the command in the middle, a file with a name such as `.main.hcl.blood-tmp-*` can stay in the directory. You can delete it.
 
 ## Differences from the Go libraries
 

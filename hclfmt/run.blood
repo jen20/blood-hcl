@@ -92,8 +92,10 @@ priv fn check_syntax(src: [u8], name: str) -> bool needs { std.sys.Stdio } fails
 ///
 /// This writes a new file next to the old one, and then gives it the old name.
 /// So the file is always complete, also if the command stops in the middle. The
-/// new file has the permissions of the old one. If the name is a symbolic link,
-/// the link stays, and the file at its end changes.
+/// new file has the read, write and execute permissions of the old one, but not
+/// its setuid, setgid and sticky bits. If a signal ends the command in the
+/// middle, the new file can stay with its temporary name. If the name is a
+/// symbolic link, the link stays, and the file at its end changes.
 priv fn replace_file(name: str, text: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
     let path = std.sys.Fs.resolve(name)?
     // Another thing, such as a pipe, would become a file.

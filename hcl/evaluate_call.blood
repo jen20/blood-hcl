@@ -307,6 +307,9 @@ priv fn evaluate_argument<F: Functions>(mut ev: Evaluator, e: Expression, mut sc
         let around: Option<u64> = .None
         if variables.len() > 0 {
             around = .Some(number_variables(mut ev.reuse, node, index, variables))
+            // The function can have its own marked values, which are in no
+            // expression of the caller.
+            for v in variables.values_view() { if !hidden && !ev.lost_marks && has_marks(mut ev, v.as_view()) { ev.lost_marks = true } }
             add_variables(mut scope, move variables, hidden, .new())
             scope.added[scope.added.len() - 1].chosen_by = .Some(node)
         }

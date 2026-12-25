@@ -1,0 +1,218 @@
+/// Compares with the results of go-cty in cty/testdata/msgpack.tsv, which
+/// tools/fixtures/msgpack.go describes.
+namespace cty.msgpack
+
+priv fn hex(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+priv fn unhex(digits: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(digits)?
+    out
+}
+
+/// The path of an error as keyPath in msgpack.go writes it.
+priv fn key_path(p: cty.Path) -> str {
+    let out = ""
+    for step in p.steps() {
+        match step {
+            .Index(key) => {
+                if (try key.as_number()) is .Ok(n) { out.push("[$n]") }
+                if (try key.as_str()) is .Ok(s) { let bytes: [u8] = s; out.push("[x${hex(bytes)}]") }
+            },
+            .Attribute(name) => out.push(".$name"),
+        }
+    }
+    out
+}
+
+priv fn decoded_text(bytes: [u8], ty: cty.Type) -> str {
+    match try decode(bytes, ty) {
+        .Ok(v) => match try encode(v, .Dynamic) { .Ok(b) => hex(b), .Err(e) => "cannot encode: ${e.message}" },
+        .Err(e) => if is_go_mistake(e.message) { "stricter" } else if e.message == TOO_EARLY || e.message.starts_with("the input is not MessagePack") { "early${key_path(e.path)}" } else { "error${key_path(e.path)}" },
+    }
+}
+
+priv fn encoded_text(v: cty.Value, ty: cty.Type) -> str { match try encode(v, ty) { .Ok(b) => hex(b), .Err(_) => "error" } }
+
+/// A value whose length has a header of more than one byte.
+priv fn long_value(kind: str, n: u64) -> cty.Value fails { cty.ElementsError } {
+    if kind == "string" { return cty.Value.string(std.text.repeat("a", n)) }
+    let items: Vec<cty.Value> = []
+    let pairs: Vec<(str, cty.Value)> = []
+    for i in 0..n {
+        let digits = "$i"
+        items.push(cty.Value.bool(true))
+        pairs.push(("k${std.text.repeat("0", 6 - digits.len())}$digits", cty.Value.bool(true)))
+    }
+    if kind == "list" { return cty.Value.list(move items)? }
+    if kind == "tuple" { return cty.Value.tuple(move items) }
+    if kind == "map" { return cty.Value.map(move pairs)? }
+    cty.Value.object(move pairs)
+}
+
+priv fn result_of(f: [str]) -> str fails { std.Malformed, std.Overflow, cty.JsonError, cty.PathError, cty.NotANumber, cty.ElementsError, cty.RefineError } {
+    if f[0] == "encode" { return encoded_text(decode(unhex(f[1])?, .Dynamic)?, cty.Type.from_json(f[2])?) }
+    if f[0] == "decode" { return decoded_text(unhex(f[1])?, cty.Type.from_json(f[2])?) }
+    if f[0] == "implied" { return match try implied_type(unhex(f[1])?) { .Ok(t) => t.to_json() ?? "error", .Err(_) => "error" } }
+    if f[0] == "number" { return encoded_text(cty.Value.number(cty.Number.parse(f[1])?), .Number) }
+    if f[0] == "prefix" {
+        let text = std.text.from_utf8(unhex(f[1])?)?
+        return encoded_text(cty.Value.unknown(.String).refine().full_prefix(text)?.finish(), .String)
+    }
+    let v = long_value(f[1], std.num.parse_u64(f[2])?)?
+    let bytes = encode(v, v.type_of())?
+    if decode(bytes, v.type_of())? != v { return "a different value" }
+    "${std.hash.crc32(bytes)}"
+}
+
+/// Whether the error is for input that go-cty accepts by mistake.
+priv fn is_go_mistake(message: str) -> bool {
+    message == MAP_KEY || message.starts_with("a tuple of length ") || message.starts_with("an object with ")
+}
+
+/// Whether the result is right. After a mistake, the result of Go has no meaning.
+/// A false length gives an error at the value that has
+/// it, and in Go at the first element that is missing.
+priv fn agrees(got: str, want: str) -> bool {
+    if got == "stricter" { return true }
+    if got.starts_with("early") { return want == "refused" || want.starts_with("error${got[5..]}") }
+    got == want || want == "refused" && got.starts_with("error")
+}
+
+priv fn compare(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.JsonError, cty.PathError, cty.NotANumber, cty.ElementsError, cty.RefineError } {
+    let text = std.sys.Fs.read_text("cty/testdata/msgpack.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let got = result_of(f)?
+        let want = f[f.len() - 1]
+        if !agrees(got, want) {
+            wrong = wrong + 1
+            if wrong <= 25 { dbg("got $got for $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "the bytes match go-cty" { provide { std.sys.Host } { compare("encode", 1300)? } }
+test "the values from bytes match go-cty" { provide { std.sys.Host } { compare("decode", 3300)? } }
+test "the types of bytes match go-cty" { provide { std.sys.Host } { compare("implied", 3500)? } }
+test "the bytes of an unknown string match go-cty" { provide { std.sys.Host } { compare("prefix", 15)? } }
+test "the bytes of numbers match go-cty" { provide { std.sys.Host } { compare("number", 70)? } }
+test "the bytes of long values match go-cty" { provide { std.sys.Host } { compare("long", 40)? } }
+
+priv fn message_of(digits: str, ty: cty.Type) -> str fails { std.Malformed } {
+    match try decode(unhex(digits)?, ty) { .Ok(_) => "no error", .Err(e) => "${key_path(e.path)} ${e.message}" }
+}
+
+test "input that go-cty accepts by mistake gives an error" {
+    assert message_of("8101a161", .Map(.String))? == " non-string key in map"
+    assert message_of("81a16182c3a161a162a163", .Map(.Map(.String)))? == "[x61] non-string key in map"
+    assert message_of("90", .Tuple([.String]))? == " a tuple of length 1 is required"
+    assert message_of("80", cty.Type.object([("a", .String)]))? == " an object with 1 attributes is required"
+    assert message_of("82a16101a16102", cty.Type.object([("a", .Number), ("b", .Number)]))? == "[x61] duplicate attribute"
+    let mixed = "9292c40822737472696e6722a16192c408226e756d6265722201"
+    assert message_of(mixed, .List(.Dynamic))? == " the elements must have the same type, but one is string and another one is number"
+}
+
+test "the last value of a map key counts, also if the keys are the same only in NFC" {
+    let v = decode(unhex("82a365cc8101a2c3a902")?, .Map(.Number))?
+    assert v == cty.Value.map([("é", cty.Value.number(cty.Number.from_i64(2)))])?
+    // The name of an attribute must be in NFC already.
+    assert message_of("81a365cc8101", cty.Type.object([("é", .Number)]))? == "[xc3a9] unsupported attribute"
+}
+
+test "invalid UTF-8 becomes U+FFFD, but it is never the name of an attribute" {
+    assert decode(unhex("a361ff62")?, .String)? == cty.Value.string("a\u{FFFD}b")
+    assert message_of("81a1ff01", cty.Type.object([("\u{FFFD}", .Number)]))? == "[xefbfbd] unsupported attribute"
+}
+
+test "a value with marks or a number with too many digits gives an error with its path" {
+    let secret = cty.Value.string("s").with_mark("sensitive")
+    let v = cty.Value.object([("a", cty.Value.list([cty.Value.string("x"), move secret])?)])
+    let .Err(e) = try encode(v, v.type_of()) else { assert false; return }
+    assert e.path == cty.Path.new().attribute("a").index(cty.Value.number(cty.Number.from_i64(1)))
+    assert e.message == "value has marks, so it cannot be serialized"
+    let .Err(other) = try encode(v, .Dynamic) else { assert false; return }
+    assert other.path == e.path
+    let long = cty.Value.map([("k", cty.Value.number(cty.Number.parse("1e2000000")?))])?
+    let .Err(digits) = try encode(long, .Map(.Number)) else { assert false; return }
+    assert digits.path == cty.Path.new().index(cty.Value.string("k"))
+}
+
+test "a value converts to the type first" {
+    let v = cty.Value.tuple([cty.Value.number(cty.Number.from_i64(1)), cty.Value.bool(true)])
+    assert hex(encode(v, .List(.String))?) == "92a131a474727565"
+    let .Err(e) = try encode(v, .List(.Bool)) else { assert false; return }
+    assert e.message != ""
+}
+
+/// Decodes with a limit for the number of allocations.
+@budget(max_heap_allocs: 200)
+priv fn rejects(bytes: [u8], ty: cty.Type) -> bool { (try decode(bytes, ty)) is .Err(_) }
+
+test "a false length gives an error and costs no memory" {
+    for ty in [cty.Type.List(.Bool), .Set(.Bool), .Map(.Bool), .String, .Number, .Dynamic, .Tuple([.Bool]), cty.Type.object([("a", .Bool)])] {
+        for start in ["ddffffffff", "dfffffffff", "dbffffffff", "c6ffffffff", "c9ffffffff0c", "dcffff", "deffff", "9f", "8f", "92c6ffffffff"] {
+            assert rejects(unhex("${start}c3")?, ty)
+            assert (try implied_type(unhex("${start}c3")?)) is .Err(_)
+        }
+    }
+}
+
+test "the lengths of unknown lists make at most 1024 elements for one input" {
+    // Each entry is an unknown list that is not null and has exactly 1000 elements.
+    let one = "c70b0c8301c205cd03e806cd03e8"
+    let v = decode(unhex("93$one$one$one")?, .List(.List(.String)))?
+    assert v.value_at(0)?.is_known() && v.value_at(0)?.count()? == 1000
+    for i in 1..3 {
+        let rest = v.value_at(i)?
+        assert !rest.is_known() && rest.is_definitely_not_null()
+        assert rest.length()? == cty.Value.number(cty.Number.from_i64(1000))
+    }
+    assert decode(encode(v.value_at(1)?.to_value(), .List(.String))?, .List(.String))?.is_known()
+}
+
+test "an unknown refinement does not change the ones after it" {
+    // The key 7 has a value that go-cty reads as the next key.
+    assert hex(encode(decode(unhex("c7070c82079201c301c2")?, .String)?, .String)?) == "c7030c8101c2"
+}
+
+test "a value has no optional attributes in its type" {
+    let ty = cty.Type.object_with_optional([("a", .String)], ["a"])?
+    assert decode(unhex("c0")?, ty)? == cty.Value.null(cty.Type.object([("a", .String)]))
+    // Go keeps an infinite bound that every number satisfies.
+    assert decode(unhex("c70d0c810392cbfff0000000000000c3")?, .Number)? == cty.Value.unknown(.Number)
+}
+
+test "a capsule can only be null or unknown" {
+    let ty = cty.Type.Capsule("widget")
+    for v in [cty.Value.null(ty.clone()), cty.Value.unknown(ty.clone())] { assert decode(encode(v, ty)?, ty)? == v }
+    let v = cty.Value.tuple([cty.Value.capsule("widget", 1)])
+    let .Err(e) = try encode(v, v.type_of()) else { assert false; return }
+    assert e.message == "capsule types not supported for msgpack encoding"
+    assert e.path == cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0)))
+    assert message_of("01", ty)? == " a value of a capsule type cannot be read"
+}
+
+test "a type with a capsule in it has no JSON for a dynamic value" {
+    let v = cty.Value.null(.List(.Capsule("widget")))
+    let .Err(e) = try encode(cty.Value.tuple([move v]), .Tuple([.Dynamic])) else { assert false; return }
+    assert e.message == "type not allowed: widget"
+    assert e.path == cty.Path.new().index(cty.Value.number(cty.Number.from_i64(0)))
+}
+
+test "the type of an empty tuple can be null in the input" {
+    let null = decode(unhex("92c40e5b227475706c65222c6e756c6c5dc0")?, .Dynamic)?
+    assert null == cty.Value.null(.Tuple([]))
+    // Go writes null for a type that is made from a nil slice.
+    assert hex(encode(null, .Dynamic)?) == "92c40c5b227475706c65222c5b5d5dc0"
+}

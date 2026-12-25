@@ -63,7 +63,7 @@ priv struct Bytes { from: u64, to: u64 }
 
 /// The bytes of a range. An empty range becomes one byte, so that there is
 /// something to show.
-priv fn bytes_to_show(r: Range) -> Bytes { Bytes { from: r.start.byte, to: if r.is_empty() { r.end.byte + 1 } else { r.end.byte } } }
+priv fn bytes_to_show(r: Range) -> Bytes { Bytes { from: r.start.byte, to: if r.is_empty() { r.end.byte.saturating_add(1) } else { r.end.byte } } }
 
 /// Whether two parts that are not empty have the same byte, or one ends where
 /// the other starts. This is `Range.overlaps`.

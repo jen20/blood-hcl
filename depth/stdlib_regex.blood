@@ -1,0 +1,70 @@
+/// Regular expressions of cty.stdlib.
+namespace depth.stdlib_regex
+
+priv const CHECKS: [str; 7] = ["regex_captures", "regex_groups", "regex_choices", "regex_open", "regex_repeats", "regex_long", "regex_arguments"]
+
+/// The text `inner` in `n` groups.
+priv fn nested(open: str, inner: str, close: str, n: u64) -> str {
+    let out = std.text.repeat(open, n)
+    out.push(inner)
+    out.push(std.text.repeat(close, n))
+    out
+}
+
+priv fn text(s: str) -> cty.Value from {} { cty.Value.string(s) }
+
+/// Whether all functions with a pattern refuse this one.
+priv fn refuses(pattern: str) -> bool {
+    let p = text(pattern)
+    (try cty.stdlib.regex_match(p.clone(), text("xay"))).is_err() && (try cty.stdlib.regex_match_all(p.clone(), text("xay"))).is_err()
+        && (try cty.stdlib.regex_replace(text("xay"), move p, text("b"))).is_err()
+}
+
+/// Whether all functions with a pattern find one `a`.
+priv fn finds_a(pattern: str) -> bool fails { cty.CallError, cty.Error } {
+    let p = text(pattern)
+    cty.stdlib.regex_match(p.clone(), text("xay"))?.as_str()? == "a" && cty.stdlib.regex_match_all(p.clone(), text("xay"))?.as_view().count()? == 1
+        && cty.stdlib.regex_replace(text("xay"), move p, text("b"))?.as_str()? == "xby"
+}
+
+priv fn check(name: str, n: u64) -> bool { run_check(name, n) ?? false }
+
+priv fn run_check(name: str, n: u64) -> bool fails { cty.CallError, cty.Error } {
+    if name == "regex_captures" { return refuses(nested("(", "a", ")", n)) && refuses(nested("(?P<x>", "a", ")", n)) }
+    if name == "regex_groups" { return finds_a(nested("(?:", "a", ")", n))? && finds_a(nested("(?s:", "a", ")", n))? && finds_a(nested("(?:", "a", "){1}", n))? }
+    if name == "regex_choices" { return refuses(nested("(?:b|", "a", ")", n)) && refuses(nested("(?:", "a", "|b)", n)) }
+    if name == "regex_open" { return refuses(nested("(", "a", "", n)) && refuses(nested("", "a", ")", n)) && refuses(nested("(?:", "", "", n)) && refuses(nested("[[:", "", "", n)) }
+    if name == "regex_repeats" { return refuses(nested("(?:", "a", ")*", n)) && refuses(nested("(?:", "a", ")?", n)) && refuses(nested("", "a*", "(?i)*", n)) }
+    if name == "regex_long" { return long(n)? }
+    for kind in 0..4 { if !refuses_nested(n + kind) { return false } }
+    true
+}
+
+/// A long pattern, a long text, many matches, and a long replacement. If a search
+/// went back in the text, the pattern with `$` would take too long.
+priv fn long(n: u64) -> bool fails { cty.CallError, cty.Error } {
+    let many = text(std.text.repeat("a", n))
+    if cty.stdlib.regex_match(many.clone(), many.clone())? != many || cty.stdlib.regex_match_all(text("a"), many.clone())?.as_view().count()? != n { return false }
+    let last = cty.stdlib.regex_match(text("^(?:(b?|a+a+)|(a+))*$$"), many.clone())?
+    if last.type_of() != cty.Type.Tuple([.String, .String]) { return false }
+    if cty.stdlib.regex_replace(many.clone(), text("(a)"), text("$${1}b"))?.as_str()?.len() != n * 2 { return false }
+    if cty.stdlib.regex_replace(text("a"), text("(a)"), text(std.text.repeat("$$1", n)))? != many { return false }
+    cty.stdlib.replace(many.clone(), text("a"), text("bc"))?.as_str()?.len() == n * 2 && cty.stdlib.replace(many.clone(), text(""), text("b"))?.as_str()?.len() == n * 2 + 1
+}
+
+/// Whether each function refuses a deep value in the place of a string.
+priv fn refuses_nested(n: u64) -> bool {
+    let v = depth.cty_values.deep_value(n, text("a")) ?? { return false }
+    let set = cty.stdlib.RegexFunctions {}
+    for name in cty.function_names(set) {
+        let signature = cty.find_signature(set, name) ?? { return false }
+        for place in 0..signature.parameters.len() {
+            let args: Vec<cty.Value> = [if i == place { v.clone() } else { text("a") } for i in 0..signature.parameters.len()]
+            if !((try cty.call_type_named(set, name, args.clone())) is .Err(.Argument { .. })) { return false }
+            if !((try cty.call_named(set, name, move args)) is .Err(.Argument { .. })) { return false }
+        }
+    }
+    true
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

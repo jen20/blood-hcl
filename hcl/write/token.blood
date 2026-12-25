@@ -1,0 +1,85 @@
+/// Tokens that a program can change and write.
+namespace hcl.write
+
+/// A token with its own bytes and the space before it. An `hcl.Token` has a
+/// place in a source instead, which has no meaning after a change.
+@derive(Eq)
+pub struct Token {
+    pub kind: hcl.TokenKind,
+    pub bytes: Vec<u8>,
+    /// The number of spaces before the token.
+    pub spaces_before: u64 = 0,
+}
+
+/// The source of the token, without the space before it. Each byte that is not
+/// part of valid UTF-8 becomes `U+FFFD`.
+impl std.Show for Token { fn show(t: Token, mut out: str) { out.push(std.text.from_utf8_lossy(t.bytes)) } }
+
+/// The number of columns that the token and the space before it take. A column
+/// is a grapheme cluster. See `hcl.next_grapheme`.
+priv fn width(t: Token) -> u64 {
+    let n = t.spaces_before
+    let at: u64 = 0
+    while at < t.bytes.len() {
+        at = hcl.next_grapheme(t.bytes, at)
+        n = n.saturating_add(1)
+    }
+    n
+}
+
+/// Tokens in the order of the source.
+///
+/// These can be all the tokens of a file or a part of them. Only the tokens of
+/// a whole source have an `EOF` token, which is the last one.
+@derive(Eq)
+pub struct Tokens { pub items: Vec<Token> }
+
+/// The tokens of a configuration or an expression.
+///
+/// It gives no errors, so the source can be incomplete. A tab between tokens
+/// becomes one space, and so does each byte of a byte order mark at the start.
+pub fn Tokens.lex(src: [u8]) -> Tokens from {} {
+    let items: Vec<Token> = []
+    let end: u64 = 0
+    for t in hcl.lex(src, "", .initial()).value {
+        items.push(Token { kind: t.kind, bytes: t.bytes(src).to_vec(), spaces_before: t.span.start.byte - end })
+        end = t.span.end.byte
+    }
+    Tokens { items }
+}
+
+/// The source: the bytes of each token after its spaces.
+pub fn Tokens.to_bytes(all: Tokens) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for t in all.items {
+        push_spaces(mut out, t.spaces_before)
+        out.push_bytes(t.bytes)
+    }
+    out
+}
+
+priv const SPACES: [u8] = b"                                "
+
+priv fn push_spaces(mut out: Vec<u8>, count: u64) {
+    let left = count
+    while left > SPACES.len() {
+        out.push_bytes(SPACES)
+        left = left - SPACES.len()
+    }
+    out.push_bytes(SPACES[..left])
+}
+
+/// The number of columns that the tokens take. It has no meaning if a token has
+/// a newline in it.
+pub fn Tokens.columns(all: Tokens) -> u64 { columns(all.items, 0, all.items.len()) }
+
+/// The number of columns of the tokens from one place to another.
+priv fn columns(items: [Token], from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { n = n.saturating_add(width(items[i])) }
+    n
+}
+
+/// The source of the tokens. Each byte that is not part of valid UTF-8 becomes
+/// `U+FFFD`.
+impl std.Show for Tokens { fn show(all: Tokens, mut out: str) { out.push(std.text.from_utf8_lossy(all.to_bytes())) } }

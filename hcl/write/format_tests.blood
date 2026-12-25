@@ -1,0 +1,64 @@
+namespace hcl.write
+
+priv fn read_hex(text: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text)?
+    out
+}
+
+/// The tokens without the spaces between them.
+priv fn without_spaces(src: [u8]) -> Tokens from {} {
+    let all = Tokens.lex(src)
+    for t in mut all.items { t.spaces_before = 0 }
+    all
+}
+
+test "the layout agrees with Go, and a second run changes nothing" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let joined: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/write/testdata/layouts.tsv")?.lines() {
+            let f = line.split("\t")
+            let src = read_hex(f[1])?
+            let want = if f[2] == "same" { src.clone() } else { read_hex(f[2])? }
+            let got = format(src)
+            rows = rows + 1
+            // The text makes a failure easy to read.
+            let shown = std.text.from_utf8_lossy(got)
+            if f[0] == "joined" {
+                joined = joined + 1
+            } else {
+                assert shown == std.text.from_utf8_lossy(want)
+                assert got == want
+            }
+            if f[0] == "error" { continue }
+            assert "$shown${format(got) == got}" == "${shown}true"
+            assert "$shown${without_spaces(src) == without_spaces(got)}" == "${shown}true"
+        }
+        assert rows == 2605
+        assert joined == 5
+    }
+}
+
+test "numbers stay apart" {
+    assert format(b"a = x.1  .2\nb=x.1 . e5\n") == b"a = x.1 .2\nb = x.1 .e5\n"
+}
+
+test "tokens of a part of a source" {
+    let part = Tokens { items: [
+        Token { kind: .Ident, bytes: b"f".to_vec(), spaces_before: 7 }, Token { kind: .OParen, bytes: b"(".to_vec(), spaces_before: 1 },
+        Token { kind: .NumberLit, bytes: b"1".to_vec() }, Token { kind: .Comma, bytes: b",".to_vec() }, Token { kind: .OQuote, bytes: b"\"".to_vec() },
+        Token { kind: .QuotedLit, bytes: b"\xC3\xA9".to_vec() }, Token { kind: .CQuote, bytes: b"\"".to_vec() }, Token { kind: .CParen, bytes: b")".to_vec() },
+    ] }
+    part.format()
+    assert part.to_bytes() == b"f(1, \"\xC3\xA9\")"
+    assert "$part ${part.items[0]} ${part.columns()}" == "f(1, \"é\") f 9"
+    let none = Tokens { items: [] }
+    none.format()
+    assert none.to_bytes().len() == 0 && none.columns() == 0
+}
+
+test "the tokens keep the source" {
+    let src = b"  a  =   \"x  \" # c  \r\n                                                                  }  "
+    assert Tokens.lex(src).to_bytes() == src
+}

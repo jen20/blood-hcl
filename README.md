@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, collections and sets, the conversions, and the functions for regular expressions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for`, splats, templates, heredocs and function calls. It writes diagnostics as text with the source lines and the variables. The package `hcl.ext` reads functions that a configuration declares in blocks. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -194,6 +194,12 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - If a call has an error and no closing parenthesis, its source goes to the end of the file. In Go, the range has an end at line 0.
 - There is one type for a parameter that takes an expression, `hcl.expression_type()`. Go has the types `ExpressionType` and `ExpressionClosureType`. A function here can read or evaluate the expression only during the call. A capsule type has no decoder of its own, so the function itself reads the expression.
 - `as_call` also says if `...` is after the last argument.
+
+### Functions that a configuration declares
+
+- `hcl.ext.declared_functions` is `userfunc.DecodeUserFunctions`. It gives a `DeclaredFunctions`, and `DeclaredFunctions.with` adds these functions to the ones of the caller. A Go function is a value, so Go gives a map, and a caller can call each function without an expression.
+- There is no `ContextFunc`. The caller gives the variables for the bodies to `with`, when it evaluates an expression. A body can always call the functions that are declared with it, and those in the set that `with` adds them to. In Go, a body can call only the functions in the context from the `ContextFunc`. For another choice, implement `hcl.Functions` and use the number of the body that has the call.
+- If a body calls a function twice, and the body of that function calls another one twice, and so on, as in `f1() = f0() + f0()`, the time doubles with each function. In Go, it grows by a factor of four, because Go evaluates each body twice.
 
 ### Templates
 

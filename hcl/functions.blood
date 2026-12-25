@@ -112,6 +112,10 @@ pub fn CallSite.name(move s: CallSite) -> view str from { s } {
 /// The number of the body that has the call, or none.
 pub fn CallSite.within(move s: CallSite) -> Option<u64> { s.within }
 
+/// The same call with another number for the body that has it. A wrapper needs
+/// this if the numbers of the bodies in it are not those that it gives.
+pub fn CallSite.with_origin(move s: CallSite, within: Option<u64>) -> CallSite from { s } { CallSite { of: s.of, node: s.node, within } }
+
 /// The source of the call.
 pub fn CallSite.range(move s: CallSite) -> Range from {} { node_range(s.of, s.node) }
 

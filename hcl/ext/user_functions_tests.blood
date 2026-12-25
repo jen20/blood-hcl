@@ -1,0 +1,260 @@
+namespace hcl.ext
+
+/// The functions of user_functions.tsv that are not declared in it. As in
+/// valueFunctions in tools/fixtures/hcl_functions.go.
+@derive(Copy)
+priv struct BaseFunctions { unused: u8 = 0 }
+
+@derive(Copy)
+priv enum BaseFunction { Add, Pack, Same, Fail }
+
+impl cty.FunctionSet for BaseFunctions {
+    fn list(_s: BaseFunctions, mut l: cty.Lookup) {
+        l.add("add", BaseFunction.Add)
+        l.add("pack", BaseFunction.Pack)
+        l.add("same", BaseFunction.Same)
+        l.add("fail", BaseFunction.Fail)
+    }
+}
+
+impl cty.Function for BaseFunction {
+    fn signature(f: BaseFunction) -> cty.Signature {
+        match f {
+            .Add => cty.Signature { parameters: [cty.Parameter { name: "a", ty: .Number }, cty.Parameter { name: "b", ty: .Number }] },
+            .Pack => cty.Signature { variadic: .Some(cty.Parameter { name: "items", ty: .Dynamic, allow_null: true, allow_unknown: true }) },
+            .Same => cty.Signature { parameters: [cty.Parameter { name: "v", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true, allow_marked: true }] },
+            .Fail => cty.Signature {},
+        }
+    }
+    fn return_type(f: BaseFunction, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match f {
+            .Add => .Number,
+            .Pack => .Tuple([a.type_of().to_owned() for a in args]),
+            .Same => args[0].type_of().to_owned(),
+            .Fail => .Bool,
+        }
+    }
+    fn run(f: BaseFunction, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match f {
+            .Add => args[0].add(args[1])?,
+            .Pack => cty.Value.tuple(move args),
+            .Same => args.pop() ?? cty.Value.null(.Dynamic),
+            .Fail => fail cty.CallError.failed("failed"),
+        }
+    }
+}
+
+priv fn base_functions() -> hcl.OnValues<BaseFunctions> { hcl.OnValues { set: BaseFunctions {} } }
+
+priv fn show_declared_range(r: Option<hcl.Range>) -> str {
+    let .Some(x) = r else { return "none" }
+    "${x.start.line}:${x.start.column}:${x.start.byte}-${x.end.line}:${x.end.column}:${x.end.byte}"
+}
+
+priv fn show_declared_problem(d: hcl.Diagnostic) -> str { "${d.summary}@${show_declared_range(d.subject)}@${show_declared_range(d.context)}" }
+
+priv fn joined_or_none(rows: Vec<str>) -> str { if rows.len() == 0 { "none" } else { std.text.join(rows, ";") } }
+
+/// The function inTextOrder in Go does the same.
+priv fn declared_in_text_order(d: hcl.Diagnostics) -> str {
+    let rows = [show_declared_problem(x) for x in d.items]
+    rows.sort()
+    joined_or_none(rows)
+}
+
+/// The function withCauses in Go does the same.
+priv fn with_declared_causes(items: [hcl.Diagnostic]) -> str {
+    let rows: Vec<str> = []
+    for d in items {
+        let text = show_declared_problem(d)
+        if d.causes() is .Some(all) { if all.len() > 0 { text.push("{${with_declared_causes(all)}}") } }
+        rows.push(move text)
+    }
+    joined_or_none(rows)
+}
+
+priv fn show_declared(d: DeclaredFunctions) -> str {
+    let names = d.names()
+    names.sort()
+    let rows: Vec<str> = []
+    for name in names {
+        let rules = d.signature(name) ?? cty.Signature {}
+        let text = "$name(${std.text.join([p.name.clone() for p in rules.parameters], ",")}"
+        if rules.variadic is .Some(p) { text.push(";${p.name}") }
+        rows.push("$text)")
+    }
+    joined_or_none(rows)
+}
+
+priv fn bytes_of_declared(hex: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(hex)?
+    out
+}
+
+/// Reads the functions of a body, and describes them and the rest.
+priv fn declare_from<B: hcl.AnyBody>(move body: B, block_type: str) -> (DeclaredFunctions, str) from {} {
+    let hcl.Outcome { value: Declarations { functions, rest }, diagnostics } = declared_functions(move body, block_type)
+    let left = B.just_attributes(move rest)
+    let attributes = joined_or_none(["${a.name()} ${show_declared_range(.Some(a.range()))}" for a in left.value])
+    let text = "${declared_in_text_order(diagnostics)}\t${show_declared(functions)}\t${declared_in_text_order(left.diagnostics)}\t$attributes"
+    (move functions, text)
+}
+
+priv fn declare_all(sources: str, block_type: str) -> (DeclaredFunctions, str) from {} fails { std.Malformed } {
+    let bodies: Vec<hcl.Body> = []
+    for source in sources.split(",") {
+        let start = hcl.Pos { line: 1, column: 1, byte: bodies.len() * 1000 }
+        let hcl.Outcome { value, .. } = hcl.parse_at(bytes_of_declared(source)?, "f", start)
+        bodies.push(move value)
+    }
+    if bodies.len() > 1 { return declare_from(hcl.Merged.new(move bodies), block_type) }
+    declare_from(bodies.pop() ?? { fail std.Malformed { at: 0 } }, block_type)
+}
+
+test "functions that a configuration declares agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/ext/testdata/user_functions.tsv")?
+        let variables: Map<str, cty.Value> = Map.new()
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+        }
+        let ctx = hcl.EvalContext.of(move variables)
+        let more: Map<str, cty.Value> = Map.new()
+        more.insert("base", value_of_program("n:10")?)
+        more.insert("secret", value_of_program("true mark/s")?)
+        let base = hcl.EvalContext.of(move more)
+        let (functions, _) = declare_all("", "none")?
+        let declared: u64 = 0
+        let calls: u64 = 0
+        let wrong: u64 = 0
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "declare" {
+                let (next, got) = declare_all(f[1], f[2])?
+                functions = move next
+                declared = declared + 1
+                let want = std.text.join(f[3..].to_vec(), "\t")
+                if got != want { wrong = wrong + 1; if wrong < 10 { let _ = dbg("${std.text.from_utf8_lossy(bytes_of_declared(f[1].split(",")[0])?)}\n want $want\n got  $got") } }
+            } else if f[0] == "call" {
+                let source = bytes_of_declared(f[1])?
+                let result = hcl.parse_expression(source, "e", .initial()).value.value_with(ctx, functions.with(base_functions(), .Some(base)))
+                calls = calls + 1
+                let got = with_declared_causes(result.diagnostics.items)
+                if got != f[3] || result.value != value_of_program(f[2])? { wrong = wrong + 1; if wrong < 10 { let _ = dbg("${std.text.from_utf8_lossy(source)}\n want ${f[2]} ${f[3]}\n got  ${result.value.type_of()} $got") } }
+            }
+        }
+        assert wrong == 0
+        assert (declared, calls) == (1190u64, 3706u64)
+    }
+}
+
+priv fn declared_by(source: str) -> DeclaredFunctions from {} fails { hcl.Diagnostics } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(source)
+    let Declarations { functions, .. } = declared_functions(hcl.parse(bytes, "f").get()?, "function").get()?
+    move functions
+}
+
+priv fn expression_in(text: str) -> hcl.Expression from {} fails { hcl.Diagnostics } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(text)
+    hcl.parse_expression(bytes, "e", .initial()).get()?
+}
+
+priv fn whole_number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+/// Evaluates with the declared functions and the base ones.
+priv fn result_with(functions: DeclaredFunctions, text: str) -> hcl.Outcome<cty.Value> from {} fails { hcl.Diagnostics } { expression_in(text)?.value_with(hcl.EvalContext.new(), functions.with(base_functions(), .None)) }
+
+test "a declared function calls itself, other declared ones and those of the caller" {
+    // A conditional evaluates both of its results, so a `for` over an empty tuple
+    // ends the calls here.
+    let functions = declared_by("""
+        function "sum_to" {
+          params = [n]
+          result = [for all in [[for x in n > 0 ? [n - 1] : [] : sum_to(x)]] : add(n, all == [] ? 0 : all[0])][0]
+        }
+        function "even" {
+          params = [n]
+          result = [for all in [[for x in n > 0 ? [n - 1] : [] : odd(x)]] : all == [] ? true : all[0]][0]
+        }
+        function "odd" {
+          params = [n]
+          result = [for all in [[for x in n > 0 ? [n - 1] : [] : even(x)]] : all == [] ? false : all[0]][0]
+        }
+        """)?
+    assert functions.names() == ["sum_to", "even", "odd"]
+    assert functions.signature("sum") is .None
+    assert result_with(functions, "sum_to(100)")?.get()? == whole_number(5050)
+    assert result_with(functions, "[even(10), even(7), odd(7)]")?.get()? == cty.Value.tuple([cty.Value.bool(true), cty.Value.bool(false), cty.Value.bool(true)])
+}
+
+test "a declared function that calls itself without end gives one error" {
+    let functions = declared_by("function \"f\" {\n params = [x]\n result = f(x) + f(x)\n}\n")?
+    let found = result_with(functions, "1 + f(1)")?.diagnostics.items
+    assert [d.summary.clone() for d in found] == ["Too many active function calls"]
+}
+
+test "a function that is declared around others is not visible in them" {
+    let outer = declared_by("function \"f\" {\n params = []\n result = [\"outer\", v]\n}\nfunction \"g\" {\n params = []\n result = f()\n}\n")?
+    let inner = declared_by("function \"pad\" {\n params = []\n result = 0\n}\nfunction \"h\" {\n params = []\n result = [f(), g(), h2(), v]\n}\nfunction \"h2\" {\n params = []\n result = w\n}\nfunction \"f\" {\n params = []\n result = \"inner\"\n}\n")?
+    let first: Map<str, cty.Value> = Map.new()
+    first.insert("v", whole_number(1))
+    let second: Map<str, cty.Value> = Map.new()
+    second.insert("v", whole_number(2))
+    second.insert("w", whole_number(3))
+    let first_context = hcl.EvalContext.of(move first)
+    let second_context = hcl.EvalContext.of(move second)
+    // The last ones see the first ones.
+    let all = inner.with(outer.with(base_functions(), .Some(first_context)), .Some(second_context))
+    let from_outer = cty.Value.tuple([cty.Value.string("outer"), whole_number(1)])
+    assert expression_in("h()")?.value_with(hcl.EvalContext.new(), all).get()? == cty.Value.tuple([cty.Value.string("inner"), from_outer.clone(), whole_number(3), whole_number(2)])
+    assert expression_in("[f(), g()]")?.value_with(hcl.EvalContext.new(), all).get()? == cty.Value.tuple([cty.Value.string("inner"), move from_outer])
+    let other = outer.with(inner.with(base_functions(), .Some(second_context)), .Some(first_context))
+    let found = expression_in("h()")?.value_with(hcl.EvalContext.new(), other).diagnostics
+    assert found.items[0].first_cause().detail == "There is no function with the name \"g\". Did you mean \"f\"?"
+}
+
+test "an error suggests the name of a declared function" {
+    let functions = declared_by("function \"greeting\" {\n params = []\n result = pak(1)\n}\n")?
+    assert result_with(functions, "greetin()")?.diagnostics.items[0].detail == "There is no function with the name \"greetin\". Did you mean \"greeting\"?"
+    assert result_with(functions, "greeting()")?.diagnostics.items[0].first_cause().detail == "There is no function with the name \"pak\". Did you mean \"pack\"?"
+}
+
+test "errors in declarations come in the order of the source" {
+    let body = hcl.parse(b"function \"a\" {\n params = [1]\n result = 1\n}\nfunction \"b\" {\n params = []\n result = 1\n}\nfunction \"c\" {\n params = []\n variadic_param = 2\n result = 1\n}\nfunction \"d\" {\n}\n", "f").get()?
+    let hcl.Outcome { value: Declarations { functions, .. }, diagnostics } = declared_functions(move body, "function")
+    assert ["$d" for d in diagnostics.items] == [
+        "f:2,12-13: Invalid param element; The name of a parameter must be an identifier.",
+        "f:11,19-20: Invalid variadic_param; The name of the variadic parameter must be an identifier.",
+        "f:14,14-14: Missing required argument; The argument \"params\" is required, but it has no definition here.",
+        "f:14,14-14: Missing required argument; The argument \"result\" is required, but it has no definition here.",
+    ]
+    assert functions.names() == ["b"]
+}
+
+test "no diagnostic shows a marked argument, also if two parameters have one name" {
+    let functions = declared_by("""
+        function "both" {
+          params = [a, a]
+          result = a + true
+        }
+        function "rest" {
+          params         = [a]
+          variadic_param = a
+          result         = a[0] + true
+        }
+        """)?
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("secret", cty.Value.string("password").with_mark("m"))
+    let ctx = hcl.EvalContext.of(move variables)
+    for text in ["both(1, secret)", "both(secret, secret)", "rest(1, secret)"] {
+        let found = expression_in(text)?.value_with(ctx, functions.with(base_functions(), .None)).diagnostics
+        assert found.items.len() == 1
+        let evaluated = found.items[0].first_cause().evaluated.clone() ?? { fail cty.Error.Null }
+        assert evaluated.variables.len() == 1
+        assert evaluated.variables[0].value == .Marked
+    }
+}

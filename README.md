@@ -195,6 +195,21 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - There is one type for a parameter that takes an expression, `hcl.expression_type()`. Go has the types `ExpressionType` and `ExpressionClosureType`. A function here can read or evaluate the expression only during the call. A capsule type has no decoder of its own, so the function itself reads the expression.
 - `as_call` also says if `...` is after the last argument.
 
+### Type expressions
+
+- The names of attributes are in NFC, also in the default values. In Go, the defaults keep the name from the source. A value then gets no default for an attribute whose name is not in NFC.
+- `cty.Defaults` and `cty.TypeBuilder` are in `cty`. A program that makes defaults itself uses the builder, which converts each default value to its type. In Go, a program fills the struct `Defaults` with any values.
+- A default value can have marks if a program gives it. Go panics when such defaults apply.
+- `hcl.ext.type_text` gives the name of a capsule type. `TypeString` panics in Go. In both, the text does not say which attributes are optional.
+- If default values contain elements with defaults of their own at many levels, such as `[{}, {}]`, the result can double with each level. This is the same in Go.
+- A value that stands for a type is a capsule with a number, from the table `hcl.ext.TypeValues` of the caller. Two such values are equal if their types are, with their optional attributes.
+
+### `try`, `can` and `convert`
+
+- `hcl.ext.WithFunctions` adds the functions to those of a caller, which chooses their names. In Go, they are values of the type `function.Function`.
+- If the type in a call of `convert` has an error, only the errors of the type are in the result. If the value has errors too, only those of the value are. Go gives both.
+- `try` and `can` look at each part of a result to find something unknown. If each of many nested calls adds a level to the value, the time grows with the square of the number of calls, as for all functions.
+
 ### Templates
 
 - If a template in a template is an element of a tuple or an object, each level copies the text below it, as in Go.

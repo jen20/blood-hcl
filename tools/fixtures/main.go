@@ -3,8 +3,8 @@
 //
 //	nix develop .#fixtures -c go -C tools/fixtures run . ../../cty/testdata
 //
-// With the flag -nfc it writes the tables for Unicode normalization and their
-// test data instead. It downloads the test data from unicode.org.
+// With the flag -nfc it writes the tables for Unicode characters and the test
+// data for normalization instead. It downloads the test data from unicode.org.
 //
 // With the flag -hcl it writes the tables and the results of HCL instead, for
 // the directory ../../hcl/testdata.
@@ -54,6 +54,7 @@ func main() {
 		"containers.tsv":     containers,
 		"conversions.tsv":    conversions,
 		"functions.tsv":      functions,
+		"integers.tsv":       integers,
 		"marks.tsv":          valueMarks,
 		"numbers.tsv":        numbers,
 		"operations.tsv":     operations,

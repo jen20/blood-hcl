@@ -1,0 +1,621 @@
+/// Reads a pattern in the syntax of the Go package `regexp`, and writes it in the
+/// syntax of the Blood package `regex`.
+///
+/// The two are close, but a few patterns mean something else, such as `\d` and
+/// `[a&&b]`. So this reads each part as Go does, and writes only parts that have
+/// one meaning: characters, sets of characters, groups, `|`, repeats and the tests
+/// for a place. It knows the flags itself, so the new pattern needs none.
+namespace cty.stdlib
+
+/// Why a pattern has no meaning: the message of Go and the part that it is about.
+priv struct PatternError { reason: str, part: str }
+
+/// A pattern for the package `regex`.
+priv struct Translation {
+    text: str,
+    /// The name of each group of the pattern, or an empty text.
+    names: Vec<str>,
+    /// The number of each of these groups in the new pattern, which can have more.
+    places: Vec<u64>,
+}
+
+/// The longest pattern that the package `regex` reads.
+priv const PATTERN_LIMIT: u64 = 1048576
+
+/// The most copies that repeats in repeats can make.
+priv const REPEAT_LIMIT: u64 = 1000
+
+/// What the letters in `(?i)` change.
+@derive(Copy)
+priv struct PatternFlags { fold: bool = false, lines: bool = false, dot_newline: bool = false, lazy: bool = false }
+
+/// One thing that a repeat can follow.
+@derive(Copy)
+priv struct Term {
+    /// The place in [[Translator.openings]] at its start.
+    opening: u64,
+    form: TermForm,
+    /// How often the repeats in it copy the innermost thing.
+    copies: u64,
+    /// Whether it can match without a character.
+    nullable: bool,
+    /// Whether it is a group that captures its text.
+    captures: bool = false,
+}
+
+/// What [[Group]] has before its first term.
+priv const NO_TERM: Term = Term { opening: 0, form: .Empty, copies: 1, nullable: true }
+
+@derive(Copy, Eq)
+priv enum TermForm {
+    /// It has no text, so a repeat of it has none too.
+    Empty,
+    /// A repeat applies to all of it.
+    Whole,
+    /// It needs parentheses before a repeat.
+    Bare,
+}
+
+/// A place in the new text where parentheses can begin.
+@derive(Copy)
+priv struct Opening {
+    at: u64,
+    /// Whether the text here is the parenthesis of a group in the pattern.
+    captures: bool = false,
+    /// The outermost of the added parentheses.
+    outer: Option<u64> = .None,
+}
+
+/// A parenthesis that the translation adds.
+@derive(Copy)
+priv struct Wrap {
+    captures: bool,
+    /// The next one at the same place.
+    inner: Option<u64>,
+}
+
+/// An open group, or the whole pattern.
+@derive(Copy)
+priv struct Group {
+    /// The flags after its end.
+    flags: PatternFlags,
+    captures: bool,
+    opening: u64,
+    /// Whether it has a `|`.
+    choice: bool = false,
+    /// Whether a part before the last `|` can match without a character.
+    choice_nullable: bool = false,
+    /// The number of terms after the last `|`.
+    terms: u64 = 0,
+    /// The last of them. The next two fields are about the terms before it,
+    /// because a repeat can still change this one.
+    last: Term = NO_TERM,
+    nullable: bool = true,
+    copies: u64 = 1,
+}
+
+/// Adds the last term to what the group knows about the terms before it.
+priv fn close_term(g: Group) -> Group {
+    Group { nullable: g.nullable && g.last.nullable, copies: std.num.max(g.copies, g.last.copies), last: NO_TERM, ..g }
+}
+
+priv struct Translator {
+    src: str,
+    at: u64,
+    flags: PatternFlags,
+    out: str,
+    /// The added parentheses go in only at the end, because the code finds out late
+    /// which terms need them.
+    openings: Vec<Opening>,
+    wraps: Vec<Wrap>,
+    groups: Vec<Group>,
+    names: Vec<str>,
+    /// Whether a search found no `:]` in the rest of the pattern. Without this, a
+    /// pattern with many `[:` would need a search for each one.
+    no_posix_end: bool = false,
+}
+
+priv fn translate(src: str) -> Translation from {} fails { PatternError } {
+    let whole = Group { flags: PatternFlags {}, captures: false, opening: 0 }
+    let t = Translator { src: src[..].clone(), at: 0, flags: PatternFlags {}, out: "", openings: [Opening { at: 0 }], wraps: [], groups: [whole], names: [] }
+    // The start of the repeat just before, because Go refuses `a**`.
+    let repeat: Option<u64> = .None
+    while t.at < t.src.len() {
+        let start = t.at
+        if t.read_repeat(repeat)? { repeat = .Some(start) } else { t.read_term()?; repeat = .None }
+        if t.out.len() > PATTERN_LIMIT { fail t.error_about("expression too large", 0, t.src.len()) }
+    }
+    if t.groups.len() > 1 { fail t.error_about("missing closing )", 0, t.src.len()) }
+    t.finish()?
+}
+
+/// Puts the added parentheses in the text.
+priv fn Translator.finish(move t: Translator) -> Translation from {} fails { PatternError } {
+    let text = ""
+    let places: Vec<u64> = []
+    let captures: u64 = 0
+    for i in 0..t.openings.len() {
+        let o = t.openings[i]
+        let next = o.outer
+        while next is .Some(at) {
+            let w = t.wraps[at]
+            text.push(if w.captures { "(" } else { "(?:" })
+            if w.captures { captures = captures + 1 }
+            next = w.inner
+        }
+        if o.captures {
+            captures = captures + 1
+            places.push(captures)
+        }
+        let end = if i + 1 < t.openings.len() { t.openings[i + 1].at } else { t.out.len() }
+        text.push(t.out[o.at..end])
+    }
+    if text.len() > PATTERN_LIMIT { fail t.error_about("expression too large", 0, t.src.len()) }
+    let Translator { names, .. } = move t
+    Translation { text: move text, names: move names, places: move places }
+}
+
+priv fn Translator.error_about(t: Translator, reason: str, from: u64, to: u64) -> PatternError from {} {
+    PatternError { reason: reason.clone(), part: t.src[from..to].clone() }
+}
+
+/// The byte at a place, or 0 after the end. A pattern can also have a 0, but no
+/// part of the syntax does.
+priv fn Translator.byte(t: Translator, at: u64) -> u8 { if at < t.src.len() { t.src.byte(at) } else { 0 } }
+
+/// Takes the next character. After the end, it gives `U+FFFD` as Go does.
+priv fn Translator.next_char(mut t: Translator) -> u32 {
+    if t.at >= t.src.len() { return 0xFFFD }
+    let d = std.text.decode_char(t.src, t.at)
+    t.at = t.at + d.len
+    d.c
+}
+
+priv fn Translator.has(t: Translator, at: u64, text: str) -> bool { std.text.matches_at(t.src, at, text) }
+
+/// Adds a term that starts at the end of the text. The caller writes the text.
+priv fn Translator.add_term(mut t: Translator, form: TermForm, nullable: bool) {
+    t.openings.push(Opening { at: t.out.len() })
+    t.keep_term(Term { opening: t.openings.len() - 1, form, copies: 1, nullable })
+}
+
+priv fn Translator.keep_term(mut t: Translator, term: Term) {
+    let last = t.groups.len() - 1
+    let g = close_term(t.groups[last])
+    t.groups[last] = Group { terms: g.terms + 1, last: term, ..g }
+}
+
+/// Reads one part that is not a repeat.
+priv fn Translator.read_term(mut t: Translator) fails { PatternError } {
+    let c = t.next_char()
+    match c {
+        '(' => t.open_group()?,
+        ')' => t.close_group()?,
+        '|' => {
+            t.out.push("|")
+            let last = t.groups.len() - 1
+            let g = close_term(t.groups[last])
+            t.groups[last] = Group { choice: true, choice_nullable: g.choice_nullable || g.nullable, terms: 0, nullable: true, ..g }
+        },
+        '^' => t.add_test(if t.flags.lines { "(?m:^)" } else { "\\A" }),
+        '$' => t.add_test(if t.flags.lines { "(?m:$$)" } else { "\\z" }),
+        '.' => if t.flags.dot_newline { t.add_set([CharRange { lo: 0, hi: LAST_CHAR }]) } else {
+            t.add_term(.Whole, false)
+            t.out.push(".")
+        },
+        '[' => { let set = t.read_set()?; t.add_set(move set) },
+        '\\' => t.read_escape()?,
+        _ => t.add_char(c),
+    }
+}
+
+priv fn Translator.add_test(mut t: Translator, text: str) {
+    t.add_term(.Bare, true)
+    t.out.push(text)
+}
+
+priv fn Translator.add_char(mut t: Translator, c: u32) {
+    let set: Vec<CharRange> = [CharRange { lo: c, hi: c }]
+    if t.flags.fold { add_folds(mut set) }
+    t.add_set(move set)
+}
+
+/// Adds a term for a character in the set. The ranges must be clean.
+priv fn Translator.add_set(mut t: Translator, move set: Vec<CharRange>) {
+    t.add_term(.Whole, false)
+    push_set(mut t.out, set)
+}
+
+priv fn push_set(mut out: str, set: [CharRange]) {
+    if set.len() == 1 && set[0].lo == set[0].hi && !is_surrogate(set[0].lo) { push_set_char(mut out, set[0].lo); return }
+    out.push("[")
+    let empty = true
+    for r in set {
+        // A string has no surrogates, and `regex` does not accept them.
+        let lo = if is_surrogate(r.lo) { 0xE000 } else { r.lo }
+        let hi = if is_surrogate(r.hi) { 0xD7FF } else { r.hi }
+        if lo > hi { continue }
+        empty = false
+        push_set_char(mut out, lo)
+        if hi == lo { continue }
+        out.push("-")
+        push_set_char(mut out, hi)
+    }
+    // A set without characters never matches.
+    out.push(if empty { "^\\x{0}-\\x{10FFFF}]" } else { "]" })
+}
+
+priv fn is_surrogate(c: u32) -> bool { c >= 0xD800 && c <= 0xDFFF }
+
+/// Writes a character so that it has no special meaning in a set or outside one.
+priv fn push_set_char(mut out: str, c: u32) {
+    if c >= 0xA0 || is_letter_or_digit(c) { std.text.push_scalar(mut out, c); return }
+    out.push("\\x{")
+    std.text.push_hex_u64(mut out, c.to_u64(), 1)
+    out.push("}")
+}
+
+priv fn is_letter_or_digit(c: u32) -> bool { c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+
+/// Reads what is after a `(`: the start of a group, or flags.
+priv fn Translator.open_group(mut t: Translator) fails { PatternError } {
+    if t.byte(t.at) != '?' { t.start_capture(""); return }
+    let start = t.at - 1
+    let left = t.src.len() - start
+    if left > 4 && t.has(start, "(?P<") || left > 3 && t.has(start, "(?<") {
+        let from = if t.byte(start + 2) == '<' { start + 3 } else { start + 4 }
+        let end = t.src.find_from(">", start) ?? { fail t.error_about("invalid named capture", start, t.src.len()) }
+        let name = if end > from { t.src[from..end].clone() } else { "" }
+        if !is_group_name(name) { fail t.error_about("invalid named capture", start, end + 1) }
+        t.at = end + 1
+        t.start_capture(name)
+        return
+    }
+    t.at = t.at + 1
+    t.read_flags(start)?
+}
+
+priv fn is_group_name(name: str) -> bool {
+    for c in name.chars() { if c != '_' && !is_letter_or_digit(c) { return false } }
+    name.len() > 0
+}
+
+priv fn Translator.start_capture(mut t: Translator, name: str) {
+    t.names.push(name.clone())
+    t.openings.push(Opening { at: t.out.len(), captures: true })
+    t.groups.push(Group { flags: t.flags, captures: true, opening: t.openings.len() - 1 })
+    t.out.push("(")
+}
+
+/// Reads the letters of `(?i)` or `(?i:`. `start` is the place of the `(`.
+priv fn Translator.read_flags(mut t: Translator, start: u64) fails { PatternError } {
+    let flags = t.flags
+    let on = true
+    // Whether there is a letter after the `-`.
+    let seen = false
+    while t.at < t.src.len() {
+        let c = t.next_char()
+        match c {
+            'i' => { flags.fold = on; seen = true },
+            'm' => { flags.lines = on; seen = true },
+            's' => { flags.dot_newline = on; seen = true },
+            'U' => { flags.lazy = on; seen = true },
+            '-' => {
+                if !on { break }
+                on = false
+                seen = false
+            },
+            ':' | ')' => {
+                if !on && !seen { break }
+                if c == ':' {
+                    t.openings.push(Opening { at: t.out.len() })
+                    t.groups.push(Group { flags: t.flags, captures: false, opening: t.openings.len() - 1 })
+                }
+                t.flags = flags
+                return
+            },
+            _ => break,
+        }
+    }
+    fail t.error_about("invalid or unsupported Perl syntax", start, t.at)
+}
+
+/// Ends a group after its `)`.
+priv fn Translator.close_group(mut t: Translator) fails { PatternError } {
+    if t.groups.len() == 1 { fail t.error_about("unexpected )", 0, t.src.len()) }
+    let g = t.groups.pop() ?? { return }
+    t.flags = g.flags
+    let all = close_term(g)
+    let whole = Term { opening: g.opening, form: .Whole, copies: all.copies, nullable: g.choice_nullable || all.nullable }
+    if g.captures {
+        t.out.push(")")
+        t.keep_term(Term { captures: true, ..whole })
+    } else if g.choice {
+        t.keep_term(t.wrap(whole, false))
+    } else if g.terms == 1 {
+        // Parentheses around one term change nothing. So a deep pattern such as
+        // `(?:(?:a))` does not need deep groups.
+        t.keep_term(g.last)
+    } else {
+        t.keep_term(Term { form: if g.terms == 0 { .Empty } else { .Bare }, ..whole })
+    }
+}
+
+/// Puts parentheses around a term that ends at the end of the text.
+priv fn Translator.wrap(mut t: Translator, term: Term, captures: bool) -> Term {
+    let o = t.openings[term.opening]
+    t.wraps.push(Wrap { captures, inner: o.outer })
+    t.openings[term.opening] = Opening { outer: .Some(t.wraps.len() - 1), ..o }
+    t.out.push(")")
+    Term { form: .Whole, captures, ..term }
+}
+
+/// The limits of a repeat. Without `most`, it has no end.
+@derive(Copy)
+priv struct Counts { least: u64, most: Option<u64> }
+
+/// Reads a repeat such as `*?` or `{2,3}`, if there is one here. `before` is the
+/// start of the repeat just before it.
+priv fn Translator.read_repeat(mut t: Translator, before: Option<u64>) -> bool fails { PatternError } {
+    let start = t.at
+    let counts = match t.byte(start) {
+        '*' => { t.at = start + 1; Counts { least: 0, most: .None } },
+        '+' => { t.at = start + 1; Counts { least: 1, most: .None } },
+        '?' => { t.at = start + 1; Counts { least: 0, most: .Some(1) } },
+        '{' => t.read_counts()? ?? { return false },
+        _ => return false,
+    }
+    let lazy = t.flags.lazy
+    if t.byte(t.at) == '?' { t.at = t.at + 1; lazy = !lazy }
+    if before is .Some(from) { fail t.error_about("invalid nested repetition operator", from, t.at) }
+    let last = t.groups.len() - 1
+    let g = t.groups[last]
+    if g.terms == 0 { fail t.error_about("missing argument to repetition operator", start, t.at) }
+    let copies = if t.src.byte(start) == '{' { t.copies_after(counts, g.last.copies, start)? } else { g.last.copies }
+    g.last = t.repeat_term(g.last, counts, lazy)
+    g.last.copies = copies
+    t.groups[last] = g
+    true
+}
+
+/// Reads `{2}`, `{2,}` or `{2,3}`. Any other text with a `{` is not a repeat.
+priv fn Translator.read_counts(mut t: Translator) -> Option<Counts> fails { PatternError } {
+    let start = t.at
+    let (least, after) = t.read_count(start + 1) ?? { return .None }
+    let most: Option<u64> = .Some(least)
+    if t.byte(after) == ',' {
+        after = after + 1
+        if t.byte(after) == '}' { most = .None } else {
+            let (n, end) = t.read_count(after) ?? { return .None }
+            most = .Some(n)
+            after = end
+        }
+    }
+    if t.byte(after) != '}' { return .None }
+    t.at = after + 1
+    let highest = most ?? least
+    if least > REPEAT_LIMIT || highest > REPEAT_LIMIT || least > highest { fail t.error_about("invalid repeat count", start, t.at) }
+    .Some(Counts { least, most })
+}
+
+/// The number at a place, which is too high if it is above the limit, and the
+/// place after it. It can have no zero at its start.
+priv fn Translator.read_count(t: Translator, from: u64) -> Option<(u64, u64)> {
+    let n: u64 = 0
+    let at = from
+    while t.byte(at) >= '0' && t.byte(at) <= '9' {
+        n = std.num.min(n * 10 + (t.byte(at) - '0').to_u64(), REPEAT_LIMIT + 1)
+        at = at + 1
+    }
+    if at == from || t.byte(from) == '0' && at > from + 1 { return .None }
+    .Some((n, at))
+}
+
+/// How often a repeat with counts copies the innermost thing in its term.
+priv fn Translator.copies_after(t: Translator, counts: Counts, inner: u64, start: u64) -> u64 fails { PatternError } {
+    if counts.most == .Some(0) { return 1 }
+    let all = std.num.max(counts.most ?? counts.least, 1) * inner
+    if all > REPEAT_LIMIT && (counts.least >= 2 || (counts.most ?? 0) >= 2) { fail t.error_about("invalid repeat count", start, t.at) }
+    all
+}
+
+/// Writes a repeat after a term.
+priv fn Translator.repeat_term(mut t: Translator, term: Term, counts: Counts, lazy: bool) -> Term {
+    if term.form == .Empty || counts.least == 1 && counts.most == .Some(1) { return term }
+    let end = if lazy { "?" } else { "" }
+    if counts.most.is_none() && term.nullable { return t.repeat_nullable(term, counts.least, end) }
+    let whole = if term.form == .Bare { t.wrap(term, false) } else { term }
+    t.out.push(match counts {
+        Counts { least: 0, most: .None } => "*",
+        Counts { least: 1, most: .None } => "+",
+        Counts { least: 0, most: .Some(1) } => "?",
+        Counts { least, most: .None } => "{$least,}",
+        Counts { least, most: .Some(most) } => if least == most { "{$most}" } else { "{$least,$most}" },
+    })
+    t.out.push(end)
+    Term { form: .Bare, captures: false, nullable: whole.nullable || counts.least == 0, ..whole }
+}
+
+/// Writes a repeat without an end after a term that can match without a character.
+///
+/// If such a match is not the last choice of the term, as in `(?:b?|a)*`, the two
+/// packages differ. Go refuses a second match without a character at the same
+/// place, and tries the next choice. `regex` leaves the repeat. But if the term is
+/// a group that captures, `regex` comes to the end of the group a second time, and
+/// also refuses this. So the term becomes such a group.
+///
+/// Go repeats the term `x*` as `(?:x+)?` if `x` can match without a character.
+priv fn Translator.repeat_nullable(mut t: Translator, term: Term, least: u64, end: str) -> Term {
+    let whole = if term.captures { term } else { t.wrap(term, true) }
+    t.out.push(if least <= 1 { "+" } else { "{$least,}" })
+    t.out.push(end)
+    if least == 0 {
+        let _ = t.wrap(whole, false)
+        t.out.push("?")
+        t.out.push(end)
+    }
+    Term { form: .Bare, captures: false, ..whole }
+}
+
+/// Reads what is after a backslash outside a set.
+priv fn Translator.read_escape(mut t: Translator) fails { PatternError } {
+    let start = t.at - 1
+    match t.byte(t.at) {
+        'A' => { t.at = t.at + 1; t.add_test("\\A"); return },
+        'z' => { t.at = t.at + 1; t.add_test("\\z"); return },
+        'b' => { t.at = t.at + 1; t.add_test("(?-u:\\b)"); return },
+        'B' => { t.at = t.at + 1; t.add_test("(?-u:\\B)"); return },
+        'C' => fail t.error_about("invalid escape sequence", start, start + 2),
+        'Q' => {
+            t.at = t.at + 1
+            let end = t.src.find_from("\\E", t.at) ?? t.src.len()
+            while t.at < end { let c = t.next_char(); t.add_char(c) }
+            t.at = std.num.min(end + 2, t.src.len())
+            return
+        },
+        _ => {},
+    }
+    t.at = start
+    if t.read_named_set()? is .Some(set) { t.add_set(copy_ranges(set)); return }
+    let c = t.read_escaped_char()?
+    t.add_char(c)
+}
+
+/// Reads `\d`, `\pL` or similar, if there is one here. The ranges are clean.
+priv fn Translator.read_named_set(mut t: Translator) -> Option<Vec<CharRange>> from {} fails { PatternError } {
+    let start = t.at
+    if t.byte(start) != '\\' { return .None }
+    let letter = t.byte(start + 1)
+    if letter == 'p' || letter == 'P' { return .Some(t.read_unicode_set()?) }
+    let set = perl_class(letter | 32) ?? { return .None }
+    t.at = start + 2
+    if t.flags.fold { add_folds(mut set) }
+    // The letters of the negative sets are in upper case.
+    .Some(if letter < 'a' { negate_ranges(set) } else { move set })
+}
+
+/// Reads `\pL`, `\p{Greek}` or `\p{^Greek}`.
+priv fn Translator.read_unicode_set(mut t: Translator) -> Vec<CharRange> from {} fails { PatternError } {
+    let start = t.at
+    let negative = t.byte(start + 1) == 'P'
+    t.at = start + 2
+    let from = t.at
+    let end = t.at
+    if t.next_char() == '{' {
+        from = from + 1
+        end = t.src.find_from("}", start) ?? { fail t.error_about("invalid character class range", start, t.src.len()) }
+        t.at = end + 1
+    } else { end = t.at }
+    if from < end && t.byte(from) == '^' { negative = !negative; from = from + 1 }
+    let set = unicode_class(t.src[from..end], t.flags.fold) ?? { fail t.error_about("invalid character class range", start, t.at) }
+    if negative { negate_ranges(set) } else { set }
+}
+
+/// Reads an escape for one character. The place is that of the backslash.
+priv fn Translator.read_escaped_char(mut t: Translator) -> u32 fails { PatternError } {
+    let start = t.at
+    if start + 1 >= t.src.len() { fail PatternError { reason: "trailing backslash at end of expression", part: "" } }
+    t.at = start + 1
+    let c = t.next_char()
+    match c {
+        'a' => return 7,
+        'f' => return 12,
+        'n' => return 10,
+        'r' => return 13,
+        't' => return 9,
+        'v' => return 11,
+        'x' => if t.read_hex_char() is .Some(found) { return found },
+        _ if c >= '0' && c <= '7' => {
+            // One digit that is not 0 is a reference to a group, which Go does not have.
+            if c == '0' || is_octal(t.byte(t.at)) {
+                let n = c - '0'
+                for _ in 0..2 {
+                    if !is_octal(t.byte(t.at)) { break }
+                    n = n * 8 + (t.byte(t.at) - '0').to_u32()
+                    t.at = t.at + 1
+                }
+                return n
+            }
+        },
+        _ => if c < 0x80 && !is_letter_or_digit(c) { return c },
+    }
+    fail t.error_about("invalid escape sequence", start, t.at)
+}
+
+priv fn is_octal(b: u8) -> bool { b >= '0' && b <= '7' }
+
+/// Reads the digits after `\x`: two, or any number of them between braces.
+priv fn Translator.read_hex_char(mut t: Translator) -> Option<u32> {
+    if t.at >= t.src.len() { return .None }
+    let c = t.next_char()
+    if c != '{' {
+        let second = t.next_char()
+        return .Some((hex_digit(c) ?? { return .None }) * 16 + (hex_digit(second) ?? { return .None }))
+    }
+    let n: u32 = 0
+    let first = t.at
+    while t.at < t.src.len() {
+        c = t.next_char()
+        if c == '}' { return if t.at > first + 1 { .Some(n) } else { .None } }
+        n = n * 16 + (hex_digit(c) ?? { return .None })
+        if n > LAST_CHAR { return .None }
+    }
+    .None
+}
+
+priv fn hex_digit(c: u32) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Reads a set after its `[`. The ranges are clean.
+priv fn Translator.read_set(mut t: Translator) -> Vec<CharRange> from {} fails { PatternError } {
+    let start = t.at - 1
+    let negative = t.byte(t.at) == '^'
+    if negative { t.at = t.at + 1 }
+    let set: Vec<CharRange> = []
+    let first = t.at
+    // A `]` at the start is a character of the set.
+    while t.at == first || t.byte(t.at) != ']' {
+        if set.len() > PATTERN_LIMIT { fail t.error_about("expression too large", 0, t.src.len()) }
+        if t.read_posix_set()? is .Some(more) { for r in more { set.push(r) }; continue }
+        if t.read_named_set()? is .Some(more) { for r in more { set.push(r) }; continue }
+        let from = t.at
+        let lo = t.read_set_char(start)?
+        let hi = lo
+        // A `-` at the end is a character of the set.
+        if t.byte(t.at) == '-' && t.at + 1 < t.src.len() && t.byte(t.at + 1) != ']' {
+            t.at = t.at + 1
+            hi = t.read_set_char(start)?
+            if hi < lo { fail t.error_about("invalid character class range", from, t.at) }
+        }
+        if !t.flags.fold { set.push(CharRange { lo, hi }); continue }
+        let folded: Vec<CharRange> = [CharRange { lo, hi }]
+        add_folds(mut folded)
+        for r in folded { set.push(r) }
+    }
+    t.at = t.at + 1
+    clean_ranges(mut set)
+    if negative { negate_ranges(set) } else { set }
+}
+
+/// Reads one character of the set that starts at `start`.
+priv fn Translator.read_set_char(mut t: Translator, start: u64) -> u32 fails { PatternError } {
+    if t.at >= t.src.len() { fail t.error_about("missing closing ]", start, t.src.len()) }
+    if t.byte(t.at) == '\\' { return t.read_escaped_char()? }
+    t.next_char()
+}
+
+/// Reads `[:alpha:]` or `[:^alpha:]` in a set, if there is one here.
+priv fn Translator.read_posix_set(mut t: Translator) -> Option<Vec<CharRange>> from {} fails { PatternError } {
+    let start = t.at
+    if t.no_posix_end || !t.has(start, "[:") { return .None }
+    let end = t.src.find_from(":]", start + 2) ?? { t.no_posix_end = true; return .None }
+    let negative = t.byte(start + 2) == '^'
+    let set = posix_class(t.src[if negative { start + 3 } else { start + 2 }..end]) ?? { fail t.error_about("invalid character class range", start, end + 2) }
+    t.at = end + 2
+    if t.flags.fold { add_folds(mut set) }
+    .Some(if negative { negate_ranges(set) } else { move set })
+}

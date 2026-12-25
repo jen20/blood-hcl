@@ -123,3 +123,23 @@ test "errors in the value hide errors in the type of convert" {
     assert found.items.len() == 1
     assert found.items[0].summary == "Unknown variable"
 }
+
+test "no error shows the contents of a marked value" {
+    let one = cty.Value.number(cty.Number.from_i64(1))
+    let inner = cty.Value.object([("hunter2", cty.Value.tuple([one.clone()]))])
+    let variables: Map<str, cty.Value> = Map.new()
+    variables.insert("outer", inner.clone().with_mark("m"))
+    variables.insert("deep", cty.Value.object([("hunter2", cty.Value.tuple([one.with_mark("m")]))]))
+    variables.insert("text", cty.Value.string("hunter2").with_mark("m"))
+    let ctx = hcl.EvalContext.of(move variables)
+    let sources: [[u8]; 7] = [b"convert(outer, map(string))", b"convert(deep, map(string))", b"convert(text, number)", b"convert(text, bool)", b"try(convert(outer, map(string)), convert(text, number))", b"convert(text, hunter)", b"try(outer.nope, text.nope)"]
+    for src in sources {
+        let found = hcl.parse_expression(src, "f", .initial()).value.value_with(ctx, all_functions()).diagnostics
+        assert found.has_errors()
+        let work: Vec<hcl.Diagnostic> = found.items.clone()
+        while (try work.pop()) is .Ok(d) {
+            assert !"$d".contains("hunter2")
+            if d.causes() is .Some(causes) { for c in causes { work.push(c.clone()) } }
+        }
+    }
+}

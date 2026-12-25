@@ -9,6 +9,7 @@ hcl.plan_for
 hcl.plan_blocks
   They make the plan of a struct that derives hcl.Decode, and call themselves for
   the types of its fields, but only once for each type of the program.
+depth.ext_dynamic_blocks.Decode_for_
 depth.hcl_decode.Decode_for_
 depth.hcl_file.Decode_for_
 fuzz.Decode_for_

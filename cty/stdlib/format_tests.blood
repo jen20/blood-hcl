@@ -1,0 +1,67 @@
+namespace cty.stdlib
+
+test "format and formatlist match go-cty" { provide { std.sys.Host } { compare_rows(FormatFunctions {}, "format.tsv", 7600)? } }
+
+/// The text that a call gives, or the text of its error.
+priv fn text_or_error(r: Result<cty.Value, cty.CallError>) -> str {
+    match r { .Ok(v) => (v.as_str() ?? "not a text").to_owned(), .Err(e) => "$e" }
+}
+
+priv fn formatted_text(text: str, move args: Vec<cty.Value>) -> str { text_or_error(try format(cty.Value.string(text), move args)) }
+
+priv fn number_of(text: str) -> cty.Value { cty.Value.number(cty.Number.parse(text) ?? cty.Number.zero()) }
+
+test "a very large width gives a result or an error" {
+    let word = cty.Value.string("a")
+    assert formatted_text("%10000000s", [word.clone()]).len() == 10000000
+    assert formatted_text("%10000000d", [number_of("1")]).len() == 10000000
+    assert formatted_text("%.10000000f", [number_of("0.1")]).len() == 10000002
+    let too_large = "the result is too large"
+    assert formatted_text("%1073741825s", [word.clone()]) == too_large
+    assert formatted_text("%9223372036854775807s", [word.clone()]) == too_large
+    assert formatted_text("%-9223372036854775807q", [word.clone()]) == too_large
+    assert formatted_text("%9223372036854775807v", [number_of("1")]) == too_large
+    // The number wraps around to a negative one, and to 3.
+    assert formatted_text("%9223372036854775808s", [word.clone()]) == "a"
+    assert formatted_text("%18446744073709551619s", [word.clone()]) == "  a"
+    // The whole text has one limit.
+    assert formatted_text("aa%1073741823s", [word.clone()]) == too_large
+    let two = cty.Value.list([word.clone(), move word])?
+    assert text_or_error(try format_list(cty.Value.string("%1073741825s"), [move two])) == "error on format iteration 0: $too_large"
+}
+
+test "a number with an extreme exponent gives a result or an error" {
+    let huge = number_of("1e600000000")
+    let tiny = number_of("-1e-600000000")
+    assert formatted_text("%v %.2e %[1]g", [huge.clone(), huge.clone()]) == "1e+600000000 1.00e+600000000 1e+600000000"
+    assert formatted_text("%f|%.3g", [tiny.clone(), move tiny]) == "-0.000000|-1e-600000000"
+    assert formatted_text("%d", [huge.clone()]) == "unsupported value for \"%d\" at 0: the number has too many digits"
+    assert formatted_text("%f", [move huge]) == "unsupported value for \"%f\" at 0: the number has too many digits"
+}
+
+/// Bounds the time for a short format string and large arguments.
+@budget(max_steps: 600000000)
+priv fn format_many(count: u64) -> str {
+    let format_text = std.text.repeat("%.1[1]s%[1]t", count)
+    formatted_text(format_text, [cty.Value.string("true")])
+}
+
+test "many verbs with one argument take linear time" { assert format_many(20000).len() == 100000 }
+
+test "a format does not copy a large argument for each verb" {
+    let large = std.text.repeat("a", 1000000)
+    assert formatted_text(std.text.repeat("%.1[1]s", 20000), [cty.Value.string(large)]).len() == 20000
+}
+
+test "formatlist uses a large single argument for each element without a copy" {
+    let numbers = Vec.filled(20000, number_of("1"))
+    let large = cty.Value.list([cty.Value.string(std.text.repeat("a", 1000000))])?
+    let nested = cty.Value.object([("a", move large)])
+    let result = format_list(cty.Value.string("%d%[3]s"), [cty.Value.list(move numbers)?, move nested, cty.Value.string("x")])?
+    assert result.count()? == 20000
+}
+
+test "the set of all functions has the functions for text" {
+    let result = cty.call_named(Stdlib {}, "format", [cty.Value.string("%03d"), number_of("7")])? ?? { assert false; return }
+    assert result == cty.Value.string("007")
+}

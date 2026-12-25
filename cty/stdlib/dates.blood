@@ -1,0 +1,181 @@
+/// Functions on timestamps, which are strings as RFC 3339 defines them, such as
+/// `2006-01-02T15:04:05Z` or `2006-01-02T15:04:05-07:00`.
+namespace cty.stdlib
+
+/// The functions [[FormatDate]] and [[TimeAdd]].
+@derive(Copy)
+pub struct DateFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for DateFunctions {
+    fn list(_s: DateFunctions, mut l: cty.Lookup) {
+        l.add("formatdate", FormatDate {})
+        l.add("timeadd", TimeAdd {})
+    }
+}
+
+/// Writes a timestamp in another form. Each letter of the format stands for a part
+/// of the time, and the number of times that it occurs chooses the form:
+///
+/// - `YYYY`: the year with four digits, and `YY`: its last two digits.
+/// - `M`, `MM`: the number of the month, without or with a zero before one digit.
+///   `MMM` is a name such as `Jan`, and `MMMM` one such as `January`.
+/// - `D`, `DD`: the day of the month.
+/// - `EEE`: a name such as `Mon`, and `EEEE`: one such as `Monday`.
+/// - `h`, `hh`: the hour from 0 to 23, and `H`, `HH`: the hour from 1 to 12.
+/// - `AA`: `AM` or `PM`, and `aa`: `am` or `pm`.
+/// - `m`, `mm`: the minute, and `s`, `ss`: the second.
+/// - `ZZZZ`: the offset from UTC such as `-0800`, and `ZZZZZ`: one such as `-08:00`.
+///   `ZZZ` and `Z` are the same, but UTC is `UTC` for the first and `Z` for the
+///   second.
+///
+/// Another letter is an error. Text between two `'` stays as it is, and two `'` give
+/// one.
+@derive(Copy)
+pub struct FormatDate { unused: u8 = 0 }
+
+impl cty.Function for FormatDate {
+    fn signature(_f: FormatDate) -> cty.Signature {
+        cty.Signature {
+            description: "Formats a timestamp given in RFC 3339 syntax into another timestamp in some other machine-oriented time syntax, as described in the format string.",
+            parameters: [cty.Parameter { name: "format", ty: .String }, cty.Parameter { name: "time", ty: .String }],
+        }
+    }
+    fn return_type(_f: FormatDate, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: FormatDate, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let format = args[0].as_str()?
+        let given = args[1].as_str()?
+        let time = parse_timestamp(given) catch { e => fail cty.CallError.argument(1, "$e") }
+        cty.Value.string(date_text(format, time) catch { e => fail cty.CallError.argument(0, "$e") })
+    }
+    fn refine(_f: FormatDate, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[FormatDate]].
+pub fn format_date(move format: cty.Value, move time: cty.Value) -> cty.Value fails { cty.CallError } {
+    cty.call(FormatDate {}, [move format, move time])?
+}
+
+/// Adds a duration to a timestamp. The result has no fraction of a second.
+///
+/// A duration is one or more numbers that each have a unit, such as `1.5h` or
+/// `-2h5m`. The units are `ns`, `us` or `µs`, `ms`, `s`, `m` and `h`. A sign at the
+/// start is for all the numbers.
+@derive(Copy)
+pub struct TimeAdd { unused: u8 = 0 }
+
+impl cty.Function for TimeAdd {
+    fn signature(_f: TimeAdd) -> cty.Signature {
+        cty.Signature {
+            description: "Adds the duration represented by the given duration string to the given RFC 3339 timestamp string, returning another RFC 3339 timestamp.",
+            parameters: [cty.Parameter { name: "timestamp", ty: .String }, cty.Parameter { name: "duration", ty: .String }],
+        }
+    }
+    fn return_type(_f: TimeAdd, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: TimeAdd, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let time = parse_timestamp(args[0].as_str()?)?
+        cty.Value.string(rfc3339_text(time_after(time, parse_duration(args[1].as_str()?)?)))
+    }
+}
+
+/// Calls [[TimeAdd]].
+pub fn time_add(move timestamp: cty.Value, move duration: cty.Value) -> cty.Value fails { cty.CallError } {
+    cty.call(TimeAdd {}, [move timestamp, move duration])?
+}
+
+/// The time in the form that a format of [[FormatDate]] describes.
+priv fn date_text(format: str, time: ZonedTime) -> str fails { cty.CallError } {
+    let now = calendar_of(time)
+    let out = ""
+    let at: u64 = 0
+    while at < format.len() {
+        let c = format.byte(at)
+        let from = at
+        if c == 39 {
+            push_quoted(mut out, format, mut at)?
+        } else if is_letter(c) {
+            while at < format.len() && format.byte(at) == c { at = at + 1 }
+            let part = date_part(c, at - from, time, now) catch { reason => fail bad_date_verb(format[from..at], "$reason") }
+            out.push(part)
+        } else {
+            while at < format.len() && format.byte(at) != 39 && !is_letter(format.byte(at)) { at = at + 1 }
+            out.push(format[from..at])
+        }
+    }
+    out
+}
+
+/// Reads text that starts with a `'`. Two of them are one in the text. Two directly
+/// at the start are one without text.
+priv fn push_quoted(mut out: str, format: str, mut at: u64) fails { cty.CallError } {
+    at = at + 1
+    if skip_byte(format, mut at, 39) { out.push("'"); return }
+    while true {
+        let end = std.text.find_from(format, "'", at) ?? { fail cty.CallError.failed("unterminated literal '") }
+        out.push(format[at..end])
+        at = end + 1
+        if !skip_byte(format, mut at, 39) { return }
+        out.push("'")
+        // As in Go, two of them at the end of the format also end the text.
+        if at == format.len() { return }
+    }
+}
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+priv const WEEKDAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/// The verb of a date format has the wrong length, or its letter has no meaning.
+priv struct DateVerbError { reason: str }
+
+impl std.Show for DateVerbError { fn show(e: DateVerbError, mut out: str) { out.push(e.reason) } }
+
+priv fn bad_date_verb(verb: str, reason: str) -> cty.CallError {
+    let more = if reason == "" { "" } else { ": $reason" }
+    cty.CallError.failed("invalid date format verb ${cty.quoted(verb)}$more")
+}
+
+/// The part of the time for a letter that occurs `count` times.
+priv fn date_part(letter: u8, count: u64, time: ZonedTime, now: CalendarTime) -> str fails { DateVerbError } {
+    if letter == 'Y' {
+        if count == 2 { return padded(now.year % 100, 2) }
+        if count == 4 { return padded(now.year, 4) }
+        fail DateVerbError { reason: "year must either be \"YY\" or \"YYYY\"" }
+    }
+    if letter == 'M' {
+        let name = MONTHS[(now.month - 1).to_u64()]
+        if count <= 2 { return padded(now.month, count) }
+        if count == 3 { return name[..3].clone() }
+        if count == 4 { return name.clone() }
+        fail DateVerbError { reason: "month must be \"M\", \"MM\", \"MMM\", or \"MMMM\"" }
+    }
+    if letter == 'E' {
+        let name = WEEKDAYS[now.weekday.to_u64()]
+        if count == 3 { return name[..3].clone() }
+        if count == 4 { return name.clone() }
+        fail DateVerbError { reason: "day of week must either be \"EEE\" or \"EEEE\"" }
+    }
+    if letter == 'A' || letter == 'a' {
+        let is_upper = letter == 'A'
+        if count != 2 { fail DateVerbError { reason: if is_upper { "must be \"AA\"" } else { "must be \"aa\"" } } }
+        return if now.hour < 12 { if is_upper { "AM" } else { "am" } } else if is_upper { "PM" } else { "pm" }
+    }
+    if letter == 'Z' {
+        if count == 1 { return if time.offset == 0 { "Z" } else { zone_text(time, ":") } }
+        if count == 3 { return if time.offset == 0 { "UTC" } else { zone_text(time, "") } }
+        if count == 4 { return zone_text(time, "") }
+        if count == 5 { return zone_text(time, ":") }
+        fail DateVerbError { reason: "timezone must be Z, ZZZZ, or ZZZZZ" }
+    }
+    if letter == 'D' { return date_number(now.day, count, "day of month must either be \"D\" or \"DD\"")? }
+    if letter == 'h' { return date_number(now.hour, count, "24-hour must either be \"h\" or \"hh\"")? }
+    if letter == 'H' { return date_number((now.hour + 11) % 12 + 1, count, "12-hour must either be \"H\" or \"HH\"")? }
+    if letter == 'm' { return date_number(now.minute, count, "minute must either be \"m\" or \"mm\"")? }
+    if letter == 's' { return date_number(now.second, count, "second must either be \"s\" or \"ss\"")? }
+    fail DateVerbError { reason: "" }
+}
+
+/// The number with at least as many digits as the verb has letters.
+priv fn date_number(n: i64, count: u64, rule: str) -> str fails { DateVerbError } {
+    if count > 2 { fail DateVerbError { reason: rule.clone() } }
+    padded(n, count)
+}

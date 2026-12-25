@@ -1,0 +1,247 @@
+/// Times with a fixed offset from UTC, and durations. The calendar is the
+/// Gregorian calendar for all years.
+namespace cty.stdlib
+
+/// A point in time, in a zone with a fixed offset from UTC.
+@derive(Copy)
+priv struct ZonedTime {
+    /// The seconds since 1970-01-01 00:00:00 UTC.
+    seconds: i64,
+    /// From 0 to 999,999,999.
+    nanoseconds: i64,
+    /// The offset of the zone, in seconds east of UTC.
+    offset: i64,
+}
+
+/// The date and the time of the day in the zone.
+@derive(Copy)
+priv struct CalendarTime {
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    /// Sunday is 0.
+    weekday: i64,
+}
+
+priv const SECONDS_PER_DAY: i64 = 86400
+
+/// `a / b` without the remainder, where the remainder is never negative.
+priv fn floor_div(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { (a - b + 1) / b } }
+
+priv fn days_in(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 && year % 100 != 0 || year % 400 == 0 { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// The days from 1970-01-01 to a date. The year starts in March here, so that the
+/// day of a leap year is the last one.
+priv fn days_from_date(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = floor_div(y, 400)
+    let in_era = y - era * 400
+    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + in_era * 365 + in_era / 4 - in_era / 100 + day_of_year - 719468
+}
+
+priv fn calendar_of(t: ZonedTime) -> CalendarTime {
+    let local = t.seconds + t.offset
+    let days = floor_div(local, SECONDS_PER_DAY)
+    let rest = local - days * SECONDS_PER_DAY
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let day_of_era = z - era * 146097
+    let in_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+    let day_of_year = day_of_era - (365 * in_era + in_era / 4 - in_era / 100)
+    let from_march = (5 * day_of_year + 2) / 153
+    let month = if from_march < 10 { from_march + 3 } else { from_march - 9 }
+    // 1970-01-01 was a Thursday.
+    let weekday = days + 4 - floor_div(days + 4, 7) * 7
+    CalendarTime {
+        year: in_era + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day: day_of_year - (153 * from_march + 2) / 5 + 1,
+        hour: rest / 3600, minute: rest % 3600 / 60, second: rest % 60, weekday,
+    }
+}
+
+/// The time after a duration, which can be negative.
+priv fn time_after(t: ZonedTime, nanoseconds: i64) -> ZonedTime {
+    let sum = t.nanoseconds + nanoseconds % 1000000000
+    let carry = floor_div(sum, 1000000000)
+    ZonedTime { seconds: t.seconds + nanoseconds / 1000000000 + carry, nanoseconds: sum - carry * 1000000000, offset: t.offset }
+}
+
+/// The offset of the zone, such as `-07:00`.
+priv fn zone_text(t: ZonedTime, separator: str) -> str {
+    let minutes = std.num.max(t.offset, -t.offset) / 60
+    "${if t.offset < 0 { "-" } else { "+" }}${padded(minutes / 60, 2)}$separator${padded(minutes % 60, 2)}"
+}
+
+/// The time as RFC 3339 writes it, without the fraction of the second.
+priv fn rfc3339_text(t: ZonedTime) -> str {
+    let c = calendar_of(t)
+    let zone = if t.offset == 0 { "Z" } else { zone_text(t, ":") }
+    "${padded(c.year, 4)}-${padded(c.month, 2)}-${padded(c.day, 2)}T${padded(c.hour, 2)}:${padded(c.minute, 2)}:${padded(c.second, 2)}$zone"
+}
+
+/// The number with zeros at the start, up to the number of digits.
+priv fn padded(n: i64, digits: u64) -> str {
+    let text = "${std.num.max(n, -n)}"
+    let out = if n < 0 { "-" } else { "" }
+    for _ in text.len()..std.num.max(digits, text.len()) { out.push("0") }
+    out.push(text)
+    out
+}
+
+/// Reads a timestamp such as `2006-01-02T15:04:05.5-07:00`.
+priv fn parse_timestamp(text: str) -> ZonedTime fails { cty.CallError } {
+    let at: u64 = 0
+    let year = time_field(text, mut at, "year", 4, 0, 9999)?
+    time_separator(text, mut at, "-")?
+    let month = time_field(text, mut at, "month", 2, 1, 12)?
+    time_separator(text, mut at, "-")?
+    let day = time_field(text, mut at, "day of month", 2, 1, days_in(year, month))?
+    if !skip_byte(text, mut at, 'T') { fail bad_time("missing required time introducer 'T'") }
+    let hour = time_field(text, mut at, "hour", 2, 0, 23)?
+    time_separator(text, mut at, ":")?
+    let minute = time_field(text, mut at, "minute", 2, 0, 59)?
+    time_separator(text, mut at, ":")?
+    let second = time_field(text, mut at, "second", 2, 0, 59)?
+    let nanoseconds = time_fraction(text, mut at)?
+    let offset = time_offset(text, mut at)?
+    if at < text.len() { fail bad_time("unexpected ${cty.quoted(text[at..])} after the UTC offset") }
+    let local = days_from_date(year, month, day) * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
+    ZonedTime { seconds: local - offset, nanoseconds, offset }
+}
+
+priv fn bad_time(reason: str) -> cty.CallError { cty.CallError.failed("not a valid RFC3339 timestamp: $reason") }
+
+priv fn skip_byte(text: str, mut at: u64, c: u8) -> bool {
+    if at >= text.len() || text.byte(at) != c { return false }
+    at = at + 1
+    true
+}
+
+/// Reads a number with exactly this many digits.
+priv fn time_field(text: str, mut at: u64, name: str, digits: u64, least: i64, most: i64) -> i64 fails { cty.CallError } {
+    if at >= text.len() { fail bad_time("end of string before $name") }
+    if !is_digit(text.byte(at)) { fail bad_time("cannot use ${cty.quoted(text[at..])} as $name") }
+    let n: i64 = 0
+    for i in at..at + digits {
+        if i >= text.len() || !is_digit(text.byte(i)) { fail bad_time("$name must have exactly ${if digits == 4 { "four" } else { "two" }} digits") }
+        n = n * 10 + (text.byte(i) - '0').to_i64()
+    }
+    if n < least || n > most { fail bad_time("$name must be between $least and $most inclusive") }
+    at = at + digits
+    n
+}
+
+priv fn time_separator(text: str, mut at: u64, separator: str) fails { cty.CallError } {
+    if skip_byte(text, mut at, separator.byte(0)) { return }
+    if at >= text.len() { fail bad_time("end of string where ${cty.quoted(separator)} is expected") }
+    fail bad_time("found ${cty.quoted(text[at..])} where ${cty.quoted(separator)} is expected")
+}
+
+/// Reads the fraction of a second in nanoseconds, if there is one. The digits after
+/// the ninth have no effect.
+priv fn time_fraction(text: str, mut at: u64) -> i64 fails { cty.CallError } {
+    if at + 1 >= text.len() || !is_digit(text.byte(at + 1)) { return 0 }
+    if text.byte(at) == ',' { fail bad_time("the fraction of a second must start with a period") }
+    if text.byte(at) != '.' { return 0 }
+    at = at + 1
+    let n: i64 = 0
+    let unit: i64 = 100000000
+    while at < text.len() && is_digit(text.byte(at)) {
+        n = n + (text.byte(at) - '0').to_i64() * unit
+        unit = unit / 10
+        at = at + 1
+    }
+    n
+}
+
+/// Reads the offset from UTC in seconds.
+priv fn time_offset(text: str, mut at: u64) -> i64 fails { cty.CallError } {
+    if at >= text.len() { fail bad_time("end of string before UTC offset") }
+    if skip_byte(text, mut at, 'Z') { return 0 }
+    let sign: i64 = if skip_byte(text, mut at, '+') { 1 } else if skip_byte(text, mut at, '-') { -1 } else {
+        fail bad_time("cannot use ${cty.quoted(text[at..])} as UTC offset")
+    }
+    let hours = time_field(text, mut at, "hour of the UTC offset", 2, 0, 23)?
+    time_separator(text, mut at, ":")?
+    let minutes = time_field(text, mut at, "minute of the UTC offset", 2, 0, 59)?
+    sign * (hours * 60 + minutes) * 60
+}
+
+/// The largest size of a duration in nanoseconds. Only a negative one can have it.
+priv const MAX_DURATION: u64 = 9223372036854775808
+
+/// Reads a duration such as `-1.5h` or `2h45m` in nanoseconds: numbers that each
+/// have a unit, and a sign at the start.
+priv fn parse_duration(text: str) -> i64 fails { cty.CallError } {
+    let at: u64 = 0
+    let negative = skip_byte(text, mut at, '-')
+    if !negative { let _ = skip_byte(text, mut at, '+') }
+    // Zero is the only number that needs no unit.
+    if text[at..] == "0" { return 0 }
+    if at >= text.len() { fail bad_duration(text) }
+    let total: u64 = 0
+    while at < text.len() {
+        total = total + duration_part(text, mut at)?
+        if total > MAX_DURATION { fail bad_duration(text) }
+    }
+    if negative { return if total == MAX_DURATION { std.i64.MIN } else { -total.to_i64() } }
+    if total == MAX_DURATION { fail bad_duration(text) }
+    total.to_i64()
+}
+
+priv fn bad_duration(text: str) -> cty.CallError { cty.CallError.failed("invalid duration ${cty.quoted(text)}") }
+
+/// Reads one number and its unit. The result is at most [[MAX_DURATION]].
+priv fn duration_part(text: str, mut at: u64) -> u64 fails { cty.CallError } {
+    let from = at
+    let whole: u64 = 0
+    while at < text.len() && is_digit(text.byte(at)) {
+        if whole > MAX_DURATION / 10 { fail bad_duration(text) }
+        whole = whole * 10 + (text.byte(at) - '0').to_u64()
+        if whole > MAX_DURATION { fail bad_duration(text) }
+        at = at + 1
+    }
+    let digits = at - from
+    let fraction: u64 = 0
+    let scale: f64 = 1.0
+    if skip_byte(text, mut at, '.') {
+        let full = false
+        while at < text.len() && is_digit(text.byte(at)) {
+            // Digits that do not fit in 63 bits have no effect.
+            let next: u64 = if fraction > (MAX_DURATION - 1) / 10 { MAX_DURATION + 1 } else { fraction * 10 + (text.byte(at) - '0').to_u64() }
+            if next > MAX_DURATION { full = true }
+            if !full { fraction = next; scale = scale * 10.0 }
+            digits = digits + 1
+            at = at + 1
+        }
+    }
+    if digits == 0 { fail bad_duration(text) }
+    let unit = duration_unit(text, mut at)?
+    if whole > MAX_DURATION / unit { fail bad_duration(text) }
+    let n = whole * unit
+    if fraction > 0 { n = n + (fraction.to_f64() * (unit.to_f64() / scale)).to_u64() }
+    if n > MAX_DURATION { fail bad_duration(text) }
+    n
+}
+
+/// Reads a unit as its number of nanoseconds.
+priv fn duration_unit(text: str, mut at: u64) -> u64 fails { cty.CallError } {
+    let from = at
+    while at < text.len() && !is_digit(text.byte(at)) && text.byte(at) != '.' { at = at + 1 }
+    let name: view str = text[from..at]
+    if name == "" { fail cty.CallError.failed("missing unit in duration ${cty.quoted(text)}") }
+    if name == "ns" { return 1 }
+    // The micro sign, and the Greek letter mu.
+    if name == "us" || name == "\u{B5}s" || name == "\u{3BC}s" { return 1000 }
+    if name == "ms" { return 1000000 }
+    if name == "s" { return 1000000000 }
+    if name == "m" { return 60000000000 }
+    if name == "h" { return 3600000000000 }
+    fail cty.CallError.failed("unknown unit ${cty.quoted(name)} in duration ${cty.quoted(text)}")
+}

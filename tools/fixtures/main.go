@@ -71,7 +71,10 @@ func main() {
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
 
-		"../stdlib/testdata/scalar.tsv": stdlibScalar,
+		"../stdlib/testdata/dates.tsv":     dates,
+		"../stdlib/testdata/encodings.tsv": encodings,
+		"../stdlib/testdata/format.tsv":    textFormats,
+		"../stdlib/testdata/scalar.tsv":    stdlibScalar,
 	} {
 		if *only != "" && *only != filepath.Base(name) {
 			continue

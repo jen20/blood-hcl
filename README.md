@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers and bools, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules and JSON of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools and bytes, the functions for formats, dates, CSV and JSON, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators and conditionals. It cannot read strings, lists, objects, `for`, splats and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -106,6 +106,16 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - `indent` accepts any number of spaces for a text of one line. Go makes the spaces first, and can run out of memory.
 - `parseint` gives an error for more than 10,000,000 digits. Go tries to parse them, which can take a very long time.
 - The names in `Stdlib` are those of Terraform where it has the same function. go-cty gives no names. `tolist`, `toset`, `tomap`, `tostring`, `tonumber` and `tobool` are uses of `ConvertTo`, which is `MakeToFunc` in Go.
+
+### Format, date, CSV and byte functions
+
+- The texts that one call of `format` or `formatlist` makes can have at most 1 GiB together. A larger result, such as that of a very large width, gives an error. Go tries to make the text, and can run out of memory.
+- `format` gives an error for a number whose text has too many digits, such as `%d` with `1e600000000`. Go tries to make the text. The limit is the same as for the conversion of a number to text.
+- An argument index in a format string that does not fit in 64 bits gives an error. In Go, some of these indexes cause a panic.
+- In `formatdate`, a part of the format can have any length. Go stops without an error at a part of more than 64 KiB, and the result has only the text before it.
+- The text of an error about a timestamp or a duration can differ from Go. For example, the error for month 13 says "month must be between 1 and 12 inclusive", and Go says `cannot use "-02T15:04:05Z" as month`.
+- The bytes of a buffer are in a `BufferTable` of the caller, and `byteslen` and `bytesslice` take this table. So they are in `ByteFunctions`, and not in `Stdlib`. In Go, the capsule has a pointer to the bytes.
+- Two values for the same part of the same buffer are equal. In Go, each call of `BytesSlice` gives a different value.
 
 ### Capsules
 

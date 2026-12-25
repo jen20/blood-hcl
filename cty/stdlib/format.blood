@@ -1,0 +1,375 @@
+/// Text from a format string and values, as `printf` in C makes it.
+namespace cty.stdlib
+
+/// The functions [[Format]] and [[FormatList]].
+@derive(Copy)
+pub struct FormatFunctions { unused: u8 = 0 }
+
+impl cty.FunctionSet for FormatFunctions {
+    fn list(_s: FormatFunctions, mut l: cty.Lookup) {
+        l.add("format", Format {})
+        l.add("formatlist", FormatList {})
+    }
+}
+
+/// Makes a text from a format string and the other arguments.
+///
+/// These are the verbs of a format string:
+///
+/// - `%%` is a percent sign, and uses no argument.
+/// - `%v` is `%s` for a string, `%g` for a number, and otherwise `%#v`.
+/// - `%#v` is the JSON of the argument.
+/// - `%t` converts to a bool, and gives `true` or `false`.
+/// - `%b`, `%d`, `%o`, `%x` and `%X` convert to a whole number, and give its binary,
+///   decimal, octal or hexadecimal digits. The digits of `%X` are upper-case letters.
+/// - `%e` and `%E` convert to a number, and give text such as `-1.234456e+78`.
+/// - `%f` converts to a number, and gives text without an exponent, such as
+///   `123.456`.
+/// - `%g` and `%G` are `%e` and `%E` for a very large or small number, and
+///   otherwise `%f`.
+/// - `%s` converts to a string.
+/// - `%q` converts to a string, and gives its JSON.
+///
+/// A null value gives `null` for `%v` and `%#v`, and an error for the others.
+///
+/// A number before the letter is the width: the least number of characters. Spaces
+/// at the start fill the rest. A point and a number after the width are the
+/// precision. For a string, it is the most characters that the text uses. For a
+/// number, it is the number of digits after the point, and for `%g` that of all
+/// digits. These flags can come directly after the percent sign:
+///
+/// - A space leaves a place for the sign of a positive number.
+/// - `+` always writes the sign of a number.
+/// - `-` puts the spaces at the end.
+/// - `0` uses zeros and not spaces.
+/// - `#` writes `0b`, `0`, `0x` or `0X` before the digits of a whole number.
+///
+/// Each verb uses the next argument. `[n]` directly before the letter chooses the
+/// argument with that number, where 1 is the first one, and the next verb uses the
+/// one after it. The arguments after the last one that a verb uses are an error.
+@derive(Copy)
+pub struct Format { unused: u8 = 0 }
+
+priv fn format_signature(description: str) -> cty.Signature from {} {
+    cty.Signature {
+        description: description[..].clone(),
+        parameters: [cty.Parameter { name: "format", ty: .String }],
+        variadic: .Some(cty.Parameter { name: "args", ty: .Dynamic, allow_null: true, allow_unknown: true, allow_dynamic: true }),
+    }
+}
+
+impl cty.Function for Format {
+    fn signature(_f: Format) -> cty.Signature {
+        format_signature("Constructs a string by applying formatting verbs to a series of arguments, using a similar syntax to the C function \"printf\".")
+    }
+    fn return_type(_f: Format, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .String }
+    fn run(_f: Format, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let format = args[0].as_str()?
+        for i in 1..args.len() {
+            if args[i].is_wholly_known() { continue }
+            // The text before the first verb is known.
+            let end = std.text.find(format, "%") ?? 0
+            if end == 0 { return cty.Value.unknown(.String) }
+            let result = cty.Value.unknown(.String).refine().prefix(format[..end]) ?? { return cty.Value.unknown(.String) }
+            return result.finish()
+        }
+        let left = MAX_FORMATTED
+        cty.Value.string(formatted(format, FormatArguments { values: args, element: .None }, mut left)?)
+    }
+    fn refine(_f: Format, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Format]]. `args` are the arguments after the format string.
+pub fn format(move format: cty.Value, move args: Vec<cty.Value>) -> cty.Value fails { cty.CallError } {
+    cty.call(Format {}, with_first(move format, move args))?
+}
+
+priv fn with_first(move first: cty.Value, move rest: Vec<cty.Value>) -> Vec<cty.Value> {
+    let all = Vec.with_capacity<cty.Value>(rest.len() + 1)
+    all.push(move first)
+    for v in move rest { all.push(move v) }
+    all
+}
+
+/// Makes a list of texts from a format string, as [[Format]] does.
+///
+/// Each list, set or tuple gives one of its elements to each text, so all of them
+/// must have the same length. Each text uses every other argument. If there is no
+/// list, set or tuple, the result has one text.
+@derive(Copy)
+pub struct FormatList { unused: u8 = 0 }
+
+impl cty.Function for FormatList {
+    fn signature(_f: FormatList) -> cty.Signature {
+        format_signature("Constructs a list of strings by applying formatting verbs to a series of arguments, using a similar syntax to the C function \"printf\".")
+    }
+    fn return_type(_f: FormatList, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .List(.String) }
+    fn run(_f: FormatList, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let count = repeat_count(args)? ?? { return cty.Value.unknown(ty.clone()) }
+        let single_known = true
+        for i in 1..args.len() { if !is_sequence(args[i]) && !args[i].is_wholly_known() { single_known = false } }
+        let left = MAX_FORMATTED
+        let results = Vec.with_capacity<cty.Value>(count)
+        for i in 0..count {
+            if !single_known || !elements_known(args, i)? { results.push(cty.Value.unknown(.String).refine_not_null() ?? cty.Value.unknown(.String)); continue }
+            let format = args[0].as_str()?
+            let text = formatted(format, FormatArguments { values: args, element: .Some(i) }, mut left) catch {
+                cty.CallError.Argument { error, .. } => fail iteration_error(args, i, error),
+                cty.CallError.Failed(error) => fail iteration_error(args, i, error),
+                _ => ?
+            }
+            results.push(cty.Value.string(text))
+        }
+        cty.Value.list_of(.String, move results)?
+    }
+    fn refine(_f: FormatList, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// The error for one text of the list. Without arguments, the call is the same as one
+/// of [[Format]].
+priv fn iteration_error(args: [cty.Value], i: u64, error: cty.PathError) -> cty.CallError {
+    cty.CallError.failed(if args.len() == 1 { error.message.clone() } else { "error on format iteration $i: ${error.message}" })
+}
+
+/// Calls [[FormatList]]. `args` are the arguments after the format string.
+pub fn format_list(move format: cty.Value, move args: Vec<cty.Value>) -> cty.Value fails { cty.CallError } {
+    cty.call(FormatList {}, with_first(move format, move args))?
+}
+
+/// Whether [[FormatList]] uses the elements of the value one by one.
+priv fn is_sequence(v: cty.Value) -> bool { v.type_of() is .List(_) | .Set(_) | .Tuple(_) && !v.is_null() }
+
+/// The number of texts, or none if that is not known. The first argument is the
+/// format string.
+priv fn repeat_count(args: [cty.Value]) -> Option<u64> fails { cty.CallError, cty.Error } {
+    let count: Option<u64> = .None
+    // The argument that gave the count.
+    let source: u64 = 0
+    let known = true
+    for i in 1..args.len() {
+        if !is_sequence(args[i]) {
+            if args[i].type_of() is .Dynamic && !args[i].is_known() { known = false }
+            continue
+        }
+        let length: u64 = 0
+        if args[i].type_of() is .Tuple(types) {
+            // The type gives the length, also for an unknown tuple.
+            length = types.len()
+            if !args[i].is_known() { known = false }
+        } else {
+            if !args[i].is_known() || !args[i].length()?.is_known() { known = false; continue }
+            length = args[i].count()?
+        }
+        let want = count ?? { count = .Some(length); source = i; continue }
+        if length != want {
+            fail cty.CallError.argument(i, "argument $i has length $length, which is inconsistent with argument $source of length $want")
+        }
+    }
+    if known { .Some(count ?? 1) } else { .None }
+}
+
+/// Whether the elements at this place of all sequences are wholly known.
+priv fn elements_known(args: [cty.Value], at: u64) -> bool fails { cty.Error } {
+    for i in 1..args.len() { if is_sequence(args[i]) && !args[i].value_at(at)?.is_wholly_known() { return false } }
+    true
+}
+
+/// The most bytes of all texts that one call makes. A few bytes of a format string
+/// can ask for a text of any size.
+priv const MAX_FORMATTED: u64 = 1073741824
+
+priv fn spend(mut left: u64, size: u64) fails { cty.CallError } {
+    if size > left { fail cty.CallError.failed("the result is too large") }
+    left = left - size
+}
+
+/// The arguments for one text. The first of `values` is the format string. If
+/// `element` is there, a list, set or tuple gives its element at that place.
+@derive(Copy)
+priv struct FormatArguments { values: view Vec<cty.Value>, element: Option<u64> }
+
+/// The argument with this number, where 1 is the first one.
+priv fn argument_at(move a: FormatArguments, n: u64) -> cty.ValueView from { a } fails { cty.Error } {
+    if a.element is .Some(i) { if is_sequence(a.values[n]) { return a.values[n].value_at(i)? } }
+    a.values[n].as_view()
+}
+
+/// The text for one format string. `left` is the number of bytes that it can use.
+priv fn formatted(format: str, move args: FormatArguments, mut left: u64) -> str from {} fails { cty.CallError, cty.Error } {
+    let out = ""
+    let given = args.values.len() - 1
+    let used: u64 = 0
+    let scanner = FormatScanner { at: 0, argument: 1 }
+    while next_part(mut scanner, format)? is .Some(part) {
+        match part {
+            .Literal { from, to } => { spend(mut left, to - from)?; out.push(format[from..to]) },
+            .Verb(verb) => {
+                let raw = cty.quoted(format[verb.from..verb.to])
+                let n = verb.argument
+                if n > given.to_i64() || n == std.i64.MIN { fail cty.CallError.failed("not enough arguments for $raw at ${verb.from}: need index $n but have $given total") }
+                // The number wrapped around.
+                if n <= 0 { fail cty.CallError.failed("invalid argument index in $raw at ${verb.from}") }
+                used = std.num.max(used, n.to_u64())
+                push_verb(mut out, raw, verb, argument_at(args, n.to_u64())?, mut left)?
+            },
+        }
+    }
+    if used < given {
+        let text = if used == 0 { "no verbs in format string" } else { "only $used used by format string" }
+        fail cty.CallError.argument(used + 1, "too many arguments; $text")
+    }
+    out
+}
+
+priv fn unsupported(raw: str, verb: FormatVerb, reason: str) -> cty.CallError {
+    cty.CallError.failed("unsupported value for $raw at ${verb.from}: $reason")
+}
+
+/// The argument with another type. It is known and not null.
+priv fn converted(raw: str, verb: FormatVerb, move v: cty.ValueView, move ty: cty.Type) -> cty.Value from {} fails { cty.CallError } {
+    v.to_value().convert(ty) catch { e => fail unsupported(raw, verb, e.message) }
+}
+
+/// Writes one argument. `raw` is the quoted text of the verb, for errors.
+priv fn push_verb(mut out: str, raw: str, verb: FormatVerb, move v: cty.ValueView, mut left: u64) fails { cty.CallError, cty.Error } {
+    let letter = verb.letter
+    if letter != 'v' && v.is_null() { fail unsupported(raw, verb, "null value cannot be formatted") }
+    if letter == 'v' {
+        if !verb.sharp && !v.is_null() {
+            if v.known_type() is .Some(.String) { push_padded(mut out, verb, v.as_str()?, mut left)?; return }
+            if v.known_type() is .Some(.Number) {
+                let text = v.as_number()?.format(.General, .None) catch { _ => fail too_many_digits(raw, verb) }
+                push_padded(mut out, verb, text, mut left)?
+                return
+            }
+        }
+        let json = v.to_json() catch { e => fail unsupported(raw, verb, e.message) }
+        push_padded(mut out, verb, json, mut left)?
+    } else if letter == 't' {
+        let b = converted(raw, verb, v, .Bool)?
+        spend(mut left, 5)?
+        out.push(if b.as_bool()? { "true" } else { "false" })
+    } else if letter == 's' || letter == 'q' {
+        if v.known_type() is .Some(.String) { push_string(mut out, verb, v.as_str()?, mut left)?; return }
+        let text = converted(raw, verb, v, .String)?
+        // A text of any length can come from a short number.
+        spend(mut left, text.as_str()?.len())?
+        push_string(mut out, verb, text.as_str()?, mut left)?
+    } else if letter == 'b' || letter == 'd' || letter == 'o' || letter == 'x' || letter == 'X' || letter == 'e' || letter == 'E' || letter == 'f' || letter == 'g' || letter == 'G' {
+        if v.known_type() is .Some(.Number) { push_number(mut out, raw, verb, v.as_number()?, mut left)?; return }
+        if v.known_type() is .Some(.String) { spend(mut left, v.as_str()?.len())? }
+        let n = converted(raw, verb, v, .Number)?
+        push_number(mut out, raw, verb, n.as_number()?, mut left)?
+    } else {
+        fail cty.CallError.failed("unsupported format verb ${quoted_char(letter.to_u32())} in $raw at offset ${verb.from}")
+    }
+}
+
+priv fn too_many_digits(raw: str, verb: FormatVerb) -> cty.CallError { unsupported(raw, verb, "the number has too many digits") }
+
+/// Writes text for `%s` or `%q`.
+priv fn push_string(mut out: str, verb: FormatVerb, text: str, mut left: u64) fails { cty.CallError } {
+    let end = text.len()
+    // As in Go, the precision 0 has no effect.
+    let left_over = verb.precision ?? 0
+    if left_over > 0 { end = 0 }
+    while left_over > 0 && end < text.len() {
+        end = cty.next_grapheme(text, end)
+        left_over = left_over - 1
+    }
+    if verb.letter == 's' { push_padded(mut out, verb, text[..end], mut left)?; return }
+    let json = cty.Value.string(text[..end]).as_view().to_json() ?? ""
+    push_padded(mut out, verb, json, mut left)?
+}
+
+/// Writes text and fills it up to the width, which counts grapheme clusters.
+priv fn push_padded(mut out: str, verb: FormatVerb, text: str, mut left: u64) fails { cty.CallError } {
+    spend(mut left, text.len())?
+    let fill: u64 = 0
+    if verb.width is .Some(width) {
+        let missing = width
+        let at: u64 = 0
+        while missing > 0 && at < text.len() {
+            at = cty.next_grapheme(text, at)
+            missing = missing - 1
+        }
+        if missing > 0 { fill = missing.to_u64() }
+    }
+    spend(mut left, fill)?
+    if verb.minus { out.push(text) }
+    push_fill(mut out, if verb.zero { '0' } else { ' ' }, fill)
+    if !verb.minus { out.push(text) }
+}
+
+priv fn push_fill(mut out: str, c: u8, count: u64) {
+    let block = std.text.repeat(if c == '0' { "0" } else { " " }, std.num.min(count, 4096))
+    let left = count
+    while left > 0 {
+        let size = std.num.min(left, block.len())
+        out.push(block[..size])
+        left = left - size
+    }
+}
+
+/// Writes a number as the package `fmt` of Go does, which has other rules for the
+/// width than those for strings.
+priv fn push_number(mut out: str, raw: str, given: FormatVerb, n: cty.Number, mut left: u64) fails { cty.CallError } {
+    let verb = given
+    let letter = verb.letter
+    let is_float = letter == 'e' || letter == 'E' || letter == 'f' || letter == 'g' || letter == 'G'
+    if !is_float && !n.is_integer() { fail unsupported(raw, verb, "an integer is required") }
+    if verb.too_large {
+        // This is the text that Go gives. It has the number as for `%v`.
+        verb.letter = 'd'
+        let text = try { if is_float { n.format(.General, .None)? } else { whole_text(verb, n)? } } catch { _ => fail too_many_digits(raw, verb) }
+        let kind = if is_float { "Float" } else { "Int" }
+        spend(mut left, text.len() + 40)?
+        out.push("%!(NOVERB)%!(EXTRA *big.$kind=$text)")
+        return
+    }
+    let text = try { if is_float { float_text(verb, n)? } else { whole_text(verb, n)? } } catch { _ => fail too_many_digits(raw, verb) }
+    let sign = ""
+    if text.starts_with("-") || text.starts_with("+") { sign = text[..1].clone() }
+    let digits: view str = text[sign.len()..]
+    if sign == "+" && verb.space { sign = " " }
+    if sign == "" { sign = if verb.plus { "+" } else if verb.space { " " } else { "" } }
+    let zeros: u64 = 0
+    if !is_float {
+        if verb.precision is .Some(p) {
+            let least = std.num.max(p, 0).to_u64()
+            // As in Go, zero with the precision 0 has no text, not even spaces.
+            if least == 0 && digits == "0" { return }
+            if digits.len() < least { zeros = least - digits.len() }
+        }
+        if verb.sharp { sign.push(if letter == 'b' { "0b" } else if letter == 'o' { "0" } else if letter == 'x' { "0x" } else if letter == 'X' { "0X" } else { "" }) }
+    }
+    let size = sign.len() + zeros + digits.len()
+    let width = std.num.max(verb.width ?? 0, 0).to_u64()
+    let fill = if width > size { width - size } else { 0 }
+    spend(mut left, size + fill)?
+    let has_zeros = verb.zero && (if is_float { !n.is_infinite() } else { !verb.minus && verb.precision.is_none() })
+    if has_zeros { zeros = zeros + fill; fill = 0 }
+    if !verb.minus { push_fill(mut out, ' ', fill) }
+    out.push(sign)
+    push_fill(mut out, '0', zeros)
+    out.push(digits)
+    if verb.minus { push_fill(mut out, ' ', fill) }
+}
+
+priv fn float_text(verb: FormatVerb, n: cty.Number) -> str fails { cty.TooManyDigits } {
+    let precision: Option<u64> = if verb.precision is .Some(p) { .Some(std.num.max(p, 0).to_u64()) } else { .None }
+    let letter = verb.letter
+    if letter == 'g' { return n.format(.General, precision)? }
+    if letter == 'G' { return std.text.replace(n.format(.General, precision)?, "e", "E") }
+    let after: Option<u64> = .Some(precision ?? 6)
+    if letter == 'f' { return n.format(.Fixed, after)? }
+    let text = n.format(.Exponent, after)?
+    if letter == 'E' { std.text.replace(text, "e", "E") } else { text }
+}
+
+/// The digits of a whole number, with a minus sign for a negative one.
+priv fn whole_text(verb: FormatVerb, n: cty.Number) -> str fails { cty.TooManyDigits } {
+    let letter = verb.letter
+    let text = n.to_base(if letter == 'b' { 2 } else if letter == 'o' { 8 } else if letter == 'd' { 10 } else { 16 })? ?? ""
+    if letter == 'X' { std.text.ascii_upper_str(text) } else { text }
+}

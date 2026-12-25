@@ -19,6 +19,9 @@ pub struct Diagnostic {
     pub evaluated: Option<EvaluatedExpression> = .None,
     /// More about a problem with a function call.
     pub call: Option<CallProblem> = .None,
+    /// Whether the evaluator gave this to a function in [[CallState]]. Its text
+    /// then has no value with marks. Only the evaluator sets this.
+    pub is_checked: bool = false,
 }
 
 /// What a diagnostic says about a function call.

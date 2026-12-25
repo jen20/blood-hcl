@@ -89,8 +89,9 @@ pub enum CallAnswer {
     /// own result, because the evaluator cannot know what the result depends on.
     Evaluate { index: u64, variables: Map<str, cty.Value>, state: CallState },
     /// The call fails because of these diagnostics. `message` is a sentence. It
-    /// does not have to repeat them. It must not have contents of the arguments,
-    /// because a diagnostic shows it also if they have marks.
+    /// does not have to repeat them. If an argument has marks, no diagnostic shows
+    /// the message, or a diagnostic that the function made itself. Those from
+    /// [[CallState]] stay.
     Failed { message: str, causes: Diagnostics },
 }
 

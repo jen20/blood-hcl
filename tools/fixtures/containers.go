@@ -25,6 +25,7 @@ import (
 //	null unknown notnull         take a type and push a value
 //	emptylist emptymap           take the element type and push a value
 //	[N] (N) {a,b} <a,b>          take elements and push a list, tuple, map or object
+//	mark/a                       add a mark to the value on top, see marks.go
 
 // failed is the result of an operation that makes go-cty panic.
 const failed = "error"
@@ -130,6 +131,10 @@ func (m *machine) step(word string) {
 			push(cty.MustParseNumberVal(text))
 			return
 		}
+		if mark, ok := strings.CutPrefix(word, "mark/"); ok {
+			push(pop(&m.values, 1)[0].Mark(mark))
+			return
+		}
 		inner := word[1 : len(word)-1]
 		switch word[0] {
 		case '[':
@@ -192,6 +197,10 @@ func programForType(t cty.Type) string {
 
 // programFor gives a program that builds the value.
 func programFor(v cty.Value) string {
+	if v.IsMarked() {
+		unmarked, all := v.Unmark()
+		return programFor(unmarked) + markWords(all)
+	}
 	t := v.Type()
 	switch {
 	case v.IsNull():

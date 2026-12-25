@@ -1,0 +1,170 @@
+/// Marks on values.
+namespace cty
+
+/// A set of marks. A mark is a string, such as "sensitive", that a caller puts
+/// on a value. The results of operations on the value have the mark too.
+@derive(Eq)
+pub struct Marks {
+    /// In the order of their bytes, and each one only once.
+    priv names: Vec<str>,
+}
+
+/// A set without marks.
+pub fn Marks.new() -> Marks { Marks { names: [] } }
+
+/// The set of these marks.
+pub fn Marks.of(names: [str]) -> Marks {
+    let marks = Marks.new()
+    for name in names { marks.insert(name) }
+    marks
+}
+
+/// Lends the marks, in the order of their bytes.
+pub fn Marks.names(m: Marks) -> [str] from { m } { m.names }
+
+pub fn Marks.is_empty(m: Marks) -> bool { m.names.len() == 0 }
+
+pub fn Marks.contains(m: Marks, mark: str) -> bool { find_normal_name(m.names, mark).is_some() }
+
+pub fn Marks.insert(mut m: Marks, mark: str) {
+    let at = place_of(m.names, mark)
+    if at < m.names.len() && m.names[at] == mark { return }
+    m.names.insert(at, mark.clone()) ?? {}
+}
+
+/// Adds all marks of the other set.
+pub fn Marks.add(mut m: Marks, other: Marks) { for name in other.names { m.insert(name) } }
+
+/// Lends the marks of the value itself, if it has any.
+priv fn own_marks(move v: ValueView) -> Option<view Marks> from { v } {
+    let .Stored(d) = v.data else { return .None }
+    match d { .Marked { marks, .. } => .Some(marks), _ => .None }
+}
+
+/// Whether the value itself has a mark.
+pub fn ValueView.is_marked(move v: ValueView) -> bool { own_marks(v).is_some() }
+
+/// The marks of the value itself. [[ValueView.index]] says where the marks go
+/// that the value has from a value around it.
+pub fn ValueView.marks(move v: ValueView) -> Marks {
+    let marks = Marks.new()
+    let _ = v.unmark(mut marks)
+    marks
+}
+
+/// Lends the value without its own marks, and adds those to `marks`. The
+/// values in it keep their marks.
+pub fn ValueView.unmark(move v: ValueView, mut marks: Marks) -> ValueView from { v } {
+    if own_marks(v) is .Some(own) { marks.add(own) }
+    let .Stored(d) = v.data else { return v }
+    ValueView { ty: v.ty, data: .Stored(bare(d)) }
+}
+
+/// Whether the value or a value in it has a mark.
+pub fn ValueView.contains_marks(move v: ValueView) -> bool { any_marks(v, .None) }
+
+/// Whether the value itself has the mark.
+pub fn ValueView.has_mark(move v: ValueView, mark: str) -> bool {
+    match own_marks(v) { .Some(own) => own.contains(mark), .None => false }
+}
+
+/// Whether the value or a value in it has the mark.
+pub fn ValueView.has_mark_deep(move v: ValueView, mark: str) -> bool { any_marks(v, .Some(mark)) }
+
+@derive(Copy)
+priv struct DataStep { data: view Data }
+
+/// Adds the contents directly in the contents.
+priv fn push_contents(d: Data, mut steps: Vec<DataStep>) from { steps, d } {
+    match d {
+        .Items(items) => for x in items { steps.push(DataStep { data: x }) },
+        .Entries { items, .. } => for x in items { steps.push(DataStep { data: x }) },
+        .Marked { inner, .. } => for x in inner { steps.push(DataStep { data: x }) },
+        _ => (),
+    }
+}
+
+/// Looks for a mark at any depth. None stands for each mark.
+priv fn any_marks(move v: ValueView, want: Option<view str>) -> bool {
+    let .Stored(d) = v.data else { return false }
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        if step.data is .Marked { marks, .. } {
+            let found = match want { .Some(mark) => marks.contains(mark), .None => true }
+            if found { return true }
+        }
+        push_contents(step.data, mut steps)
+    }
+    false
+}
+
+/// Adds the marks of the value and of all values in it.
+priv fn collect_marks(move v: ValueView, mut marks: Marks) {
+    let .Stored(d) = v.data else { return }
+    let steps: Vec<DataStep> = [DataStep { data: d }]
+    while steps.len() > 0 {
+        let step = steps.pop() ?? { break }
+        if step.data is .Marked { marks: own, .. } { marks.add(own) }
+        push_contents(step.data, mut steps)
+    }
+}
+
+/// The same as [[ValueView.is_marked]].
+pub fn Value.is_marked(v: Value) -> bool { v.as_view().is_marked() }
+
+/// The same as [[ValueView.marks]].
+pub fn Value.marks(v: Value) -> Marks { v.as_view().marks() }
+
+/// The same as [[ValueView.contains_marks]].
+pub fn Value.contains_marks(v: Value) -> bool { v.as_view().contains_marks() }
+
+/// The same as [[ValueView.has_mark]].
+pub fn Value.has_mark(v: Value, mark: str) -> bool { v.as_view().has_mark(mark) }
+
+/// The same as [[ValueView.has_mark_deep]].
+pub fn Value.has_mark_deep(v: Value, mark: str) -> bool { v.as_view().has_mark_deep(mark) }
+
+/// Splits contents into their own marks and the rest.
+priv fn split_marks(move d: Data) -> (Marks, Data) {
+    // An arm such as `other => move other` would copy the contents.
+    if !(d is .Marked { .. }) { return (Marks.new(), move d) }
+    match move d {
+        .Marked { marks, inner } => {
+            let rest = inner.pop() ?? Data.Null
+            (move marks, move rest)
+        },
+        _ => (Marks.new(), .Null),
+    }
+}
+
+/// Puts marks on contents that have none.
+priv fn join_marks(move marks: Marks, move d: Data) -> Data {
+    if marks.is_empty() { return d }
+    .Marked { marks: move marks, inner: [move d] }
+}
+
+/// The value with one more mark.
+pub fn Value.with_mark(move v: Value, mark: str) -> Value {
+    let marks = Marks.new()
+    marks.insert(mark)
+    v.with_marks(move marks)
+}
+
+/// The value with these marks in addition to its own marks. To give a result
+/// the marks of another value, use `result.with_marks(other.marks())`.
+pub fn Value.with_marks(move v: Value, move marks: Marks) -> Value {
+    if marks.is_empty() { return v }
+    let Value { ty, data } = move v
+    let (own, inner) = split_marks(move data)
+    marks.add(own)
+    Value { ty: move ty, data: join_marks(move marks, move inner) }
+}
+
+/// Splits the value into the value without its own marks, and those marks. The
+/// values in it keep their marks.
+pub fn Value.unmark(move v: Value) -> (Value, Marks) {
+    let Value { ty, data } = move v
+    let (marks, inner) = split_marks(move data)
+    (Value { ty: move ty, data: move inner }, move marks)
+}

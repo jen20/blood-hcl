@@ -25,7 +25,23 @@ priv fn compare_states(a: State, b: State) -> Option<Verdict> {
 /// The first pair of elements that is not equal decides the result. For maps
 /// and objects, the order is that of the names. Two maps with different keys
 /// are not equal, whatever their elements are.
+///
+/// The result has all marks of both values and of the values in them. But if
+/// exactly one of the two is null, it has only their own marks, because their
+/// contents do not matter.
 pub fn ValueView.equals(move a: ValueView, move b: ValueView) -> Value {
+    let marks = Marks.new()
+    let p = a.unmark(mut marks)
+    let q = b.unmark(mut marks)
+    if p.is_null() == q.is_null() {
+        collect_marks(p, mut marks)
+        collect_marks(q, mut marks)
+    }
+    equals_bare(p, q).with_marks(move marks)
+}
+
+/// Compares two values without own marks. It ignores the marks in them.
+priv fn equals_bare(move a: ValueView, move b: ValueView) -> Value {
     let verdict = compare_states(view_state(a), view_state(b))
     match verdict {
         .Some(.Equal) => Value.bool(true),
@@ -74,7 +90,7 @@ priv struct Element { ty: view Type, data: view Data }
 
 /// Adds the elements directly in the contents.
 priv fn push_elements(ty: Type, data: Data, mut elements: Vec<Element>) from { elements, ty, data } {
-    match data {
+    match bare(data) {
         .Items(items) => match ty {
             .List(e) => for x in items { elements.push(Element { ty: e, data: x }) },
             .Tuple(types) => for i in 0..items.len() { elements.push(Element { ty: types[i], data: items[i] }) },
@@ -94,7 +110,7 @@ priv fn has_final_type(ty: Type, data: Data) -> bool {
     let elements: Vec<Element> = [Element { ty, data }]
     while elements.len() > 0 {
         let e = elements.pop() ?? { break }
-        if e.data is .Unknown(_) && has_dynamic(e.ty) { return false }
+        if bare(e.data) is .Unknown(_) && has_dynamic(e.ty) { return false }
         push_elements(e.ty, e.data, mut elements)
     }
     true
@@ -132,7 +148,7 @@ priv fn compare_contents(a: Data, b: Data) -> Verdict {
         match compare_states(data_state(pair.a), data_state(pair.b)) {
             .Some(.Equal) => (),
             .Some(v) => { return v },
-            .None => if differ(pair.a, pair.b, mut pairs) { return .Different },
+            .None => if differ(bare(pair.a), bare(pair.b), mut pairs) { return .Different },
         }
     }
     .Equal

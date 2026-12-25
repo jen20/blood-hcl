@@ -110,14 +110,14 @@ priv fn dynamic_view() -> ValueView from {} { ValueView { ty: .None, data: .Unkn
 
 /// Whether a key with the type `want` is known. The type of the key can also
 /// be the dynamic type, and then the key counts as unknown.
-priv fn known_key(key: Value, want: Type) -> bool fails { Error } {
-    if key.ty is .Dynamic { return false }
-    if key.ty != want { fail Error.WrongType }
+priv fn known_key(key: ValueView, want: Type) -> bool fails { Error } {
+    let .Some(ty) = key.ty else { return false }
+    if ty != want { fail Error.WrongType }
     key.is_known()
 }
 
 /// The index in a known key.
-priv fn key_index(key: Value) -> u64 fails { Error } {
+priv fn key_index(key: ValueView) -> u64 fails { Error } {
     let .Some(i) = key.as_number()?.to_i64() else { fail Error.NoSuchElement }
     if i < 0 { fail Error.NoSuchElement }
     i.to_u64()
@@ -145,7 +145,19 @@ priv fn view_keys(move v: ValueView) -> [str] from { v } fails { Error } {
 /// The result is unknown if the value or the key is unknown or has the
 /// dynamic type. For a tuple with an unknown key, the result has the dynamic
 /// type. An element that a map does not have is null, as in Go.
-pub fn ValueView.index(move v: ValueView, key: Value) -> ValueView from { v } fails { Error } {
+///
+/// The result has only the marks of the element itself. The read adds the
+/// marks of `v` and of the key to `marks`, because they also belong to the
+/// element and a borrowed value cannot hold them. A chain of reads can use one
+/// [[Marks]], and the end of the chain can be
+/// `at.to_value().with_marks(move marks)`.
+pub fn ValueView.index(move v: ValueView, key: Value, mut marks: Marks) -> ValueView from { v } fails { Error } {
+    let bare_key = key.as_view().unmark(mut marks)
+    element_at(v.unmark(mut marks), bare_key)?
+}
+
+/// Lends the element of a value without marks at a key without marks.
+priv fn element_at(move v: ValueView, move key: ValueView) -> ValueView from { v } fails { Error } {
     let .Some(ty) = v.ty else { return dynamic_view() }
     match ty {
         .List(_) => {
@@ -175,8 +187,17 @@ pub fn ValueView.index(move v: ValueView, key: Value) -> ValueView from { v } fa
 }
 
 /// Whether [[ValueView.index]] finds an element for the key: true, false, or
-/// an unknown bool. A key of the wrong type gives false.
+/// an unknown bool. A key of the wrong type gives false. The result has the
+/// marks of the value and of the key.
 pub fn ValueView.has_index(move v: ValueView, key: Value) -> Value fails { Error } {
+    let marks = Marks.new()
+    let bare_key = key.as_view().unmark(mut marks)
+    let found = has_element_at(v.unmark(mut marks), bare_key)?
+    found.with_marks(move marks)
+}
+
+/// [[ValueView.has_index]] for a value and a key without marks.
+priv fn has_element_at(move v: ValueView, move key: ValueView) -> Value fails { Error } {
     let .Some(ty) = v.ty else { return unknown_bool() }
     let want: Type = match ty {
         .List(_) => .Number,
@@ -193,19 +214,22 @@ pub fn ValueView.has_index(move v: ValueView, key: Value) -> Value fails { Error
 }
 
 /// Lends an attribute of an object. An attribute of an unknown object is
-/// unknown, and so is one of a value of the dynamic type.
-pub fn ValueView.attribute(move v: ValueView, name: str) -> ValueView from { v } fails { Error } {
-    let .Some(ty) = v.ty else { return dynamic_view() }
+/// unknown, and so is one of a value of the dynamic type. The read adds the
+/// marks of `v` to `marks`, as [[ValueView.index]] does.
+pub fn ValueView.attribute(move v: ValueView, name: str, mut marks: Marks) -> ValueView from { v } fails { Error } {
+    let w = v.unmark(mut marks)
+    let .Some(ty) = w.ty else { return dynamic_view() }
     let .Object { names, .. } = ty else { fail Error.WrongType }
     let .Some(i) = find_name(names, name) else { fail Error.NoSuchElement }
-    if !v.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
-    let items = view_items(move v)?
+    if !w.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
+    let items = view_items(move w)?
     ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
 }
 
 /// The number of elements or attributes. The type of a tuple or object gives
-/// it, so the value itself can be null or unknown.
+/// it, so the value itself can be null or unknown. It cannot have marks.
 pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
+    if v.is_marked() { fail no_contents(v, has_elements(v)) }
     if v.ty is .Some(ty) {
         match ty {
             .Tuple(types) => { return types.len() },
@@ -218,8 +242,15 @@ pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
 }
 
 /// The number of elements as a value. It is unknown if a list, a map or a
-/// value of the dynamic type is unknown.
+/// value of the dynamic type is unknown. The result has the marks of the value.
 pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
+    let marks = Marks.new()
+    let length = bare_length(v.unmark(mut marks))?
+    length.with_marks(move marks)
+}
+
+/// [[ValueView.length]] for a value without marks.
+priv fn bare_length(move v: ValueView) -> Value fails { Error } {
     if !v.is_known() {
         // As in Go, an unknown object has no length, but a tuple has one.
         let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_), .None => true }
@@ -232,9 +263,9 @@ pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
 /// The key of the element at a place from zero up to [[ValueView.count]]. The
 /// key is a number for a list or tuple, and a string for a map or object. The
 /// order is that of the elements, or that of the bytes of the keys. The value
-/// must be known.
+/// must be known, and it cannot have marks.
 pub fn ValueView.key_at(move v: ValueView, i: u64) -> Value fails { Error } {
-    if !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    if v.is_marked() || !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
     if i >= v.count()? { fail Error.NoSuchElement }
     if v.ty is .Some(.Map(_)) { return normal_string(view_keys(move v)?[i]) }
     if v.ty is .Some(.Object { names, .. }) { return normal_string(names[i]) }
@@ -243,7 +274,7 @@ pub fn ValueView.key_at(move v: ValueView, i: u64) -> Value fails { Error } {
 
 /// Lends the element at a place, as for [[ValueView.key_at]].
 pub fn ValueView.value_at(move v: ValueView, i: u64) -> ValueView from { v } fails { Error } {
-    if !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    if v.is_marked() || !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
     if i >= v.count()? { fail Error.NoSuchElement }
     let .Some(ty) = v.ty else { fail Error.WrongType }
     let items = view_items(move v)?
@@ -259,18 +290,18 @@ priv fn has_elements(v: ValueView) -> bool {
 priv fn normal_string(s: str) -> Value { Value { ty: .String, data: .Str(s.clone()) } }
 
 /// The same as [[ValueView.index]].
-pub fn Value.index(v: Value, key: Value) -> ValueView from { v } fails { Error } {
+pub fn Value.index(v: Value, key: Value, mut marks: Marks) -> ValueView from { v } fails { Error } {
     let w = v.as_view()
-    w.index(key)?
+    w.index(key, mut marks)?
 }
 
 /// The same as [[ValueView.has_index]].
 pub fn Value.has_index(v: Value, key: Value) -> Value fails { Error } { v.as_view().has_index(key)? }
 
 /// The same as [[ValueView.attribute]].
-pub fn Value.attribute(v: Value, name: str) -> ValueView from { v } fails { Error } {
+pub fn Value.attribute(v: Value, name: str, mut marks: Marks) -> ValueView from { v } fails { Error } {
     let w = v.as_view()
-    w.attribute(name)?
+    w.attribute(name, mut marks)?
 }
 
 /// The same as [[ValueView.count]].

@@ -69,6 +69,7 @@ priv fn Machine.value_for(mut m: Machine, word: str) -> Value fails { std.Malfor
     if word == "notnull" { let _ = m.pop_type(); return Value.unknown(.Bool).equals(Value.bool(true)) }
     if word == "emptylist" { return Value.list_of(m.pop_type(), [])? }
     if word == "emptymap" { return Value.map_of(m.pop_type(), [])? }
+    if word.starts_with("mark/") { return (m.values.pop() ?? Value.null(.Dynamic)).with_mark(word[5..]) }
     if word.starts_with("s:") { return Value.string(word[2..].clone()) }
     if word.starts_with("n:") { return Value.number(Number.parse(word[2..])?) }
     let inner = word[1..word.len() - 1].clone()
@@ -164,7 +165,12 @@ priv fn program_for(root: ValueView) -> str fails { TooManyDigits, Error } {
     let words: Vec<str> = []
     let steps: Vec<ValueView> = [root]
     while steps.len() > 0 {
-        let v = steps.pop() ?? { break }
+        let marked = steps.pop() ?? { break }
+        // The words are in reverse order, and so are the marks.
+        let marks = Marks.new()
+        let v = marked.unmark(mut marks)
+        let names = marks.names()
+        for i in 0..names.len() { words.push("mark/${names[names.len() - 1 - i]}") }
         let (word, needs_type) = value_word(v)?
         words.push(move word)
         if needs_type { push_types_of(v, mut words); continue }
@@ -183,8 +189,9 @@ priv fn value_or_error(r: Result<Value, Error>) -> str fails { TooManyDigits, Er
     match r { .Ok(v) => program_for(v.as_view())?, .Err(_) => "error" }
 }
 
-priv fn view_or_error(r: Result<ValueView, Error>) -> str fails { TooManyDigits, Error } {
-    match r { .Ok(v) => program_for(v)?, .Err(_) => "error" }
+/// The result of a read that adds marks to `marks`.
+priv fn read_or_error(r: Result<ValueView, Error>, marks: Marks) -> str fails { TooManyDigits, Error } {
+    match r { .Ok(v) => program_for(v.to_value().with_marks(marks.clone()).as_view())?, .Err(_) => "error" }
 }
 
 /// The keys and values that the places of a value give.
@@ -199,8 +206,8 @@ priv fn elements_of(v: Value) -> str fails { TooManyDigits, Error } {
 }
 
 /// Compares every row of one kind with the result from go-cty.
-priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
-    let text = std.sys.Fs.read_text("cty/testdata/containers.tsv")?
+priv fn compare_containers(file: str, kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
     for line in text.lines() {
@@ -218,10 +225,14 @@ priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.A
         } else if kind == "index" {
             let v = value_of_program(f[1])?
             let key = value_of_program(f[2])?
-            got = "${f[1]}\t${f[2]}\t${view_or_error(try v.index(key))?}\t${value_or_error(try v.has_index(key))?}"
+            let marks = Marks.new()
+            let element = try v.index(key, mut marks)
+            got = "${f[1]}\t${f[2]}\t${read_or_error(element, marks)?}\t${value_or_error(try v.has_index(key))?}"
         } else if kind == "attribute" {
             let v = value_of_program(f[1])?
-            got = "${f[1]}\t${f[2]}\t${view_or_error(try v.attribute(f[2]))?}"
+            let marks = Marks.new()
+            let attribute = try v.attribute(f[2], mut marks)
+            got = "${f[1]}\t${f[2]}\t${read_or_error(attribute, marks)?}"
         } else if kind == "length" {
             let v = value_of_program(f[1])?
             let count = match try v.count() { .Ok(n) => "$n", .Err(_) => "error" }
@@ -245,15 +256,22 @@ priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.A
     assert rows >= least
 }
 
-test "types match go-cty: contents and names" { provide { std.sys.Host } { compare_containers("type", 30)? } }
-test "types match go-cty: equality" { provide { std.sys.Host } { compare_containers("sametype", 900)? } }
+test "types match go-cty: contents and names" { provide { std.sys.Host } { compare_containers("containers.tsv", "type", 30)? } }
+test "types match go-cty: equality" { provide { std.sys.Host } { compare_containers("containers.tsv", "sametype", 900)? } }
 
-test "values match go-cty: elements" { provide { std.sys.Host } { compare_containers("value", 700)? } }
-test "values match go-cty: index" { provide { std.sys.Host } { compare_containers("index", 1700)? } }
-test "values match go-cty: attribute" { provide { std.sys.Host } { compare_containers("attribute", 400)? } }
-test "values match go-cty: length" { provide { std.sys.Host } { compare_containers("length", 80)? } }
-test "values match go-cty: keys and values in order" { provide { std.sys.Host } { compare_containers("elements", 80)? } }
-test "values match go-cty: equality of containers" { provide { std.sys.Host } { compare_containers("equal", 10000)? } }
+test "values match go-cty: elements" { provide { std.sys.Host } { compare_containers("containers.tsv", "value", 700)? } }
+test "values match go-cty: index" { provide { std.sys.Host } { compare_containers("containers.tsv", "index", 1700)? } }
+test "values match go-cty: attribute" { provide { std.sys.Host } { compare_containers("containers.tsv", "attribute", 400)? } }
+test "values match go-cty: length" { provide { std.sys.Host } { compare_containers("containers.tsv", "length", 80)? } }
+test "values match go-cty: keys and values in order" { provide { std.sys.Host } { compare_containers("containers.tsv", "elements", 80)? } }
+test "values match go-cty: equality of containers" { provide { std.sys.Host } { compare_containers("containers.tsv", "equal", 10000)? } }
+
+test "marks match go-cty: elements with marks" { provide { std.sys.Host } { compare_containers("marks.tsv", "value", 340)? } }
+test "marks match go-cty: index" { provide { std.sys.Host } { compare_containers("marks.tsv", "index", 590)? } }
+test "marks match go-cty: attribute" { provide { std.sys.Host } { compare_containers("marks.tsv", "attribute", 130)? } }
+test "marks match go-cty: length" { provide { std.sys.Host } { compare_containers("marks.tsv", "length", 46)? } }
+test "marks match go-cty: keys and values" { provide { std.sys.Host } { compare_containers("marks.tsv", "elements", 46)? } }
+test "marks match go-cty: equality" { provide { std.sys.Host } { compare_containers("marks.tsv", "equal", 3000)? } }
 
 test "an optional attribute must be one of the attributes" {
     assert (try Type.object_with_optional([("a", .String)], ["b"])) is .Err(.NoSuchElement)
@@ -293,25 +311,27 @@ test "the constructors of collections refuse values that do not fit" {
 }
 
 test "the last value for a name counts" {
+    let marks = Marks.new()
     let object = Value.object([("e\u{301}", Value.bool(true)), ("a", Value.string("")), ("\u{E9}", Value.bool(false))])
     assert object == Value.object([("a", Value.string("")), ("\u{E9}", Value.bool(false))])
     let map = Value.map([("k", Value.bool(true)), ("k", Value.bool(false))])?
     assert map.count()? == 1
-    assert !map.index(Value.string("k"))?.as_bool()?
+    assert !map.index(Value.string("k"), mut marks)?.as_bool()?
 }
 
 test "a read says why it has no result" {
+    let marks = Marks.new()
     let list = Value.list([Value.bool(true)])?
     let index = Value.number(Number.from_i64(1))
-    assert (try list.index(index)) is .Err(.NoSuchElement)
-    assert (try list.index(Value.string("a"))) is .Err(.WrongType)
-    assert (try list.index(Value.null(.Number))) is .Err(.Null)
-    assert (try list.attribute("a")) is .Err(.WrongType)
-    assert (try Value.null(.List(.Bool)).index(index)) is .Err(.Null)
-    assert (try Value.bool(true).index(index)) is .Err(.WrongType)
+    assert (try list.index(index, mut marks)) is .Err(.NoSuchElement)
+    assert (try list.index(Value.string("a"), mut marks)) is .Err(.WrongType)
+    assert (try list.index(Value.null(.Number), mut marks)) is .Err(.Null)
+    assert (try list.attribute("a", mut marks)) is .Err(.WrongType)
+    assert (try Value.null(.List(.Bool)).index(index, mut marks)) is .Err(.Null)
+    assert (try Value.bool(true).index(index, mut marks)) is .Err(.WrongType)
     let object = Type.object([("a", .Bool)])
-    assert (try Value.null(object.clone()).attribute("a")) is .Err(.Null)
-    assert (try Value.unknown(object.clone()).attribute("b")) is .Err(.NoSuchElement)
+    assert (try Value.null(object.clone()).attribute("a", mut marks)) is .Err(.Null)
+    assert (try Value.unknown(object.clone()).attribute("b", mut marks)) is .Err(.NoSuchElement)
     assert (try Value.unknown(object.clone()).length()) is .Err(.Unknown)
     assert (try Value.unknown(.List(.Bool)).count()) is .Err(.Unknown)
     assert (try Value.null(.List(.Bool)).length()) is .Err(.Null)
@@ -338,28 +358,29 @@ test "the first name that is not equal decides, but different keys come first" {
 }
 
 /// A chain of reads whose result borrows only from the value at its start.
-priv fn follow(root: Value, name: str, times: u64) -> ValueView from { root } fails { Error } {
+priv fn follow(root: Value, name: str, times: u64, mut marks: Marks) -> ValueView from { root } fails { Error } {
     let at = root.as_view()
-    for _ in 0..times { at = at.attribute(name)? }
+    for _ in 0..times { at = at.attribute(name, mut marks)? }
     at
 }
 
 /// The budget fails the test if a read copies the 1000 strings of the list. The
 /// conversion of the key to an integer needs a few allocations.
 @budget(max_heap_allocs: 10)
-priv fn read_deep(root: Value, key: Value) -> bool fails { Error } {
-    let list = follow(root, "next", 3)?
-    list.index(key)?.as_str()? == "a string that is too long to store without the heap"
+priv fn read_deep(root: Value, key: Value, mut marks: Marks) -> bool fails { Error } {
+    let list = follow(root, "next", 3, mut marks)?
+    list.index(key, mut marks)?.as_str()? == "a string that is too long to store without the heap"
 }
 
 test "a read of one element copies nothing" {
+    let marks = Marks.new()
     let texts: Vec<Value> = []
     for _ in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap")) }
     let v = Value.list(move texts)?
     for _ in 0..3 { v = Value.object([("next", move v), ("other", Value.bool(true))]) }
-    assert read_deep(v, Value.number(Number.from_i64(999)))?
-    assert follow(v, "next", 2)?.to_value().attribute("next")?.count()? == 1000
-    assert follow(v, "next", 3)?.equals(follow(v, "next", 3)?).as_bool()?
-    assert follow(v, "other", 1)?.known_type() is .Some(.Bool)
+    assert read_deep(v, Value.number(Number.from_i64(999)), mut marks)?
+    assert follow(v, "next", 2, mut marks)?.to_value().attribute("next", mut marks)?.count()? == 1000
+    assert follow(v, "next", 3, mut marks)?.equals(follow(v, "next", 3, mut marks)?).as_bool()?
+    assert follow(v, "other", 1, mut marks)?.known_type() is .Some(.Bool)
     assert Value.unknown(.Dynamic).as_view().known_type().is_none()
 }

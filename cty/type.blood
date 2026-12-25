@@ -46,13 +46,19 @@ priv fn find_name(names: [str], name: str) -> Option<u64> {
 }
 
 priv fn find_normal_name(names: [str], name: str) -> Option<u64> {
+    let at = place_of(names, name)
+    if at < names.len() && names[at] == name { .Some(at) } else { .None }
+}
+
+/// The place of the first of the sorted names that is not less than `name`.
+priv fn place_of(names: [str], name: str) -> u64 {
     let from: u64 = 0
     let to = names.len()
     while from < to {
         let at = from + (to - from) / 2
         if names[at] < name { from = at + 1 } else { to = at }
     }
-    if from < names.len() && names[from] == name { .Some(from) } else { .None }
+    from
 }
 
 /// The object type with these attributes. If a name occurs more than once,

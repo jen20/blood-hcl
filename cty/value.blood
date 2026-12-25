@@ -3,8 +3,8 @@ namespace cty
 
 /// A value: a type, and contents that can be null or unknown.
 ///
-/// `==` compares two values exactly, with their types and what is known about
-/// them. [[Value.equals]] is the comparison of the HCL language. A
+/// `==` compares two values exactly, with their types, their marks and what is
+/// known about them. [[Value.equals]] is the comparison of the HCL language. A
 /// [[ValueView]] lends a value, or an element of one, without a copy.
 @derive(Eq)
 pub struct Value { priv ty: Type, priv data: Data }
@@ -27,6 +27,16 @@ priv enum Data {
     /// The elements of a map. The keys are in NFC and in the order of their
     /// bytes, and `items` has the same order.
     Entries { keys: Vec<str>, items: Vec<Data> },
+    /// Contents with marks. There is at least one mark, and `inner` has exactly
+    /// one item, which is a different variant. It is a `Vec` because Blood
+    /// 0.0.22 copies a `Data` that code moves out of a `Data`. [[bare]] gives
+    /// the contents without the marks.
+    Marked { marks: Marks, inner: Vec<Data> },
+}
+
+/// The contents of a value without its own marks.
+priv fn bare(d: Data) -> view Data from { d } {
+    match d { .Marked { inner, .. } => inner[0], _ => d }
 }
 
 /// What is known about an unknown value.
@@ -44,6 +54,9 @@ pub enum Error {
     Unknown,
     /// There is no element with that index, or no attribute with that name.
     NoSuchElement,
+    /// The value has marks. Remove them first, for example with
+    /// [[Value.unmark]] or [[ValueView.unmark]].
+    Marked,
 }
 
 /// The reason why values cannot be the elements of one collection.
@@ -120,7 +133,7 @@ priv enum DataView { Null, Unknown, Stored(view Data) }
 priv enum State { Null, Unknown, UnknownNotNull, Known }
 
 priv fn data_state(d: Data) -> State {
-    match d {
+    match bare(d) {
         .Null => .Null,
         .Unknown(r) => if r.not_null { .UnknownNotNull } else { .Unknown },
         _ => .Known,
@@ -162,6 +175,7 @@ pub fn ValueView.is_definitely_not_null(move v: ValueView) -> bool { view_state(
 /// contents of the wanted kind.
 priv fn no_contents(v: ValueView, fits: bool) -> Error {
     if !fits && v.ty.is_some() { return .WrongType }
+    if v.is_marked() { return .Marked }
     match view_state(v) {
         .Null => .Null,
         .Known => .WrongType,

@@ -22,7 +22,7 @@ priv fn deep_type(depth: u64, move leaf: cty.Type) -> cty.Type {
 }
 
 /// A value of the type that [[deep_type]] gives.
-priv fn deep_value(depth: u64, move leaf: cty.Value) -> Option<cty.Value> {
+pub fn deep_value(depth: u64, move leaf: cty.Value) -> Option<cty.Value> {
     let v = move leaf
     for i in 0..depth {
         v = match i % 4 {
@@ -37,6 +37,7 @@ priv fn deep_value(depth: u64, move leaf: cty.Value) -> Option<cty.Value> {
 
 /// Reads the last element at each level, down to the leaf.
 priv fn read_down(root: cty.Value, depth: u64) -> bool {
+    let marks = cty.Marks.new()
     let zero = cty.Value.number(cty.Number.from_i64(0))
     let one = cty.Value.number(cty.Number.from_i64(1))
     let key = cty.Value.string("k")
@@ -45,10 +46,10 @@ priv fn read_down(root: cty.Value, depth: u64) -> bool {
     while i > 0 {
         i = i - 1
         at = match i % 4 {
-            0 => at.index(zero) ?? { return false },
-            1 => at.index(key) ?? { return false },
-            2 => at.index(one) ?? { return false },
-            _ => at.attribute("b") ?? { return false },
+            0 => at.index(zero, mut marks) ?? { return false },
+            1 => at.index(key, mut marks) ?? { return false },
+            2 => at.index(one, mut marks) ?? { return false },
+            _ => at.attribute("b", mut marks) ?? { return false },
         }
     }
     (at.as_str() ?? { return false }) == "leaf"
@@ -139,7 +140,7 @@ priv fn type_parts(depth: u64) -> bool fails { cty.Error } {
 }
 
 /// The key of the last element of the value that [[deep_value]] gives.
-priv fn last_key(depth: u64) -> cty.Value {
+pub fn last_key(depth: u64) -> cty.Value {
     match (depth - 1) % 4 {
         0 => cty.Value.number(cty.Number.from_i64(0)),
         1 => cty.Value.string("k"),
@@ -150,6 +151,7 @@ priv fn last_key(depth: u64) -> cty.Value {
 
 /// Reads the outer value and its last element, from the value and its view.
 priv fn read_root(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let marks = cty.Marks.new()
     let w = v.as_view()
     let last = v.count()? - 1
     let key = last_key(depth)
@@ -157,9 +159,9 @@ priv fn read_root(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
     if v.key_at(last)? != key || w.key_at(last)? != key { return false }
     if !read_down(v.value_at(last)?.to_value(), depth - 1) || !read_down(w.value_at(last)?.to_value(), depth - 1) { return false }
     if v.type_of().is_object() {
-        if !read_down(v.attribute("b")?.to_value(), depth - 1) || !read_down(w.attribute("b")?.to_value(), depth - 1) { return false }
+        if !read_down(v.attribute("b", mut marks)?.to_value(), depth - 1) || !read_down(w.attribute("b", mut marks)?.to_value(), depth - 1) { return false }
     } else {
-        if !read_down(v.index(key)?.to_value(), depth - 1) || !read_down(w.index(key)?.to_value(), depth - 1) { return false }
+        if !read_down(v.index(key, mut marks)?.to_value(), depth - 1) || !read_down(w.index(key, mut marks)?.to_value(), depth - 1) { return false }
     }
     if !v.is_known() || v.is_null() || !v.is_definitely_not_null() { return false }
     if !w.is_known() || w.is_null() || !w.is_definitely_not_null() { return false }
@@ -169,6 +171,7 @@ priv fn read_root(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
 
 /// Makes a null and an unknown value of a deep type, and reads them.
 priv fn read_null(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let marks = cty.Marks.new()
     let null = cty.Value.null(v.type_of().to_owned())
     let unknown = cty.Value.unknown(v.type_of().to_owned())
     if !null.is_null() || !null.is_known() || null.is_definitely_not_null() || unknown.is_known() || unknown.is_null() { return false }
@@ -176,17 +179,18 @@ priv fn read_null(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
     if v.equals(null).as_bool()? || !null.equals(null).as_bool()? || null.equals(unknown).is_known() { return false }
     let key = last_key(depth)
     if v.type_of().is_object() {
-        return !unknown.attribute("b")?.is_known() && (try null.attribute("b")) is .Err(.Null)
+        return !unknown.attribute("b", mut marks)?.is_known() && (try null.attribute("b", mut marks)) is .Err(.Null)
     }
-    !unknown.index(key)?.is_known() && (try null.index(key)) is .Err(.Null)
+    !unknown.index(key, mut marks)?.is_known() && (try null.index(key, mut marks)) is .Err(.Null)
 }
 
 /// Looks for keys, also with a deep value as the key.
 priv fn find_keys(v: cty.Value, depth: u64) -> bool fails { cty.Error } {
+    let marks = cty.Marks.new()
     let key = last_key(depth)
-    if v.type_of().is_object() { return (try v.has_index(key)) is .Err(.WrongType) && (try v.index(v)) is .Err(.WrongType) }
+    if v.type_of().is_object() { return (try v.has_index(key)) is .Err(.WrongType) && (try v.index(v, mut marks)) is .Err(.WrongType) }
     if !v.has_index(key)?.as_bool()? || !v.as_view().has_index(key)?.as_bool()? { return false }
-    !v.has_index(v)?.as_bool()? && (try v.index(v)) is .Err(.WrongType) && (try v.attribute("b")) is .Err(.WrongType)
+    !v.has_index(v)?.as_bool()? && (try v.index(v, mut marks)) is .Err(.WrongType) && (try v.attribute("b", mut marks)) is .Err(.WrongType)
 }
 
 /// The readers of strings, numbers and bools refuse a deep value.

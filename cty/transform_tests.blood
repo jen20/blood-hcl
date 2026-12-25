@@ -54,7 +54,7 @@ priv fn exit_text(v: Value, rule: str) -> str fails { TooManyDigits, Error, Elem
             match change_value(rule, path, x)? { .Some(y) => move y, .None => move x }
         }?
         program_for(got.as_view())?
-    } catch { TransformError { .. } => "error", _ => ? }
+    } catch { PathError { .. } => "error", _ => ? }
 }
 
 priv fn both_text(v: Value, enter: str, exit: str) -> str fails { TooManyDigits, Error } {
@@ -96,7 +96,7 @@ test "a transform that gives a list different types fails at the path of the lis
     let found = try {
         let _ = v.transform { path, move x => if path.is_at(first) { Value.number(Number.from_i64(1)) } else { move x } }?
         false
-    } catch { TransformError { path, error } => path == Path.new().attribute("list") && error == ElementsError.Mixed { first: .Number, second: .Bool } }
+    } catch { PathError { path, message } => path == Path.new().attribute("list") && message == "all elements must have the same type, but have number and bool" }
     assert found
 }
 
@@ -113,7 +113,7 @@ test "a failure of the function ends the transform" {
             move x
         }?
         false
-    } catch { Refused { path } => path == Path.new().index(Value.number(Number.from_i64(1))), TransformError { .. } => false }
+    } catch { Refused { path } => path == Path.new().index(Value.number(Number.from_i64(1))), PathError { .. } => false }
     assert found && calls == 2
 }
 

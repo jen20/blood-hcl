@@ -64,7 +64,7 @@ priv fn check(name: str, levels: u64) -> bool {
     check_layers(name, .Sets, levels) ?? false
 }
 
-priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError, cty.StepError, cty.TransformError } {
+priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError, cty.StepError, cty.PathError } {
     let v = deep_value(layers, n, text("a"))?
     if name == "walk" { return walk(v, n) }
     if name == "walk_path" { return walk_path(layers, v, n) }
@@ -120,7 +120,7 @@ priv fn walk_path(layers: Layers, v: cty.Value, n: u64) -> bool {
     good == 1
 }
 
-priv fn transform(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+priv fn transform(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
     let same = v.transform { _, move x => move x }?
     if same != v { return false }
     let changed = v.transform { _, move x => if x.type_of() is .String { cty.Value.string("b") } else { move x } }?
@@ -137,7 +137,7 @@ priv fn transform_error(v: cty.Value, n: u64) -> bool {
             if path.len() == 1 && calls <= 2 * n + 1 { cty.Value.tuple([move x]) } else { move x }
         }?
         false
-    } catch { cty.TransformError { path, error } => path == cty.Path.new() && error is .Mixed { .. } }
+    } catch { cty.PathError { path, message } => path == cty.Path.new() && message.starts_with("all elements must have the same type") }
 }
 
 /// Goes through all values, and puts others in the place of strings.
@@ -173,21 +173,21 @@ impl cty.Transformer for Changer {
     }
 }
 
-priv fn transform_keep(v: cty.Value, n: u64) -> bool fails { cty.TransformError } {
+priv fn transform_keep(v: cty.Value, n: u64) -> bool fails { cty.PathError } {
     let t = changer(.None, 0)
     let .Some(got) = v.transform_with(mut t)? else { return false }
     got == v && t.good && t.enters == t.exits && t.deepest == n
 }
 
 /// Puts a deep value in the place of the leaf of a deep value.
-priv fn transform_replace(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+priv fn transform_replace(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
     let t = changer(.Some(deep_value(layers, n, text("b"))?), 0)
     let .Some(got) = v.transform_with(mut t)? else { return false }
     t.good && t.enters == t.exits && t.deepest == 2 * n && got == deep_value(layers, n, deep_value(layers, n, text("b"))?)?
 }
 
 /// Puts a new value in the place of a value at each level.
-priv fn transform_grow(n: u64) -> bool fails { cty.ElementsError, cty.TransformError } {
+priv fn transform_grow(n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
     let t = changer(.None, n)
     let .Some(got) = text("a").transform_with(mut t)? else { return false }
     let expected = text("a")

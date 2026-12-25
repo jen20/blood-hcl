@@ -38,7 +38,7 @@ priv fn shares_hash(all: [Slot], i: u64) -> bool {
 /// Gives keys to the elements that need one and have none, and removes the
 /// others. The slots must be in the order of the hashes. The result says if a
 /// slot has a new key, so that the order of the keys can be wrong.
-priv fn update_keys(ty: Type, items: [Data], mut all: Vec<Slot>) -> bool {
+priv fn update_keys(ty: TypeRef, items: [Data], mut all: Vec<Slot>) -> bool {
     let changed = false
     for i in 0..all.len() {
         if !shares_hash(all, i) { all[i].key = 0; continue }
@@ -58,7 +58,7 @@ priv fn slot_order(a: Slot, b: Slot) -> Ordering {
 
 /// The slot of the element that is equal to these contents, if there is one. As
 /// in Go, contents with something unknown in them are equal to no element.
-priv fn find_slot(ty: Type, items: [Data], slots: Slots, digest: Digest, data: Data) -> Option<u64> {
+priv fn find_slot(ty: TypeRef, items: [Data], slots: Slots, digest: Digest, data: Data) -> Option<u64> {
     // Values that differ only in what is unknown can all have the same hash.
     if any_unknown(data) { return .None }
     let i = first_slot(slots, digest.crc, 0)
@@ -86,14 +86,14 @@ priv fn state_rank(d: Data) -> u64 {
 }
 
 /// The first part of the text of an element, if the text decides the order.
-priv fn order_text(ty: Type, d: Data) -> str {
-    if ty is .String | .Number | .Bool || state_rank(d) != 0 { return "" }
+priv fn order_text(ty: TypeRef, d: Data) -> str {
+    if ref_is_primitive(ty) || state_rank(d) != 0 { return "" }
     data_text(ty, d, FIRST_TEXT)
 }
 
 /// The order of two elements of type `ty`, where `s` and `t` are the results of
 /// [[order_text]]. Elements that are equal here can still be different.
-priv fn element_order(ty: Type, a: Data, s: str, b: Data, t: str) -> Ordering {
+priv fn element_order(ty: TypeRef, a: Data, s: str, b: Data, t: str) -> Ordering {
     let rank = state_rank(a)
     let other_rank = state_rank(b)
     if rank != other_rank { return rank.cmp(other_rank) }
@@ -117,7 +117,7 @@ priv fn element_order(ty: Type, a: Data, s: str, b: Data, t: str) -> Ordering {
 /// Go sorts the strings, numbers and bools by their values, and all others by
 /// their texts. If that does not decide the order of two elements, their hashes
 /// do, and then the order in which they came.
-priv fn make_members(ty: Type, move given: Vec<Data>) -> (Vec<Data>, Slots) {
+priv fn make_members(ty: TypeRef, move given: Vec<Data>) -> (Vec<Data>, Slots) {
     let items = move given
     let all = Vec.with_capacity<Slot>(items.len())
     for i in 0..items.len() { all.push(Slot { digest: data_digest(ty, items[i]), key: 0, at: i }) }
@@ -200,7 +200,7 @@ pub fn Value.set_of(move ty: Type, move elements: Vec<Value>) -> Value fails { E
 priv fn make_set(move elements: Vec<Value>, move ty: Option<Type>) -> Value fails { ElementsError } {
     let marks = Marks.new()
     let (common, data) = same_type_contents(take_marks(move elements, mut marks), move ty)?
-    let (items, slots) = make_members(common, move data)
+    let (items, slots) = make_members(.Whole(common), move data)
     Value { ty: .Set(move common), data: members_data(move items, move slots) }.with_marks(move marks)
 }
 
@@ -224,12 +224,12 @@ pub fn ValueView.has_element(move v: ValueView, element: Value) -> Value fails {
     if !x.is_known() { return unknown_bool().with_marks(move marks) }
     if !same_type { return Value.bool(false).with_marks(move marks) }
     collect_marks(x, mut marks)
-    let found = has_member(ty, set, x)
+    let found = has_member(.Whole(ty), set, x)
     let result = if !found && !set.is_wholly_known() { unknown_bool() } else { Value.bool(found) }
     result.with_marks(move marks)
 }
 
-priv fn has_member(ty: Type, set: ValueView, x: ValueView) -> bool {
+priv fn has_member(ty: TypeRef, set: ValueView, x: ValueView) -> bool {
     let .Stored(.Members { items, slots, .. }) = set.data else { return false }
     match x.data {
         .Stored(d) => find_slot(ty, items, slots, data_digest(ty, d), d).is_some(),

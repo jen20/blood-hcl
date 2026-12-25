@@ -21,11 +21,9 @@ priv enum Node {
 priv struct TypeTable {
     /// The number of a type is its place. The values have no meaning.
     nodes: Map<Node, bool>,
-    /// The type that [[type_with_id]] made last, with its number.
-    last: Option<(u64, Type)>,
 }
 
-priv fn new_table() -> TypeTable { TypeTable { nodes: Map.new(), last: .None } }
+priv fn new_table() -> TypeTable { TypeTable { nodes: Map.new() } }
 
 priv fn node_at(t: TypeTable, id: u64) -> view Node from { t } {
     let nodes = t.nodes.keys_view()
@@ -86,25 +84,14 @@ priv fn push_ids(node: Node, mut steps: Vec<IdStep>) {
     }
 }
 
-/// Makes the type with a number. If the type that this made last is a part of
-/// it and came back with [[keep_type]], that part needs no work. So a loop
-/// from the inner sets of a value to the outer ones looks at each level once.
-priv fn type_with_id(mut t: TypeTable, id: u64) -> Type {
-    let last: Option<(u64, Type)> = .None
-    std.mem.swap(mut t.last, mut last)
+/// Makes the type with a number.
+priv fn type_with_id(t: TypeTable, id: u64) -> Type {
     let steps: Vec<IdStep> = [IdStep.Visit(id)]
     let done: Vec<Type> = []
     while steps.len() > 0 {
         let step = steps.pop() ?? { break }
         match step {
             .Visit(at) => {
-                let ready = match last { .Some((known, _)) => known == at, .None => false }
-                if ready {
-                    let taken: Option<(u64, Type)> = .None
-                    std.mem.swap(mut last, mut taken)
-                    if move taken is .Some((_, ty)) { done.push(move ty) }
-                    continue
-                }
                 steps.push(IdStep.Close(at))
                 push_ids(node_at(t, at), mut steps)
             },
@@ -126,7 +113,3 @@ priv fn type_with_id(mut t: TypeTable, id: u64) -> Type {
     }
     done.pop() ?? Type.Dynamic
 }
-
-/// Gives a type back to the table, so that the next [[type_with_id]] can
-/// use it.
-priv fn keep_type(mut t: TypeTable, id: u64, move ty: Type) { t.last = .Some((id, move ty)) }

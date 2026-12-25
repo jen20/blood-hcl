@@ -43,7 +43,7 @@ priv fn close_known(ty: Type, move f: Frame) -> Data {
     // A null set has no elements to put back.
     if f.leaf.is_some() { return close_frame(move f) }
     let Frame { marks, items, .. } = move f
-    let (members, slots) = make_members(element, move items)
+    let (members, slots) = make_members(.Whole(element), move items)
     join_marks(move marks, members_data(move members, move slots))
 }
 

@@ -1,0 +1,195 @@
+/// The expressions of the JSON syntax.
+///
+/// A JSON value becomes nodes of the syntax tree. The strings in it can be
+/// templates, so their nodes are in the same tree.
+namespace hcl
+
+/// The text of a JSON string, and what it is in the native syntax.
+///
+/// The meaning of a string depends on the question. An evaluation takes it as a
+/// template, and [[Expression.as_traversal]] and [[Expression.as_call]] take it as
+/// an expression. If the text can be none of these, the parts here are empty.
+priv struct JsonString {
+    text: str,
+    /// The template, if the text is one with sequences.
+    template: Option<u64>,
+    /// The function call, if the text is one.
+    call: Option<u64>,
+    /// The errors of the template, as a part of `Expression.errors`.
+    first: u64,
+    end: u64,
+}
+
+/// What to do for the nodes of a JSON value.
+priv enum JsonNodeStep {
+    Value(JsonNode),
+    Key { name: str, span: Span },
+    /// Makes the node of an array or object from the last `count` nodes.
+    Join { span: Span, is_object: bool, count: u64 },
+}
+
+priv struct JsonNodes { filename: str, nodes: Vec<Node>, errors: Vec<Diagnostic> }
+
+priv fn json_expression(filename: str, move value: JsonNode) -> Expression from {} {
+    let b = JsonNodes { filename: filename.clone(), nodes: [], errors: [] }
+    let done: Vec<u64> = []
+    let steps: Vec<JsonNodeStep> = [JsonNodeStep.Value(move value)]
+    while (try steps.pop()) is .Ok(step) {
+        match move step {
+            .Value(node) => add_json_value(mut b, move node, mut steps, mut done),
+            .Key { name, span } => done.push(add_json_string(mut b, move name, span)),
+            .Join { span, is_object, count } => {
+                let inside = done[done.len() - count..].to_vec()
+                done.truncate(done.len() - count)
+                done.push(push_json_node(mut b, span, if is_object { NodeKind.JsonObject { items: move inside } } else { NodeKind.JsonArray { elements: move inside } }))
+            },
+        }
+    }
+    let JsonNodes { nodes, errors, .. } = move b
+    let root = nodes.len() - 1
+    Expression { filename: filename.clone(), nodes, root, errors }
+}
+
+priv fn push_json_node(mut b: JsonNodes, span: Span, move kind: NodeKind) -> u64 {
+    push_exact(mut b.nodes, Node { span, kind: move kind })
+    b.nodes.len() - 1
+}
+
+priv fn add_json_value(mut b: JsonNodes, move node: JsonNode, mut steps: Vec<JsonNodeStep>, mut done: Vec<u64>) {
+    let JsonNode { span, data } = move node
+    match move data {
+        .Object { members, .. } => {
+            steps.push(JsonNodeStep.Join { span, is_object: true, count: 2 * members.len() })
+            // The last step in the list is the next one.
+            while (try members.pop()) is .Ok(m) {
+                let JsonMember { name, name_span, value } = move m
+                steps.push(JsonNodeStep.Value(move value))
+                steps.push(JsonNodeStep.Key { name, span: name_span })
+            }
+        },
+        .Array { elements } => {
+            steps.push(JsonNodeStep.Join { span, is_object: false, count: elements.len() })
+            while (try elements.pop()) is .Ok(e) { steps.push(JsonNodeStep.Value(move e)) }
+        },
+        .Text { text } => done.push(add_json_string(mut b, move text, span)),
+        .Scalar { value } => done.push(push_json_node(mut b, span, .JsonScalar { value: move value })),
+        .Invalid => done.push(push_json_node(mut b, span, .JsonScalar { value: cty.Value.unknown(.Dynamic) })),
+    }
+}
+
+priv fn add_json_string(mut b: JsonNodes, move text: str, span: Span) -> u64 {
+    let s = JsonString { text, template: .None, call: .None, first: 0, end: 0 }
+    let bytes = std.bytes.of_str(s.text)
+    if has_sequence(bytes) {
+        // As in Go, the positions do not take the escape sequences of JSON into
+        // account.
+        let n = b.nodes.len()
+        let MoreNodes { nodes, root, diagnostics } = parse_after(std.mem.take(mut b.nodes), bytes, b.filename, forward(span.start, 1, 1), true)
+        b.nodes = move nodes
+        if diagnostics.has_errors() {
+            b.nodes.truncate(n)
+            s.first = b.errors.len()
+            b.errors.append_move(move diagnostics.items)
+            s.end = b.errors.len()
+        } else { s.template = .Some(root) }
+    }
+    if can_be_call(bytes) {
+        // As in Go, the positions start at the quote here.
+        let n = b.nodes.len()
+        let MoreNodes { nodes, root, diagnostics } = parse_after(std.mem.take(mut b.nodes), bytes, b.filename, span.start, false)
+        b.nodes = move nodes
+        if !diagnostics.has_errors() && b.nodes[root].kind is .Call(_) { s.call = .Some(root) } else { b.nodes.truncate(n) }
+    }
+    push_json_node(mut b, span, .JsonString([move s]))
+}
+
+/// Whether a text is more than itself as a template. The parser of templates
+/// ignores a byte order mark at the start.
+priv fn has_sequence(text: [u8]) -> bool {
+    if text.starts_with(b"\xEF\xBB\xBF") { return true }
+    for i in 1..text.len() { if text[i] == '{' && text[i - 1] is '$' | '%' { return true } }
+    false
+}
+
+/// Whether a text can be a function call. This is quick, and is only false if it is
+/// certain.
+priv fn can_be_call(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len() && text[at] is ' ' | '\t' | '\r' | '\n' { at = at + 1 }
+    if at == text.len() || !(is_letter(text[at]) || text[at] >= 0x80 || text[at] is '_' | '/' | '#') { return false }
+    for c in text { if c == '(' { return true } }
+    false
+}
+
+/// Whether the expression comes from the JSON syntax. The expressions in a
+/// template in a JSON string do not.
+///
+/// A program seldom needs this, because all operations on expressions work for both
+/// syntaxes.
+pub fn Expression.is_json(e: Expression) -> bool { e.as_view().is_json() }
+
+/// See [[Expression.is_json]].
+pub fn ExpressionView.is_json(move v: ExpressionView) -> bool { v.tree.nodes[v.node].kind is .JsonScalar { .. } | .JsonString(_) | .JsonArray { .. } | .JsonObject { .. } }
+
+/// The traversal in a JSON string, or none for another node or text.
+priv fn json_traversal(e: Expression, node: u64, splats: bool) -> Option<Traversal> from {} {
+    let .JsonString(one) = e.nodes[node].kind else { return .None }
+    let Outcome { value, diagnostics } = traversal_with(std.bytes.of_str(one[0].text), e.filename, e.nodes[node].span.start, splats)
+    if diagnostics.has_errors() { .None } else { value }
+}
+
+/// Adds the step for the template in a string.
+priv fn prepare_json_string(s: JsonString, scope: Scope, mut steps: Vec<EvalStep>) {
+    if s.template is .Some(node) { if !scope.context.is_literal { steps.push(EvalStep.Prepare(node)) } }
+}
+
+priv fn apply_json_string(mut ev: Evaluator, e: Expression, scope: Scope, s: JsonString) -> Found from {} {
+    if !scope.context.is_literal {
+        if s.template.is_some() { return pop_result(mut ev) }
+        if s.end > s.first { return syntax_errors(mut ev, e, s.first, s.end) }
+    }
+    Found { value: cty.Value.string(s.text), problems: 0 }
+}
+
+/// Makes an object from the results of its keys and values.
+///
+/// This is not the same as for an object in the native syntax: a key that occurs
+/// twice is an error, and an object without the members that have a wrong key still
+/// has a value.
+priv fn apply_json_object(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, items: [u64]) -> Found from {} {
+    let found = pop_results(mut ev, items.len())
+    let attributes = Vec.with_capacity<(str, cty.Value)>(items.len() / 2)
+    // The node of the key for each attribute.
+    let places: Map<str, u64> = Map.new()
+    let marks = cty.Marks.new()
+    let problems: u64 = 0
+    let known = true
+    for i in 0..items.len() / 2 {
+        let Found { value: key, problems: key_problems } = found.pop() ?? { break }
+        let Found { value, problems: value_problems } = found.pop() ?? { break }
+        problems = join_problems(mut ev.problems, problems, join_problems(mut ev.problems, key_problems, value_problems))
+        let place = items[2 * i]
+        let name = match move name_from(move key, false, mut marks) {
+            .Name(name) => move name,
+            .Unknown => { known = false; continue },
+            bad => {
+                let Problem { detail, .. } = key_problem(mut ev, e, scope, place, bad)
+                // As in Go, the expression of the diagnostic is the value.
+                let own = problem_about(mut ev, e, scope, items[2 * i + 1], Problem { summary: "Invalid object key expression", detail }, e.nodes[place].span, .None)
+                problems = join_problems(mut ev.problems, problems, own)
+                continue
+            },
+        }
+        if places.lookup_str(name) is .Some(before) {
+            let what = shown_attribute(reveal(mut ev, e, scope, [before, place]), name)
+            let problem = Problem { summary: "Duplicate object attribute", detail: "There is already a value for $what at ${node_range(e, before)}." }
+            let own = problem_about(mut ev, e, scope, node, move problem, e.nodes[place].span, .None)
+            problems = join_problems(mut ev.problems, problems, own)
+            continue
+        }
+        places.insert(name.clone(), place)
+        attributes.push((move name, move value))
+    }
+    if !known { return Found { value: cty.Value.unknown(.Dynamic).with_marks(move marks), problems } }
+    Found { value: cty.Value.object(move attributes).with_marks(move marks), problems }
+}

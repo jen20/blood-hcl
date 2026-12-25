@@ -121,11 +121,19 @@ In Go, the element of a splat is in the syntax tree, and the evaluation changes 
 
 ### Bodies
 
-Each kind of body implements the trait `AnyBody`: the native syntax, merged bodies, and later JSON and dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.
+Each kind of body implements the trait `AnyBody`: the native syntax, the JSON syntax, merged bodies, and later dynamic blocks. The trait reads a body with a schema. An attribute always holds an `Expression`, so a new syntax adds kinds of nodes and not a new type of expression.
 
 A read takes ownership of the body and gives its parts back: the content, and a body with the rest. Go borrows the body and keeps a list of hidden names. Blood 0.0.22 cannot keep a value that has both borrowed and owned data in a `Vec`, so a borrowed body with such a list could not wait in a list of pending work. A caller that needs the body again clones it.
 
 The body of a block has the same type as the body around it. A decoder thus keeps all the bodies that it did not read yet in one `Vec`, and needs no recursion. A body that is made from bodies of different syntaxes needs an enum that implements the trait.
+
+### JSON syntax
+
+The parser of the JSON syntax makes a tree of JSON values. It is not the parser of `cty`, because it goes on after an error and knows the source of each value. A `JsonBody` owns its part of that tree. Only a schema decides whether a property is an attribute or blocks, so a read takes members out of the tree, and the rest is the tree without them.
+
+A value that becomes an attribute becomes nodes of an `Expression`. A string can be three things: a template for an evaluation, a traversal for `as_traversal`, and a call for `as_call`. The template and the call are in the same tree as the string, because the static analysis lends parts of that tree. The traversal is parsed for each question, because it is short and an owned result. The errors of a template are in the expression, and an evaluation reports them, as in Go.
+
+In Go, an evaluation without a context reads a string as text. A context here always exists, so `EvalContext.literal` has that meaning.
 
 ### Elements of one type
 

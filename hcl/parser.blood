@@ -54,14 +54,38 @@ pub fn parse_at(src: [u8], filename: str, start: Pos) -> Outcome<Body> from {} {
 /// Parses an expression alone. `start` is the position of its first byte.
 /// Newlines are only space, as they are in parentheses.
 pub fn parse_expression(src: [u8], filename: str, start: Pos) -> Outcome<Expression> from {} {
+    let p = expression_parser(src, filename, start)
+    let value = read_expression(mut p)
+    check_end(mut p)
+    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+/// The parser for an expression alone.
+priv fn expression_parser(src: [u8], filename: str, start: Pos) -> Parser from { src } {
     let p = parser(src, filename, start)
     p.newlines.push(false)
-    let value = read_expression(mut p)
+    p
+}
+
+/// Reports what is after an expression or template that is all of the source.
+priv fn check_end(mut p: Parser) {
     let after = peek(p)
     if after.kind != .EOF && !p.recovery {
         report(mut p, "Extra characters after expression", "The expression is complete, but there is more after it.", after.span)
     }
-    Outcome { value, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
+}
+
+/// The nodes of a tree with those of one more source, and the index of its root.
+priv struct MoreNodes { nodes: Vec<Node>, root: u64, diagnostics: Diagnostics }
+
+/// Parses an expression or a bare template, and adds its nodes to those of another
+/// tree.
+priv fn parse_after(move nodes: Vec<Node>, src: [u8], filename: str, start: Pos, is_template: bool) -> MoreNodes from {} {
+    let p = if is_template { template_parser(src, filename, start) } else { expression_parser(src, filename, start) }
+    p.nodes = move nodes
+    let root = if is_template { parse_nodes(mut p, .Template) } else { parse_nodes(mut p, .Start) }
+    check_end(mut p)
+    MoreNodes { nodes: std.mem.take(mut p.nodes), root, diagnostics: std.mem.replace(mut p.diagnostics, .new()) }
 }
 
 priv fn parser(src: [u8], filename: str, start: Pos) -> Parser from { src } { parser_of(src, filename, lex(src, filename, start)) }

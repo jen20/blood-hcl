@@ -48,6 +48,8 @@ func main() {
 		}
 		return
 	}
+	// The areas of the standard library have a directory of their own.
+	library := filepath.Join("..", "stdlib", "testdata")
 	// Each area writes its own file.
 	for name, write := range map[string]func(path string) error{
 		"capsules.tsv":       capsules,
@@ -61,6 +63,7 @@ func main() {
 		"set_operations.tsv": setOperations,
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
+		filepath.Join(library, "collections.tsv"): collections,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

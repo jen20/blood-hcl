@@ -1,0 +1,270 @@
+/// Functions for maps and objects.
+namespace cty.stdlib
+
+/// The keys of a map as a list, or the names of the attributes of an object as a
+/// tuple, in the order of their bytes.
+@derive(Copy)
+pub struct Keys { unused: u8 = 0 }
+
+impl cty.Function for Keys {
+    fn signature(_f: Keys) -> cty.Signature {
+        cty.Signature {
+            description: "Returns a list of the keys of the given map in lexicographical order.",
+            parameters: [
+                cty.Parameter { name: "inputMap", description: "The map to extract keys from. May instead be an object-typed value, in which case the result is a tuple of the object attributes.", ty: .Dynamic, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Keys, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args[0].type_of() is .Map(_) { return .List(.String) }
+        let .Some(names) = args[0].type_of().attribute_names() else { fail cty.CallError.argument(0, "must have map or object type") }
+        .Tuple(Vec.filled<cty.Type>(names.len(), .String))
+    }
+    fn run(_f: Keys, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let v = args[0].as_view().unmark(mut marks)
+        let keys: Vec<cty.Value> = []
+        if args[0].type_of().attribute_names() is .Some(names) {
+            // The type has the names, so the object can be unknown.
+            for name in names { keys.push(cty.Value.string(name)) }
+            return cty.Value.tuple(move keys).with_marks(move marks)
+        }
+        if !v.is_known() { return cty.Value.unknown(ty.clone()).with_marks(move marks) }
+        for i in 0..v.count()? { keys.push(v.key_at(i)?) }
+        cty.Value.list_of(.String, move keys)?.with_marks(move marks)
+    }
+    fn refine(_f: Keys, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Keys]].
+pub fn keys(move map: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Keys {}, [move map])? }
+
+/// The element of a map or object with a key, or the default value if there is none.
+@derive(Copy)
+pub struct Lookup { unused: u8 = 0 }
+
+impl cty.Function for Lookup {
+    fn signature(_f: Lookup) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the value of the element with the given key from the given map, or returns the default value if there is no such element.",
+            parameters: [
+                cty.Parameter { name: "inputMap", ty: .Dynamic, allow_marked: true },
+                cty.Parameter { name: "key", ty: .String, allow_marked: true },
+                cty.Parameter { name: "default", ty: .Dynamic, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Lookup, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let ty = args[0].type_of()
+        if ty is .Map(element) {
+            let _ = args[2].clone().convert(element) catch { _ => fail cty.CallError.argument(2, "the default value must have the same type as the map elements") }
+            return element.clone()
+        }
+        if !ty.is_object() { fail cty.CallError.argument(0, "lookup() requires a map as the first argument") }
+        if !args[1].is_known() { return .Dynamic }
+        let marks = cty.Marks.new()
+        let key = args[1].as_view().unmark(mut marks)
+        match ty.attribute_type(key.as_str()?) { .Some(own) => own.to_owned(), .None => args[2].type_of().to_owned() }
+    }
+    fn run(_f: Lookup, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let map = args[0].as_view().unmark(mut marks)
+        let key = args[1].as_view().unmark(mut marks)
+        if !map.is_wholly_known() { return cty.Value.unknown(ty.clone()).with_marks(move marks) }
+        if args[0].type_of().attribute_type(key.as_str()?).is_some() { return map.attribute(key.as_str()?, mut marks)?.to_value().with_marks(move marks) }
+        let name = key.to_value()
+        if args[0].type_of() is .Map(_) { if map.has_index(name)?.as_bool()? { return map.index(name, mut marks)?.to_value().with_marks(move marks) } }
+        let default = args.pop() ?? { fail cty.Error.NoSuchElement }
+        default.convert(ty)?.with_marks(move marks)
+    }
+}
+
+/// Calls [[Lookup]].
+pub fn lookup(move map: cty.Value, move key: cty.Value, move default: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Lookup {}, [move map, move key, move default])? }
+
+/// One map or object with the elements of all the maps and objects. If a key occurs
+/// more than once, the last one counts. Null arguments count as empty.
+@derive(Copy)
+pub struct Merge { unused: u8 = 0 }
+
+impl cty.Function for Merge {
+    fn signature(_f: Merge) -> cty.Signature {
+        cty.Signature {
+            description: "Merges all of the elements from the given maps into a single map, or the attributes from given objects into a single object.",
+            variadic: .Some(cty.Parameter { name: "maps", ty: .Dynamic, allow_dynamic: true, allow_null: true, allow_marked: true }),
+        }
+    }
+    fn return_type(_f: Merge, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        // Without arguments, there are no types for the elements.
+        if args.len() == 0 { return cty.Type.object([]) }
+        let empty = cty.Type.object([])
+        let same = true
+        let known = true
+        for v in args {
+            let ty = v.type_of()
+            if ty is .Dynamic { return .Dynamic }
+            if !(ty is .Map(_)) && !ty.is_object() { fail cty.CallError.failed("arguments must be maps or objects, got \"${ty.name()}\"") }
+            same = same && merged_type(v, empty) == merged_type(args[0], empty)
+            known = known && (v.is_known() || ty.is_object())
+        }
+        if same { return merged_type(args[0], empty).to_owned() }
+        if !known { return .Dynamic }
+        let attributes: Vec<(str, cty.Type)> = []
+        let budget = new_budget()
+        for v in args {
+            let marks = cty.Marks.new()
+            let map = v.as_view().unmark(mut marks)
+            if map.is_null() { continue }
+            if v.type_of().attribute_names() is .Some(names) {
+                // The type has all of this, so the object can be unknown.
+                let types = v.type_of().attribute_types() ?? { continue }
+                for i in 0..names.len() { attributes.push((names[i].clone(), types[i].clone())) }
+                continue
+            }
+            let .Some(element) = v.type_of().element_type() else { continue }
+            for i in 0..map.count()? {
+                spend(mut budget, map.value_at(i)?)?
+                attributes.push((map.key_at(i)?.as_str()?.to_owned(), element.to_owned()))
+            }
+        }
+        cty.Type.object(move attributes)
+    }
+    fn run(_f: Merge, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let keys: Vec<str> = []
+        if ty is .Map(element) {
+            // All the arguments are maps of this type.
+            let lists: Vec<cty.Value> = []
+            for v in args {
+                let map = v.as_view().unmark(mut marks)
+                if map.is_null() { continue }
+                lists.push(map.pick(add_keys(map, mut keys)?)?)
+            }
+            // The marks of the maps are not on the lists.
+            let values = cty.Value.list_of(.List(element.clone()), move lists)?.join_lists(mut marks)?
+            return values.with_keys(move keys)?.with_marks(move marks)
+        }
+        let attributes: Vec<(str, cty.Value)> = []
+        let budget = new_budget()
+        for v in args {
+            let map = v.as_view().unmark(mut marks)
+            if map.is_null() { continue }
+            for i in 0..map.count()? {
+                let element = map.value_at(i)?
+                if v.type_of() is .Map(_) { spend(mut budget, element)? }
+                attributes.push((map.key_at(i)?.as_str()?.to_owned(), element.to_value()))
+            }
+        }
+        cty.Value.object(move attributes).with_marks(move marks)
+    }
+    fn refine(_f: Merge, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Merge]].
+pub fn merge(move maps: Vec<cty.Value>) -> cty.Value from {} fails { cty.CallError } { cty.call(Merge {}, move maps)? }
+
+/// The type of an argument of [[Merge]]. A null object has no attributes.
+priv fn merged_type(v: cty.Value, empty: cty.Type) -> view cty.Type from { v, empty } {
+    if v.is_null() && v.type_of().is_object() { return empty }
+    v.type_of()
+}
+
+/// Adds the keys of a map or object, and gives the places of all its elements.
+priv fn add_keys(map: cty.ValueView, mut keys: Vec<str>) -> Vec<u64> from {} fails { cty.Error } {
+    let places: Vec<u64> = []
+    for i in 0..map.count()? {
+        places.push(i)
+        keys.push(map.key_at(i)?.as_str()?.to_owned())
+    }
+    places
+}
+
+/// The elements of a map as a list, or the attributes of an object as a tuple, in the
+/// order of their keys.
+@derive(Copy)
+pub struct Values { unused: u8 = 0 }
+
+impl cty.Function for Values {
+    fn signature(_f: Values) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the values of elements of a given map, or the values of attributes of a given object, in lexicographic order by key or attribute name.",
+            parameters: [
+                cty.Parameter { name: "mapping", ty: .Dynamic, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Values, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if args[0].type_of() is .Map(element) { return .List(element.clone()) }
+        let .Some(types) = args[0].type_of().attribute_types() else { fail cty.CallError.failed("values() requires a map as the first argument") }
+        .Tuple(types.to_vec())
+    }
+    fn run(_f: Values, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = cty.Marks.new()
+        let map = args[0].as_view().unmark(mut marks)
+        let places: Vec<u64> = []
+        for i in 0..map.count()? { places.push(i) }
+        map.pick(places)?.with_marks(move marks)
+    }
+    fn refine(_f: Values, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Values]].
+pub fn values(move map: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Values {}, [move map])? }
+
+/// A map with these keys and the elements of a list, or an object with these names and
+/// the elements of a tuple. If a key occurs more than once, the last one counts.
+@derive(Copy)
+pub struct ZipMap { unused: u8 = 0 }
+
+impl cty.Function for ZipMap {
+    fn signature(_f: ZipMap) -> cty.Signature {
+        cty.Signature {
+            description: "Constructs a map from a list of keys and a corresponding list of values, which must both be of the same length.",
+            parameters: [
+                cty.Parameter { name: "keys", ty: .List(.String), allow_marked: true },
+                cty.Parameter { name: "values", ty: .Dynamic, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: ZipMap, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match args[1].type_of() {
+            .List(element) => .Map(element.clone()),
+            .Tuple(types) => {
+                if !args[0].is_wholly_known() { return .Dynamic }
+                let marks = cty.Marks.new()
+                let keys = zip_keys(args[0], types.len(), mut marks)?
+                let attributes = Vec.with_capacity<(str, cty.Type)>(keys.len())
+                for key in move keys { attributes.push((move key, types[attributes.len()].clone())) }
+                cty.Type.object(move attributes)
+            },
+            _ => fail cty.CallError.failed("values argument must be a list or tuple value"),
+        }
+    }
+    fn run(_f: ZipMap, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let marks = args[0].marks()
+        let marked = args.pop() ?? { fail cty.Error.NoSuchElement }
+        let (values, own) = marked.unmark()
+        marks.add(own)
+        if !args[0].is_wholly_known() { return cty.Value.unknown(ty.clone()).with_marks(move marks) }
+        let keys = zip_keys(args[0], values.count()?, mut marks)?
+        values.with_keys(move keys)?.with_marks(move marks)
+    }
+    fn refine(_f: ZipMap, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[ZipMap]].
+pub fn zip_map(move keys: cty.Value, move values: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(ZipMap {}, [move keys, move values])? }
+
+/// The keys for [[ZipMap]]. Adds the marks of the list and of the keys to `marks`.
+priv fn zip_keys(v: cty.Value, values: u64, mut marks: cty.Marks) -> Vec<str> fails { cty.CallError, cty.Error } {
+    let list = v.as_view().unmark(mut marks)
+    let n = list.count()?
+    if n != values { fail cty.CallError.failed("number of keys ($n) does not match number of values ($values)") }
+    let keys = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        let key = list.value_at(i)?.unmark(mut marks)
+        if key.is_null() { fail cty.CallError.failed("keys list has null value at index $i") }
+        keys.push(key.as_str()?.to_owned())
+    }
+    keys
+}

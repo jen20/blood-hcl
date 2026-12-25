@@ -1,0 +1,176 @@
+/// Functions for more than one kind of collection.
+namespace cty.stdlib
+
+/// Whether [[Index]] finds an element for the key.
+@derive(Copy)
+pub struct HasIndex { unused: u8 = 0 }
+
+impl cty.Function for HasIndex {
+    fn signature(_f: HasIndex) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if the given collection can be indexed with the given key without producing an error, or false otherwise.",
+            parameters: [
+                cty.Parameter { name: "collection", ty: .Dynamic, allow_dynamic: true },
+                cty.Parameter { name: "key", ty: .Dynamic, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: HasIndex, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !(args[0].type_of() is .Tuple(_) | .List(_) | .Map(_) | .Dynamic) { fail cty.CallError.failed("collection must be a list, a map or a tuple") }
+        .Bool
+    }
+    fn run(_f: HasIndex, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].has_index(args[1])? }
+    fn refine(_f: HasIndex, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[HasIndex]].
+pub fn has_index(move collection: cty.Value, move key: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(HasIndex {}, [move collection, move key])? }
+
+/// The element with a key in a list, a tuple or a map. There must be one.
+@derive(Copy)
+pub struct Index { unused: u8 = 0 }
+
+impl cty.Function for Index {
+    fn signature(_f: Index) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the element with the given key from the given collection, or raises an error if there is no such element.",
+            parameters: [
+                cty.Parameter { name: "collection", ty: .Dynamic },
+                cty.Parameter { name: "key", ty: .Dynamic, allow_dynamic: true },
+            ],
+        }
+    }
+    fn return_type(_f: Index, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let key = args[1].type_of()
+        match args[0].type_of() {
+            .Tuple(types) => {
+                if !(key is .Number | .Dynamic) { fail cty.CallError.failed("key for tuple must be number") }
+                if !args[1].is_known() { return .Dynamic }
+                let i = whole_number(args[1]) ?? { fail cty.CallError.failed("invalid key for tuple: $NOT_WHOLE") }
+                if i < 0 || i.to_u64() >= types.len() { fail cty.CallError.failed("key must be between 0 and ${types.len()} inclusive") }
+                types[i.to_u64()].clone()
+            },
+            .List(element) => {
+                if !(key is .Number | .Dynamic) { fail cty.CallError.failed("key for list must be number") }
+                element.clone()
+            },
+            .Map(element) => {
+                if !(key is .String | .Dynamic) { fail cty.CallError.failed("key for map must be string") }
+                element.clone()
+            },
+            _ => fail cty.CallError.failed("collection must be a list, a map or a tuple"),
+        }
+    }
+    fn run(_f: Index, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !args[0].has_index(args[1])?.as_bool()? { fail cty.CallError.failed("invalid index") }
+        let marks = cty.Marks.new()
+        args[0].index(args[1], mut marks)?.to_value()
+    }
+}
+
+/// Calls [[Index]].
+pub fn index(move collection: cty.Value, move key: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Index {}, [move collection, move key])? }
+
+/// The number of elements of a list, a map, a set or a tuple.
+@derive(Copy)
+pub struct Length { unused: u8 = 0 }
+
+impl cty.Function for Length {
+    fn signature(_f: Length) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the number of elements in the given collection.",
+            parameters: [
+                cty.Parameter { name: "collection", ty: .Dynamic, allow_dynamic: true, allow_unknown: true, allow_marked: true },
+            ],
+        }
+    }
+    fn return_type(_f: Length, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !(args[0].type_of() is .Tuple(_) | .List(_) | .Map(_) | .Set(_) | .Dynamic) { fail cty.CallError.failed("collection must be a list, a map or a tuple") }
+        .Number
+    }
+    fn run(_f: Length, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].length()? }
+    fn refine(_f: Length, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Length]].
+pub fn length(move collection: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Length {}, [move collection])? }
+
+/// The element at an index of a list or tuple. The index starts again at zero after
+/// the last element, and a negative index counts from the end.
+@derive(Copy)
+pub struct Element { unused: u8 = 0 }
+
+impl cty.Function for Element {
+    fn signature(_f: Element) -> cty.Signature {
+        cty.Signature {
+            description: "Returns the element with the given index from the given list or tuple, applying the modulo operation to the given index if it's greater than the number of elements.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .Dynamic, allow_marked: true },
+                cty.Parameter { name: "index", ty: .Number },
+            ],
+        }
+    }
+    fn return_type(_f: Element, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        match args[0].type_of() {
+            .List(element) => element.clone(),
+            .Tuple(types) => {
+                if !args[1].is_known() { return .Dynamic }
+                let i = whole_number(args[1]) ?? { fail cty.CallError.failed("invalid index: $NOT_WHOLE") }
+                if types.len() == 0 { fail cty.CallError.failed("cannot use element function with an empty list") }
+                types[wrapped(i, types.len())].clone()
+            },
+            other => fail cty.CallError.failed("cannot read elements from ${other.name()}"),
+        }
+    }
+    fn run(_f: Element, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        let i = whole_number(args[1]) ?? { fail cty.CallError.failed("invalid index: $NOT_WHOLE") }
+        let marks = cty.Marks.new()
+        let list = args[0].as_view().unmark(mut marks)
+        let n = list.count()?
+        if n == 0 { fail cty.CallError.failed("cannot use element function with an empty list") }
+        list.value_at(wrapped(i, n))?.to_value().with_marks(move marks)
+    }
+}
+
+/// Calls [[Element]].
+pub fn element(move list: cty.Value, move index: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Element {}, [move list, move index])? }
+
+/// The place in a list with `n` elements for an index that can be negative or too
+/// large.
+priv fn wrapped(i: i64, n: u64) -> u64 {
+    if i >= 0 { return i.to_u64() % n }
+    // The negative of the least number is too large for an i64.
+    let back = ((-(i + 1)).to_u64() + 1) % n
+    if back == 0 { 0 } else { n - back }
+}
+
+/// What is wrong with an index that is not an i64.
+priv const NOT_WHOLE: str = "value must be a whole number, between -9223372036854775808 and 9223372036854775807"
+
+/// The contents of a number that is a known i64.
+priv fn whole_number(v: cty.Value) -> Option<i64> { match try v.as_number() { .Ok(n) => n.to_i64(), .Err(_) => .None } }
+
+/// Whether a list, a tuple or a set has an element that is equal to a value.
+@derive(Copy)
+pub struct Contains { unused: u8 = 0 }
+
+impl cty.Function for Contains {
+    fn signature(_f: Contains) -> cty.Signature {
+        cty.Signature {
+            description: "Returns true if the given value is a value in the given list, tuple, or set, or false otherwise.",
+            parameters: [
+                cty.Parameter { name: "list", ty: .Dynamic },
+                cty.Parameter { name: "value", ty: .Dynamic, allow_null: true },
+            ],
+        }
+    }
+    fn return_type(_f: Contains, _args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { .Bool }
+    fn run(_f: Contains, move args: Vec<cty.Value>, _ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+        if !(args[0].type_of() is .List(_) | .Tuple(_) | .Set(_)) { fail cty.CallError.failed("argument must be list, tuple, or set") }
+        args[0].has_equal(args[1])?
+    }
+    fn refine(_f: Contains, move result: cty.Refinements) -> cty.Refinements fails { cty.RefineError } { result.not_null()? }
+}
+
+/// Calls [[Contains]].
+pub fn contains(move list: cty.Value, move value: cty.Value) -> cty.Value from {} fails { cty.CallError } { cty.call(Contains {}, [move list, move value])? }

@@ -1,0 +1,446 @@
+/// The specifications in hcl/testdata/specs.tsv, and other tests of them.
+namespace hcl
+
+/// Builds the specifications of the programs that tools/fixtures/hcl_specs.go
+/// describes.
+priv struct SpecMachine { data: Machine, specs: Vec<Spec>, expressions: Vec<Expression> }
+
+priv fn SpecMachine.pop(mut m: SpecMachine) -> Spec from {} { m.specs.pop() ?? Spec.object([]) }
+
+priv fn SpecMachine.pop_all(mut m: SpecMachine, n: u64) -> Vec<Spec> from {} {
+    let out: Vec<Spec> = []
+    for _ in 0..n { out.push(m.pop()) }
+    out.reverse()
+    out
+}
+
+priv fn SpecMachine.pop_value(mut m: SpecMachine) -> cty.Value from {} { m.data.values.pop() ?? cty.Value.null(.Dynamic) }
+
+priv fn block_count(least: str, most: str) -> BlockCount fails { std.Malformed, std.Overflow } {
+    let n = std.num.parse_u64(most)?
+    BlockCount { least: std.num.parse_u64(least)?, most: if n == 0 { .None } else { .Some(n) } }
+}
+
+priv fn spec_refinement(word: str) -> SpecRefinement from {} fails { std.Malformed, std.Overflow, cty.NotANumber } {
+    if word == "set" { return .NotNull }
+    if word.starts_with("^") { return .FullPrefix(word[1..].clone()) }
+    if word.starts_with("len>=") { return .LengthRange { min: std.num.parse_u64(word[5..])?, max: .None } }
+    if word.starts_with("len<=") { return .LengthRange { min: 0, max: .Some(std.num.parse_u64(word[5..])?) } }
+    .NumberRange { from: .Inclusive(cty.Number.parse(word[2..])?), to: .Unbounded }
+}
+
+priv fn SpecMachine.next(mut m: SpecMachine, word: str) -> Spec from {} fails { std.Malformed, std.Overflow, cty.NotANumber } {
+    if word.starts_with("object:") {
+        let names = names_in(word[7..].clone())
+        let all: Vec<(str, Spec)> = []
+        for spec in move m.pop_all(names.len()) { all.push((names[all.len()].clone(), move spec)) }
+        return Spec.object(move all)
+    }
+    if word.starts_with("tuple:") { return Spec.tuple(m.pop_all(std.num.parse_u64(word[6..])?)) }
+    let parts = [p.clone() for p in word.split("/")]
+    let kind = parts[0].clone()
+    let name = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if kind == "attr" { return Spec.attribute(name, pop_machine_type(mut m.data)) }
+    if kind == "attr!" { return Spec.required_attribute(name, pop_machine_type(mut m.data)) }
+    if kind == "attrs" { return Spec.block_attributes(name, pop_machine_type(mut m.data)) }
+    if kind == "attrs!" { return Spec.required_block_attributes(name, pop_machine_type(mut m.data)) }
+    if kind == "const" { return Spec.constant(m.pop_value()) }
+    if kind == "expr" { return Spec.expression(m.expressions[std.num.parse_u64(name)?].clone()) }
+    if kind == "label" { return Spec.label(std.num.parse_u64(name)?, parts[2]) }
+    let top = m.pop()
+    if kind == "block" { return Spec.block(name, move top) }
+    if kind == "block!" { return Spec.required_block(name, move top) }
+    if kind == "list" { return Spec.block_list(name, block_count(parts[2], parts[3])?, move top) }
+    if kind == "tuple" { return Spec.block_tuple(name, block_count(parts[2], parts[3])?, move top) }
+    if kind == "set" { return Spec.block_set(name, block_count(parts[2], parts[3])?, move top) }
+    if kind == "map" { return Spec.block_map(name, names_in(parts[2].clone()), move top) }
+    if kind == "object" { return Spec.block_object(name, names_in(parts[2].clone()), move top) }
+    if kind == "default" { return m.pop().or_default(move top) }
+    if kind == "eval" { return (move top).evaluate(m.expressions[std.num.parse_u64(name)?].clone(), "v") }
+    if kind == "call" { return (move top).call(name) }
+    if kind == "validate" { return (move top).validate(name) }
+    let rules: Vec<SpecRefinement> = []
+    for rule in name.split(",") { rules.push(spec_refinement(rule)?) }
+    (move top).refine(move rules)
+}
+
+/// Functions with the names that the program in Go also has.
+priv struct TestActions { variables: Map<str, cty.Value> }
+
+impl SpecActions for TestActions {
+    fn call(mut _a: TestActions, name: str, move v: cty.Value) -> cty.Value fails { cty.CallError } {
+        if name == "wrap" { return cty.Value.tuple([move v]) }
+        fail cty.CallError.failed("it always fails")
+    }
+
+    fn call_type(mut _a: TestActions, name: str, move ty: cty.Type) -> cty.Type fails { cty.CallError } { if name == "wrap" { .Tuple([move ty]) } else { .String } }
+
+    fn evaluate(mut a: TestActions, e: Expression, variable: str, move v: cty.Value) -> Outcome<cty.Value> {
+        let own: Map<str, cty.Value> = .new()
+        own.insert(variable.clone(), move v)
+        let all = EvalContext.of(a.variables.clone())
+        e.value(all.child(move own))
+    }
+
+    fn validate(mut _a: TestActions, name: str, v: cty.Value) -> Diagnostics {
+        if name == "known" && v.is_wholly_known() { return .new() }
+        let at = Pos { line: 9, column: 9, byte: 99 }
+        let subject: Option<Range> = if name == "place" { .Some(Range { filename: "f", start: at, end: at }) } else { .None }
+        Diagnostics { items: [Diagnostic { severity: if name == "error" { .Error } else { .Warning }, summary: "Rule $name", detail: "", subject, context: .None }] }
+    }
+
+    fn decode_expression(mut _a: TestActions, type_name: str, e: Expression, _ctx: EvalContext) -> Option<Outcome<cty.Value>> {
+        if type_name != "keep" { return .None }
+        let range = e.range()
+        if range.start.byte % 5 == 0 {
+            let error = Diagnostic { severity: .Error, summary: "Not kept", detail: "", subject: .Some(range), context: .None }
+            return .Some(Outcome { value: cty.Value.unknown(.Capsule("keep")), diagnostics: Diagnostics { items: [move error] } })
+        }
+        .Some(Outcome { value: cty.Value.capsule("keep", range.start.byte), diagnostics: .new() })
+    }
+}
+
+/// A body that is unknown or has marks if it has an attribute with the name
+/// "unknown" or "marked".
+priv struct TestBody { inner: Body }
+
+priv fn test_content(move c: Content<Body>) -> Content<TestBody> from {} {
+    let Content { attributes, blocks } = move c
+    let out: Vec<Block<TestBody>> = []
+    for b in move blocks {
+        let Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
+        out.push(Block { type_name, labels, body: TestBody { inner: move body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    Content { attributes, blocks: out }
+}
+
+impl AnyBody for TestBody {
+    fn content(move b: TestBody, schema: BodySchema) -> Outcome<Content<TestBody>> {
+        let Outcome { value, diagnostics } = AnyBody.content<Body>(move b.inner, schema)
+        Outcome { value: test_content(move value), diagnostics }
+    }
+
+    fn partial_content(move b: TestBody, schema: BodySchema) -> Outcome<Partial<TestBody>> {
+        let Outcome { value: Partial { content, rest }, diagnostics } = AnyBody.partial_content<Body>(move b.inner, schema)
+        Outcome { value: Partial { content: test_content(move content), rest: TestBody { inner: move rest } }, diagnostics }
+    }
+
+    fn just_attributes(move b: TestBody) -> Outcome<Vec<Attribute>> { AnyBody.just_attributes<Body>(move b.inner) }
+
+    fn missing_item_range(b: TestBody) -> Option<Range> { b.inner.missing_item_range() }
+
+    fn is_unknown(b: TestBody) -> bool { b.inner.attribute("unknown").is_some() }
+
+    fn value_marks(b: TestBody) -> cty.Marks { if b.inner.attribute("marked").is_some() { cty.Marks.of(["body"]) } else { cty.Marks.new() } }
+}
+
+priv fn sorted_list(move all: Vec<str>) -> str {
+    if all.len() == 0 { return "none" }
+    all.sort()
+    std.text.join(all, ";")
+}
+
+priv fn show_schema(s: BodySchema) -> str {
+    let names: Vec<str> = [if a.required { "${a.name}!" } else { a.name.clone() } for a in s.attributes]
+    names.sort()
+    let types: Vec<str> = ["${b.type_name}:${std.text.join(b.label_names, ",")}" for b in s.blocks]
+    types.sort()
+    for t in move types { names.push(move t) }
+    if names.len() == 0 { "none" } else { std.text.join(names, ";") }
+}
+
+priv fn sorted_diagnostics(d: Diagnostics) -> str { sorted_list([show_diagnostics(Diagnostics { items: [x.clone()] }) for x in d.items]) }
+
+/// The cells of a row, as specText in Go writes them.
+priv fn show_spec<B: AnyBody + std.Clone, A: SpecActions>(spec: Spec, move body: B, variables: Map<str, cty.Value>, mut actions: A) -> str from {} fails { cty.TooManyDigits, cty.Error } {
+    let ctx = EvalContext.of(variables.clone())
+    let words: Vec<str> = []
+    push_type_words(spec.implied_type_with<A>(mut actions), mut words)
+    let cells: Vec<str> = [program_of(move words), show_schema(spec.implied_schema())]
+    let whole = spec.decode_with<B, NoFunctions, A>(body.clone(), ctx, NoFunctions {}, mut actions)
+    cells.push(program_for(whole.value.as_view())?)
+    cells.push(sorted_diagnostics(whole.diagnostics))
+    let Outcome { value: PartialValue { value, rest }, diagnostics } = spec.decode_partial_with<B, NoFunctions, A>(body.clone(), ctx, NoFunctions {}, mut actions)
+    cells.push(program_for(value.as_view())?)
+    cells.push(sorted_diagnostics(diagnostics))
+    cells.push(sorted_list([a.name().to_owned() for a in AnyBody.just_attributes<B>(move rest).value]))
+    cells.push(if spec.source_range<B>(body.clone()) is .Some(r) { "${r.filename} ${show_range(r)}" } else { "none" })
+    let used: Vec<str> = []
+    for t in spec.variables<B>(body.clone()) { used.push(show_traversal(t)?) }
+    cells.push(sorted_list(move used))
+    let inner: Vec<str> = []
+    for b in spec.blocks() {
+        let schema = if b.content is .Some(content) { show_schema(content.implied_schema()) } else { "none" }
+        inner.push("${b.type_name}=$schema")
+    }
+    cells.push(sorted_list(move inner))
+    std.text.join(cells, "\t")
+}
+
+test "specifications agree with Go" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("hcl/testdata/specs.tsv")?
+        let variables = fixture_variables(text)?
+        let machine = SpecMachine { data: Machine { types: [], values: [] }, specs: [], expressions: [] }
+        let rows: u64 = 0
+        let wrong: Vec<str> = []
+        for line in text.lines() {
+            let f = line.split("\t")
+            if f[0] == "expression" {
+                let bytes: [u8] = f[1]
+                machine.expressions.push(parse_expression(bytes, "spec", .initial()).get()?)
+            }
+            if f[0] != "spec" { continue }
+            for word in f[1].split(" ") {
+                if word.starts_with("=") { let spec = machine.next(word[1..].clone())?; machine.specs.push(move spec) } else { step_machine(mut machine.data, word)? }
+            }
+            let spec = machine.pop()
+            let source: [u8] = f[2].replace("|", "\n")
+            let body = parse(source, "f").value
+            let want = std.text.join(f[3..].to_vec(), "\t")
+            let actions = TestActions { variables: variables.clone() }
+            // Only the body of the test can be unknown.
+            let is_plain = !f[1].contains("/unknown") && !f[1].contains("/marked")
+            let shown = if is_plain && rows % 3 == 0 { show_spec<Body, TestActions>(spec, body, variables, mut actions)? }
+                else if is_plain && rows % 3 == 1 { show_spec<Merged<Body>, TestActions>(spec, Merged.new([move body]), variables, mut actions)? }
+                else { show_spec<TestBody, TestActions>(spec, TestBody { inner: move body }, variables, mut actions)? }
+            let cells = [c.clone() for c in shown.split("\t")]
+            // Go gives another place or type in these rows.
+            if f[10] == "?" { cells[7] = "?" }
+            if f[1].contains("=eval/") || f[1].contains("=call/") { cells[0] = cells[0].replace("?", "") }
+            let got = std.text.join(cells, "\t")
+            if got != want { wrong.push("${f[1]}\n${f[2]}\n  got $got\n want $want") }
+            rows = rows + 1
+        }
+        assert std.text.join(wrong, "
+") == ""
+        assert rows == 2782
+    }
+}
+
+priv fn body_of(source: str) -> Body from {} {
+    let bytes: [u8] = source
+    parse(bytes, "f").value
+}
+
+/// The result of a decode as text: the value, and the diagnostics with their
+/// details.
+priv fn decoded(spec: Spec, source: str) -> str from {} fails { cty.TooManyDigits, cty.Error } { show_decoded(spec.decode<Body>(body_of(source), .new()))? }
+
+priv fn show_decoded(o: Outcome<cty.Value>) -> str from {} fails { cty.TooManyDigits, cty.Error } {
+    let out = program_for(o.value.as_view())?
+    for d in o.diagnostics.items { out.push("|${show_diagnostics(Diagnostics { items: [d.clone()] })}|${d.detail}") }
+    out
+}
+
+test "a specification decodes a file to one value" {
+    let rule = Spec.object([
+        ("action", Spec.label(0, "action")),
+        ("port", Spec.attribute("port", .Number).or_default(Spec.constant(cty.Value.number(cty.Number.from_u64(80))))),
+    ])
+    let spec = Spec.object([("name", Spec.required_attribute("name", .String)), ("rules", Spec.block_list("rule", BlockCount { least: 1 }, move rule))])
+    assert decoded(spec, "name = \"web\"\nrule \"allow\" {\n  port = 443\n}\nrule \"deny\" {}\n")? == "s:web s:allow n:443 <action,port> s:deny n:80 <action,port> [2] <name,rules>"
+    assert decoded(spec, "")? == "string null string number object/action,port emptylist <name,rules>|Missing required argument@1:1:0-1:1:0@none|The argument \"name\" is required, but it has no definition here.|Insufficient rule blocks@1:1:0-1:1:0@none|At least 1 \"rule\" blocks are required."
+}
+
+test "the diagnostics are in the order of the specification, and say what is wrong" {
+    let spec = Spec.tuple([
+        Spec.attribute("b", .Number), Spec.attribute("a", .Number), Spec.block("c", Spec.attribute("d", .Bool)),
+        Spec.block_tuple("e", BlockCount { most: .Some(0) }, Spec.object([])), Spec.block_object("g", ["k"], Spec.object([])),
+    ])
+    let source = "a = \"x\"\nb = true\nc {\n  d = 1\n}\nc {}\ne {}\ng \"p\\\"\" {}\ng \"p\\\"\" {}\nf = 1\n"
+    let want = [
+        "number unknown number unknown bool unknown <> (1) <> <p\"> (5)",
+        "Unsupported argument@10:1:63-10:2:64@none", "An argument with the name \"f\" cannot be here.",
+        "Incorrect attribute value type@2:5:12-2:9:16@2:1:8-2:9:16", "Inappropriate value for attribute \"b\": number required, but have bool.",
+        "Incorrect attribute value type@1:5:4-1:8:7@1:1:0-1:8:7", "Inappropriate value for attribute \"a\": a number is required.",
+        "Duplicate c block@6:1:31-6:2:32@none", "Only one block of type \"c\" is allowed. Previous definition was at f:3,1-2.",
+        "Incorrect attribute value type@4:7:27-4:8:28@4:3:23-4:8:28", "Inappropriate value for attribute \"d\": bool required, but have number.",
+        "Too many e blocks@7:3:38-7:3:38@none", "No more than 0 \"e\" blocks are allowed.",
+        "Duplicate g block@9:1:52-9:8:59@none", "A block for g \"p\\\"\" was already defined. The g labels must be unique.",
+    ]
+    assert decoded(spec, source)? == std.text.join(want.to_vec(), "|")
+}
+
+// In Go, each of these four has another result.
+
+test "a value never has optional attributes in its type" {
+    let ty = cty.Type.object_with_optional([("a", cty.Type.String)], ["a"])?
+    assert decoded(Spec.block_list("b", BlockCount {}, Spec.attribute("a", ty.clone())), "")? == "string object/a emptylist"
+    assert decoded(Spec.block_attributes("b", move ty), "b {}\n")? == "string object/a emptymap"
+}
+
+test "two parts can need the same attribute" {
+    let spec = Spec.required_attribute("a", .Number).or_default(Spec.required_attribute("a", .Number))
+    assert decoded(spec, "a = 1\n")? == "n:1"
+    assert show_schema(spec.implied_schema()) == "a!"
+}
+
+test "a map without blocks has the implied type" {
+    let spec = Spec.block_map("b", ["k", "l"], Spec.label(0, "name"))
+    assert decoded(spec, "")? == "string map emptymap"
+    let words: Vec<str> = []
+    push_type_words(spec.implied_type(), mut words)
+    assert program_of(move words) == "string map map"
+}
+
+test "the source of a label in a map is that label" {
+    let spec = Spec.block_map("b", ["k"], Spec.label(0, "name"))
+    assert show_place(spec.source_range<Body>(body_of("b \"x\" \"y\" {}\n"))) == "1:7:6-1:10:9"
+}
+
+test "two parts can read the same blocks" {
+    let first = Spec.block_list("b", BlockCount {}, Spec.attribute("a", .Number))
+    let second = Spec.block_tuple("b", BlockCount {}, Spec.attribute("c", .Number))
+    let body = body_of("b {\n  a = 1\n}\n")
+    let result = Spec.tuple([move first, move second]).decode<Body>(move body, .new())
+    assert program_for(result.value.as_view())? == "n:1 [1] number null (1) (2)"
+}
+
+test "an application gives a wrong specification" {
+    let wrong: Vec<(Spec, str)> = [
+        (Spec.block_map("b", [], Spec.object([])), "a map or object of the blocks \"b\" must have at least one label"),
+        (Spec.block_object("b", [], Spec.object([])), "a map or object of the blocks \"b\" must have at least one label"),
+        (Spec.block_map("b", ["k"], Spec.attribute("a", .List(.Dynamic))), "a map of the blocks \"b\" cannot have a part of the dynamic type"),
+        (Spec.tuple([Spec.label(0, "name")]), "the label \"name\" is not in the content of a block"),
+        (Spec.block("b", Spec.label(1000000, "name")), "the label index 1000000 is too large"),
+        (Spec.block_object("b", ["k"], Spec.label(18446744073709551615, "name")), "the label index 18446744073709551615 is too large"),
+        (Spec.tuple([Spec.block("b", Spec.object([])), Spec.block("b", Spec.label(0, "x"))]), "two specifications of the blocks \"b\" need different numbers of labels"),
+        (Spec.block_map("b", ["k"], Spec.label(0, "n").call("f")), "a map of the blocks \"b\" cannot have a part of the dynamic type"),
+    ]
+    for pair in wrong {
+        let why = ""
+        pair.0.check() catch { err => { why = "$err" } }
+        assert why == pair.1
+        let detail = "The application has a wrong description of this body: $why."
+        assert decoded(pair.0, "a = 1\n")? == "dynamic unknown|Invalid specification@1:1:0-1:1:0@none|$detail"
+        let part = pair.0.decode_partial<Body>(body_of("a = 1\n"), .new())
+        assert part.diagnostics.items.len() == 1
+        assert part.value.rest.attribute("a").is_some()
+        let _ = pair.0.implied_type()
+        let _ = pair.0.implied_schema()
+        let _ = pair.0.blocks()
+        let _ = pair.0.variables<Body>(body_of("a = 1\n"))
+        let _ = pair.0.source_range<Body>(body_of("a = 1\n"))
+    }
+    Spec.block("b", Spec.label(999999, "name")).check()?
+}
+
+test "a value that does not agree with its refinements is an error" {
+    let one = cty.Bound.Inclusive(cty.Number.from_u64(1))
+    let spec = Spec.attribute("a", .Number).refine([.NotNull, .NumberRange { from: move one, to: .Unbounded }])
+    assert decoded(spec, "a = 1\n")? == "n:1"
+    let text = "The value does not have the limits that the application gives for it"
+    assert decoded(spec, "a = 0\n")? == "number unknown|Invalid refinement@1:5:4-1:6:5@none|$text: it does not agree with them."
+    assert decoded(spec, "")? == "number unknown|Invalid refinement@1:1:0-1:1:0@none|$text: it does not agree with them."
+    let other = Spec.attribute("a", .Bool).refine([.LengthRange { min: 1, max: .None }])
+    assert decoded(other, "a = true\n")? == "bool unknown|Invalid refinement@1:5:4-1:9:8@none|$text: it has another type."
+}
+
+test "the attributes of a block must have values of one type" {
+    let spec = Spec.block_attributes("b", .Dynamic)
+    assert decoded(spec, "b {\n  x = 1\n  y = 2\n}\n")? == "n:1 n:2 {x,y}"
+    assert decoded(spec, "b {\n  x = 1\n  y = true\n}\n")? == "dynamic map unknown|Invalid attribute values@1:1:0-1:2:1@none|The attributes of the \"b\" block must have values of the same type."
+}
+
+test "values of blocks that a default gives can have different types" {
+    let content = Spec.attribute("a", .Number).or_default(Spec.constant(cty.Value.bool(true)))
+    let result = decoded(Spec.block_map("b", ["k"], move content), "b \"x\" {\n  a = 1\n}\nb \"y\" {}\n")?
+    assert result == "dynamic unknown|Unconsistent argument types in b blocks@2:7:14-2:8:15@none|Corresponding attributes in all blocks of this type must be the same."
+}
+
+test "a diagnostic does not show a value with marks" {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("secret", cty.Value.string("hunter2").with_mark("m"))
+    variables.insert("open", cty.Value.string("text"))
+    let spec = Spec.tuple([Spec.attribute("a", .Number), Spec.attribute("b", .Number)])
+    let result = spec.decode<Body>(body_of("a = secret\nb = open\n"), EvalContext.of(move variables))
+    assert result.diagnostics.items.len() == 2
+    let shown: Vec<str> = []
+    for d in result.diagnostics.items {
+        shown.push(d.detail.clone())
+        if d.evaluated is .Some(e) { for v in e.variables { shown.push(show_summary(v.value)?) } }
+    }
+    assert std.text.join(shown, "|") == "Inappropriate value for attribute \"a\": number required.|marked|Inappropriate value for attribute \"b\": a number is required.|s:text"
+}
+
+/// The function "drop". It gives a null value of the type of its argument,
+/// without the marks.
+@derive(Copy)
+priv struct DropMarks { unused: u8 = 0 }
+
+impl cty.Function for DropMarks {
+    fn signature(_f: DropMarks) -> cty.Signature { cty.Signature { parameters: [cty.Parameter { allow_marked: true, ..parameter("value", .Dynamic) }] } }
+
+    fn return_type(_f: DropMarks, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { args[0].type_of().to_owned() }
+
+    fn run(_f: DropMarks, move _args: Vec<cty.Value>, want: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } { cty.Value.null(want.clone()) }
+}
+
+impl cty.FunctionSet for DropMarks {
+    fn list(s: DropMarks, mut l: cty.Lookup) { l.add("drop", s) }
+}
+
+/// The details of the diagnostics of a decode with a marked and an open name.
+priv fn details_with_marks(spec: Spec, source: str) -> str from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("secret", cty.Value.string("hunter2").with_mark("m"))
+    variables.insert("open", cty.Value.string("name"))
+    let result = spec.decode_with<Body, OnValues<DropMarks>, NoActions>(body_of(source), EvalContext.of(move variables), OnValues { set: DropMarks {} }, mut NoActions {})
+    std.text.join([d.detail.clone() for d in result.diagnostics.items], "|")
+}
+
+test "a diagnostic does not show a name that comes from a value with marks" {
+    let want: cty.Type = .Map(.List(.Number))
+    let attribute = Spec.attribute("a", want.clone())
+    let shown = details_with_marks(attribute, "a = { (open) = { x = true } }\n")
+    assert shown.contains("name")
+    let types: Vec<cty.Type> = [want.clone(), cty.Type.object([("p", .Number)]), .Map(cty.Type.object([("p", .Number)])), .List(.Number)]
+    // The function gives a value without marks, but its type has the name.
+    let sources: Vec<str> = ["drop({ (secret) = { x = true } })", "true ? null : { (secret) = { x = true } }", "[true ? null : { (secret) = { x = true } }]", "{ (secret) = { x = true } }", "[{ (secret) = [true] }, 1]", "{ p = { (secret) = 1 } }", "{ for k in [secret] : k => { (k) = true } }", "true ? { q = { (secret) = true } } : null"]
+    for ty in types {
+        for value in sources {
+            let one = details_with_marks(Spec.attribute("a", ty.clone()), "a = $value\n")
+            assert one != ""
+            assert !one.contains("hunter2")
+            let attributes = details_with_marks(Spec.block_attributes("b", ty.clone()), "b {\n a = $value\n}\n")
+            assert attributes != ""
+            assert !attributes.contains("hunter2")
+        }
+    }
+    let list = Spec.block_list("b", BlockCount {}, Spec.attribute("a", .Dynamic))
+    let open_list = details_with_marks(list, "b {\n a = { (open) = 1 }\n}\nb {\n a = [1]\n}\nb {\n a = { (open) = [1] }\n}\n")
+    assert open_list != ""
+    let secret_list = details_with_marks(list, "b {\n a = { (secret) = 1 }\n}\nb {\n a = [1]\n}\nb {\n a = { (secret) = [1] }\n}\n")
+    assert secret_list == "Corresponding attributes in all blocks of this type must be the same."
+}
+
+test "a diagnostic does not show the labels of a block with marks" {
+    let spec = Spec.block_map("b", ["k"], Spec.attribute("c", .Number))
+    let source = "b \"open\" {\n}\nb \"open\" {\n}\nb \"hunter2\" {\n marked = 1\n}\nb \"hunter2\" {\n marked = 1\n}\n"
+    let all = Spec.object([("x", move spec), ("marked", Spec.attribute("marked", .Number))])
+    let result = all.decode<TestBody>(TestBody { inner: body_of(source) }, .new())
+    let shown = std.text.join([d.detail.clone() for d in result.diagnostics.items], "|")
+    assert shown.contains("already defined")
+    assert !shown.contains("hunter2")
+}
+
+test "without actions, only an expression can change a value" {
+    let spec = Spec.attribute("a", .Number).evaluate(parsed("[v, v + 1]")?, "v")
+    assert decoded(spec, "a = 1\n")? == "n:1 n:2 (2)"
+    let checked = Spec.attribute("a", .Number).validate("rule")
+    assert decoded(checked, "a = 1\n")? == "n:1"
+    let called = Spec.attribute("a", .Number).call("f")
+    assert decoded(called, "a = 1\n")? == "dynamic unknown|Transform function failed@1:5:4-1:6:5@none|Decoder transform returned an error: there is no function with the name \"f\"."
+}
+
+test "a caller uses a part of a specification" {
+    let spec = Spec.object([("b", Spec.block("b", Spec.attribute("a", .Number)))])
+    let blocks = spec.blocks()
+    assert blocks.len() == 1
+    let .Some(content) = blocks[0].content else { fail cty.Error.NoSuchElement }
+    assert show_schema(content.implied_schema()) == "a"
+    assert content.implied_type<NoActions>(mut NoActions {}) == cty.Type.Number
+    let result = content.decode_with<Body, NoFunctions, NoActions>(body_of("a = 5\n"), EvalContext.new(), NoFunctions {}, mut NoActions {})
+    assert show_decoded(result)? == "n:5"
+}

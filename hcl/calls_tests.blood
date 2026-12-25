@@ -506,6 +506,17 @@ test "no diagnostic shows an element of a marked collection" {
     assert errors > 200
 }
 
+test "no diagnostic shows a marked argument if two parameters have the same name" {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("secret", cty.Value.string("password").with_mark("m"))
+    let ctx = EvalContext.of(move all)
+    let functions = with_bodies([("both", ["a", "a"], "a + true")])?
+    for text in ["both(1, secret)", "both(secret, secret)"] {
+        assert !all_text_of(parsed(text)?.value_with(ctx, functions).diagnostics)?.contains("password")
+    }
+    assert all_text_of(parsed("both(secret, \"word\")")?.value_with(ctx, functions).diagnostics)?.contains("word")
+}
+
 test "a diagnostic shows the variables if nothing is marked" {
     let all: Map<str, cty.Value> = Map.new()
     let _ = all.insert("list", cty.Value.list([cty.Value.string("word")])?)

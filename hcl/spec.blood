@@ -1,0 +1,365 @@
+/// Specifications: descriptions of a body that a program makes while it runs.
+namespace hcl
+
+/// A description of how to decode a body to one value.
+///
+/// A specification is a tree. The one at the top is usually an object:
+///
+/// ```blood
+/// let rule = hcl.Spec.object([
+///     ("action", hcl.Spec.label(0, "action")),
+///     ("port", hcl.Spec.attribute("port", .Number).or_default(hcl.Spec.constant(eighty))),
+/// ])
+/// let spec = hcl.Spec.object([
+///     ("name", hcl.Spec.required_attribute("name", .String)),
+///     ("rules", hcl.Spec.block_list("rule", hcl.BlockCount { least: 1 }, rule)),
+/// ])
+/// let value = spec.decode(body, ctx).get()?
+/// ```
+///
+/// The functions that make a specification accept everything. If one is not
+/// valid, a decode with it gives only one error. [[Spec.check]] finds the same
+/// error without a body.
+///
+/// The nodes are in one `Vec`, as in [[Expression]]: a node names the nodes in
+/// it by their index, which is less than its own, and the last node is the top.
+pub struct Spec { priv nodes: Vec<SpecNode> }
+
+/// A part of a specification that is lent and not copied.
+@derive(Copy)
+pub struct SpecView { priv of: view Spec, priv node: u64 }
+
+/// How many blocks of a type a body can have.
+@derive(Copy, Eq)
+pub struct BlockCount {
+    pub least: u64 = 0,
+    /// None if there is no limit.
+    pub most: Option<u64> = .None,
+}
+
+/// Something that is known about each value that a specification gives, for
+/// [[Spec.refine]]. The functions of [[cty.Refinements]] describe them.
+@derive(Eq)
+pub enum SpecRefinement {
+    NotNull,
+    Null,
+    NumberRange { from: cty.Bound, to: cty.Bound },
+    LengthRange { min: u64, max: Option<u64> },
+    Prefix(str),
+    FullPrefix(str),
+}
+
+/// A new kind of node needs a case in [[shifted_node]], [[scan_region]],
+/// [[implied_type_at]], [[variables_of]], [[place_of_node]] and [[decode_node]].
+priv enum SpecNode {
+    Object { names: Vec<str>, parts: Vec<u64> },
+    Tuple { parts: Vec<u64> },
+    Attribute { name: str, ty: cty.Type, required: bool },
+    Constant { value: cty.Value },
+    Expression { expression: Expression },
+    /// One block of a type.
+    Block { type_name: str, content: u64, required: bool },
+    /// All blocks of a type, as the elements of a value.
+    Sequence { kind: BlocksKind, type_name: str, content: u64, count: BlockCount },
+    /// All blocks of a type by their first labels. `labels` has the names of
+    /// these labels.
+    Keyed { kind: KeyedKind, type_name: str, content: u64, labels: Vec<str> },
+    /// The attributes of one block of a type.
+    BlockAttributes { type_name: str, element: cty.Type, required: bool },
+    Label { index: u64, name: str },
+    Default { primary: u64, other: u64 },
+    Evaluate { wrapped: u64, expression: Expression, variable: str },
+    Call { wrapped: u64, function: str },
+    Refine { wrapped: u64, rules: Vec<SpecRefinement> },
+    Validate { wrapped: u64, rule: str },
+}
+
+@derive(Copy, Eq)
+priv enum BlocksKind { List, Tuple, Set }
+
+@derive(Copy, Eq)
+priv enum KeyedKind { Map, Object }
+
+priv fn one_node(move node: SpecNode) -> Spec {
+    let nodes: Vec<SpecNode> = Vec.with_capacity(1)
+    nodes.push(move node)
+    Spec { nodes }
+}
+
+/// The node with larger indices for the nodes in it.
+priv fn shifted_node(move node: SpecNode, by: u64) -> SpecNode {
+    match move node {
+        .Object { names, parts } => .Object { names, parts: [i + by for i in parts] },
+        .Tuple { parts } => .Tuple { parts: [i + by for i in parts] },
+        .Block { type_name, content, required } => .Block { type_name, content: content + by, required },
+        .Sequence { kind, type_name, content, count } => .Sequence { kind, type_name, content: content + by, count },
+        .Keyed { kind, type_name, content, labels } => .Keyed { kind, type_name, content: content + by, labels },
+        .Default { primary, other } => .Default { primary: primary + by, other: other + by },
+        .Evaluate { wrapped, expression, variable } => .Evaluate { wrapped: wrapped + by, expression, variable },
+        .Call { wrapped, function } => .Call { wrapped: wrapped + by, function },
+        .Refine { wrapped, rules } => .Refine { wrapped: wrapped + by, rules },
+        .Validate { wrapped, rule } => .Validate { wrapped: wrapped + by, rule },
+        .Attribute { name, ty, required } => .Attribute { name, ty, required },
+        .Constant { value } => .Constant { value },
+        .Expression { expression } => .Expression { expression },
+        .BlockAttributes { type_name, element, required } => .BlockAttributes { type_name, element, required },
+        .Label { index, name } => .Label { index, name },
+    }
+}
+
+/// Puts the nodes of all the specifications into one `Vec`, and gives the index
+/// of the top of each one.
+///
+/// The nodes of the largest one stay where they are. So each node moves only a
+/// few times, also if a program nests specifications deeply.
+priv fn join_specs(move specs: Vec<Spec>) -> (Vec<SpecNode>, Vec<u64>) {
+    let largest: u64 = 0
+    for i in 0..specs.len() { if specs[i].nodes.len() > specs[largest].nodes.len() { largest = i } }
+    let nodes: Vec<SpecNode> = if specs.len() == 0 { [] } else { std.mem.take(mut specs[largest].nodes) }
+    let first = nodes.len()
+    let tops = Vec.with_capacity<u64>(specs.len())
+    for spec in move specs {
+        if tops.len() == largest { tops.push(first - 1); continue }
+        let Spec { nodes: more } = move spec
+        let by = nodes.len()
+        for node in move more { nodes.push(shifted_node(move node, by)) }
+        tops.push(nodes.len() - 1)
+    }
+    (move nodes, move tops)
+}
+
+/// Adds a node around the top of a specification. `node` gets its index.
+priv fn wrap(move s: Spec, move node: SpecNode) -> Spec {
+    s.nodes.push(move node)
+    s
+}
+
+priv fn top_of(s: Spec) -> u64 { s.nodes.len() - 1 }
+
+/// The value is an object with these attributes. Each specification decodes the
+/// same body. If a name occurs more than once, the last one counts.
+pub fn Spec.object(move attributes: Vec<(str, Spec)>) -> Spec {
+    let places: Map<str, u64> = .new()
+    let names: Vec<str> = []
+    let specs: Vec<Spec> = []
+    for pair in move attributes {
+        let (name, spec) = move pair
+        if places.lookup_str(name) is .Some(i) { specs[i] = move spec; continue }
+        places.insert(name.clone(), names.len())
+        names.push(move name)
+        specs.push(move spec)
+    }
+    let (nodes, parts) = join_specs(move specs)
+    nodes.push(SpecNode.Object { names, parts })
+    Spec { nodes }
+}
+
+/// The value is a tuple. Each specification decodes the same body.
+pub fn Spec.tuple(move elements: Vec<Spec>) -> Spec {
+    let (nodes, parts) = join_specs(move elements)
+    nodes.push(SpecNode.Tuple { parts })
+    Spec { nodes }
+}
+
+/// The value is that of an attribute, converted to the type. It is null if the
+/// body does not have the attribute.
+///
+/// If the type is a capsule type, [[SpecActions.decode_expression]] can decode
+/// the expression in another way.
+pub fn Spec.attribute(name: str, move ty: cty.Type) -> Spec from {} { one_node(.Attribute { name: name.clone(), ty, required: false }) }
+
+/// The same as [[Spec.attribute]], but it is an error if the body does not have
+/// the attribute.
+pub fn Spec.required_attribute(name: str, move ty: cty.Type) -> Spec from {} { one_node(.Attribute { name: name.clone(), ty, required: true }) }
+
+/// The value is always this one.
+pub fn Spec.constant(move value: cty.Value) -> Spec { one_node(.Constant { value }) }
+
+/// The value is that of an expression that is not from the body.
+pub fn Spec.expression(move expression: Expression) -> Spec { one_node(.Expression { expression }) }
+
+/// The value is that of the only block of a type. `content` decodes the body of
+/// the block. The value is null if there is no block, and it is an error if
+/// there are more.
+pub fn Spec.block(type_name: str, move content: Spec) -> Spec from {} {
+    let top = top_of(content)
+    wrap(move content, .Block { type_name: type_name.clone(), content: top, required: false })
+}
+
+/// The same as [[Spec.block]], but it is an error if there is no block.
+pub fn Spec.required_block(type_name: str, move content: Spec) -> Spec from {} {
+    let top = top_of(content)
+    wrap(move content, .Block { type_name: type_name.clone(), content: top, required: true })
+}
+
+/// The value is a list with an element for each block of a type. If `content`
+/// has parts of the dynamic type, all the elements convert to one type.
+pub fn Spec.block_list(type_name: str, count: BlockCount, move content: Spec) -> Spec from {} { sequence(.List, type_name, count, move content) }
+
+/// The value is a tuple with an element for each block of a type. The elements
+/// can have different types.
+pub fn Spec.block_tuple(type_name: str, count: BlockCount, move content: Spec) -> Spec from {} { sequence(.Tuple, type_name, count, move content) }
+
+/// The value is a set with the values of all blocks of a type. See
+/// [[Spec.block_list]].
+pub fn Spec.block_set(type_name: str, count: BlockCount, move content: Spec) -> Spec from {} { sequence(.Set, type_name, count, move content) }
+
+priv fn sequence(kind: BlocksKind, type_name: str, count: BlockCount, move content: Spec) -> Spec from {} {
+    let top = top_of(content)
+    wrap(move content, .Sequence { kind, type_name: type_name.clone(), content: top, count })
+}
+
+/// The value is a map with an element for each block of a type. The key is the
+/// first label. If there is more than one name in `labels`, the elements are
+/// maps with the next label as the key, and so on. A [[Spec.label]] in `content`
+/// counts from the label after these.
+///
+/// There must be at least one label, and `content` must not have a part of the
+/// dynamic type. For that, use [[Spec.block_object]].
+pub fn Spec.block_map(type_name: str, labels: [str], move content: Spec) -> Spec from {} { keyed(.Map, type_name, labels, move content) }
+
+/// The same as [[Spec.block_map]], but with objects in the place of maps. So the
+/// values of the blocks can have different types.
+pub fn Spec.block_object(type_name: str, labels: [str], move content: Spec) -> Spec from {} { keyed(.Object, type_name, labels, move content) }
+
+priv fn keyed(kind: KeyedKind, type_name: str, labels: [str], move content: Spec) -> Spec from {} {
+    let top = top_of(content)
+    wrap(move content, .Keyed { kind, type_name: type_name.clone(), content: top, labels: labels.to_vec() })
+}
+
+/// The value is a map with the attributes of the only block of a type, each one
+/// converted to the type `element`. The block has no labels and no blocks. The
+/// value is null if there is no block.
+pub fn Spec.block_attributes(type_name: str, move element: cty.Type) -> Spec from {} { one_node(.BlockAttributes { type_name: type_name.clone(), element, required: false }) }
+
+/// The same as [[Spec.block_attributes]], but it is an error if there is no
+/// block.
+pub fn Spec.required_block_attributes(type_name: str, move element: cty.Type) -> Spec from {} { one_node(.BlockAttributes { type_name: type_name.clone(), element, required: true }) }
+
+/// The value is a label of the block around it, as a string. The name is only
+/// for diagnostics.
+///
+/// The largest index in a block says how many labels the block must have. This
+/// can only be in the `content` of a block.
+pub fn Spec.label(index: u64, name: str) -> Spec from {} { one_node(.Label { index, name: name.clone() }) }
+
+/// If the value is null, decodes the same body with `other`. Both should give
+/// the same type.
+///
+/// What `other` needs, such as a required attribute, is also necessary if its
+/// value is not used.
+pub fn Spec.or_default(move s: Spec, move other: Spec) -> Spec {
+    let both: Vec<Spec> = [move s, move other]
+    let (nodes, tops) = join_specs(move both)
+    nodes.push(SpecNode.Default { primary: tops[0], other: tops[1] })
+    Spec { nodes }
+}
+
+/// The value is that of an expression, which sees the value of this
+/// specification as a variable. See [[SpecActions.evaluate]]. The expression is
+/// not evaluated if there is an error before.
+pub fn Spec.evaluate(move s: Spec, move expression: Expression, variable: str) -> Spec from {} {
+    let top = top_of(s)
+    wrap(move s, .Evaluate { wrapped: top, expression, variable: variable.clone() })
+}
+
+/// The value is the result of [[SpecActions.call]] with this name, for the value
+/// of this specification. There is no call if there is an error before.
+pub fn Spec.call(move s: Spec, function: str) -> Spec from {} {
+    let top = top_of(s)
+    wrap(move s, .Call { wrapped: top, function: function.clone() })
+}
+
+/// Adds what is known about each value, which matters for one that is unknown.
+/// It is an error if a value does not agree, so use [[Spec.validate]] first to
+/// give a better one.
+pub fn Spec.refine(move s: Spec, move rules: Vec<SpecRefinement>) -> Spec {
+    let top = top_of(s)
+    wrap(move s, .Refine { wrapped: top, rules })
+}
+
+/// Checks the value with [[SpecActions.validate]] and this name. There is no
+/// check if there is an error before.
+pub fn Spec.validate(move s: Spec, rule: str) -> Spec from {} {
+    let top = top_of(s)
+    wrap(move s, .Validate { wrapped: top, rule: rule.clone() })
+}
+
+/// Lends the whole specification.
+pub fn Spec.as_view(s: Spec) -> SpecView from { s } { SpecView { of: s, node: top_of(s) } }
+
+/// What a specification does with functions of the caller.
+///
+/// Blood cannot keep a function in a value, so a specification has only names,
+/// and this trait gives them a meaning. All of the functions here have a default.
+/// They must always give the same result for the same arguments, because the
+/// decoder can call them for a value that it then does not use. The decoder makes
+/// the values of blocks before those of the body around them.
+///
+/// They can change `a`, for example to keep the expressions that
+/// [[SpecActions.decode_expression]] gets.
+pub trait SpecActions {
+    /// Runs the function of a [[Spec.call]]. For functions of a
+    /// [[cty.FunctionSet]], use [[cty.call_named]].
+    fn call(mut _a: Self, name: str, move _v: cty.Value) -> cty.Value from {} fails { cty.CallError } { fail cty.CallError.failed("there is no function with the name \"$name\"") }
+
+    /// The type of the result of [[SpecActions.call]] for a value of this type.
+    fn call_type(mut _a: Self, _name: str, move _ty: cty.Type) -> cty.Type from {} fails { cty.CallError } { cty.Type.Dynamic }
+
+    /// Evaluates the expression of a [[Spec.evaluate]] with a variable that has
+    /// this name and value. Another implementation can add functions, and more
+    /// variables with [[EvalContext.child]].
+    fn evaluate(mut _a: Self, e: Expression, variable: str, move v: cty.Value) -> Outcome<cty.Value> from {} {
+        let variables: Map<str, cty.Value> = .new()
+        variables.insert(variable.clone(), move v)
+        e.value(EvalContext.of(move variables))
+    }
+
+    /// Checks the value for a [[Spec.validate]]. A diagnostic without a subject
+    /// gets the source of the value.
+    fn validate(mut _a: Self, _name: str, _v: cty.Value) -> Diagnostics from {} { Diagnostics.new() }
+
+    /// Decodes the expression of an attribute whose type is the capsule type with
+    /// this name, or gives none if the decoder must evaluate it as any other. This
+    /// is what the package `customdecode` of Go does. For example, it can keep a
+    /// copy of the expression in a table and give a capsule with the index.
+    fn decode_expression(mut _a: Self, _type_name: str, _e: Expression, _ctx: EvalContext) -> Option<Outcome<cty.Value>> from {} { .None }
+}
+
+/// The default of each function of [[SpecActions]].
+@derive(Copy)
+pub struct NoActions { unused: u8 = 0 }
+
+impl SpecActions for NoActions {}
+
+/// The reason why a specification is not valid.
+@derive(Eq)
+pub enum SpecError {
+    /// A [[Spec.block_map]] or [[Spec.block_object]] has no names of labels.
+    NoLabels { type_name: str },
+    /// The content of a [[Spec.block_map]] has a part of the dynamic type.
+    DynamicMap { type_name: str },
+    /// A [[Spec.label]] is not in the content of a block.
+    LabelWithoutBlock { name: str },
+    /// The index of a [[Spec.label]] is not less than [[MAX_LABELS]].
+    LabelTooLarge { index: u64 },
+    /// Two specifications of one body read blocks of the same type, but with
+    /// different numbers of labels.
+    DifferentLabels { type_name: str },
+}
+
+/// The largest number of labels that [[Spec.label]] can ask for. Without a limit,
+/// a wrong index would need much memory.
+pub const MAX_LABELS: u64 = 1000000
+
+impl std.Show for SpecError {
+    fn show(e: SpecError, mut out: str) {
+        match e {
+            .NoLabels { type_name } => out.push("a map or object of the blocks \"$type_name\" must have at least one label"),
+            .DynamicMap { type_name } => out.push("a map of the blocks \"$type_name\" cannot have a part of the dynamic type"),
+            .LabelWithoutBlock { name } => out.push("the label \"$name\" is not in the content of a block"),
+            .LabelTooLarge { index } => out.push("the label index $index is too large"),
+            .DifferentLabels { type_name } => out.push("two specifications of the blocks \"$type_name\" need different numbers of labels"),
+        }
+    }
+}

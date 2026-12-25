@@ -1,0 +1,174 @@
+/// Functions that a configuration declares itself:
+///
+/// ```hcl
+/// function "greet" {
+///   params = [name]
+///   result = "Hello, ${name}!"
+/// }
+/// ```
+///
+/// [[declared_functions]] takes such blocks out of a body, and
+/// [[DeclaredFunctions.with]] adds the functions to those of the caller:
+///
+/// ```blood
+/// let Declarations { functions, rest } = hcl.ext.declared_functions(move body, "function").get()?
+/// let all = functions.with(hcl.OnValues { set: cty.stdlib.Stdlib {} }, .Some(variables))
+/// let result = e.value_with(ctx, all)
+/// ```
+namespace hcl.ext
+
+/// The functions that a body declares.
+pub struct DeclaredFunctions {
+    priv all: Vec<DeclaredFunction>,
+    /// The place of the function with each name. If a name occurs twice, it is
+    /// the last one, as in Go.
+    priv places: Map<str, u64>,
+}
+
+priv struct DeclaredFunction { rules: cty.Signature, result: hcl.Attribute }
+
+/// The functions of a body, and a body with everything else.
+pub struct Declarations<B> { pub functions: DeclaredFunctions, pub rest: B }
+
+/// Takes the functions out of a body. `block_type` is the type of the blocks
+/// that declare them. Choose another one than `function` if the application has
+/// blocks of that type.
+///
+/// A block has a label with the name of the function, and these attributes:
+///
+/// - `params`: the names of the parameters, such as `[a, b]`.
+/// - `variadic_param`: a name for a tuple of all the other arguments. Without it,
+///   there can be no other arguments.
+/// - `result`: the expression that gives the result.
+///
+/// A function with an error is not in the result. If a block has a wrong number
+/// of labels, there are no functions at all.
+pub fn declared_functions<B: hcl.AnyBody>(move body: B, block_type: str) -> hcl.Outcome<Declarations<B>> from {} {
+    let schema = hcl.BodySchema { attributes: [], blocks: [hcl.BlockSchema { type_name: block_type.clone(), label_names: ["name"] }] }
+    let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = B.partial_content(move body, schema)
+    let functions = DeclaredFunctions { all: [], places: Map.new() }
+    if diagnostics.has_errors() { return hcl.Outcome { value: Declarations { functions, rest }, diagnostics } }
+    let own = hcl.BodySchema {
+        attributes: [hcl.AttributeSchema { name: "params", required: true }, hcl.AttributeSchema { name: "variadic_param", required: false }, hcl.AttributeSchema { name: "result", required: true }],
+        blocks: [],
+    }
+    for block in move content.blocks {
+        let hcl.Block { labels, body: inner, .. } = move block
+        let hcl.Outcome { value: hcl.Content { attributes, .. }, diagnostics: found } = B.content(move inner, own)
+        let is_bad = found.has_errors()
+        diagnostics.items.append_move(move found.items)
+        if is_bad { continue }
+        let f = read_function(move attributes) catch {
+            hcl.Diagnostics { items } => {
+                diagnostics.items.append_move(move items)
+                continue
+            }
+        }
+        functions.places.insert(labels[0].text.clone(), functions.all.len())
+        functions.all.push(move f)
+    }
+    hcl.Outcome { value: Declarations { functions, rest }, diagnostics }
+}
+
+/// Makes a function from the attributes of its block.
+priv fn read_function(move attributes: Vec<hcl.Attribute>) -> DeclaredFunction from {} fails { hcl.Diagnostics } {
+    let rules = cty.Signature {}
+    let result: Option<hcl.Attribute> = .None
+    let variadic: Option<hcl.Attribute> = .None
+    for a in move attributes {
+        if a.name() == "params" {
+            rules.parameters = read_parameters(a.expression())?
+        } else if a.name() == "result" { result = .Some(move a) } else { variadic = .Some(move a) }
+    }
+    if variadic is .Some(a) { rules.variadic = .Some(parameter_named(a.expression().as_view(), "Invalid variadic_param", "The name of the variadic parameter must be an identifier.")?) }
+    // The schema makes sure that there is a result.
+    DeclaredFunction { rules, result: result ?? { fail hcl.Diagnostics.new() } }
+}
+
+priv fn read_parameters(list: hcl.Expression) -> Vec<cty.Parameter> from {} fails { hcl.Diagnostics } {
+    let out: Vec<cty.Parameter> = []
+    let all = list.elements()?
+    for i in 0..all.len() { out.push(parameter_named(all[i], "Invalid param element", "The name of a parameter must be an identifier.")?) }
+    out
+}
+
+/// A parameter for a value of any type, with the name that the expression is.
+priv fn parameter_named(e: hcl.ExpressionView, summary: str, detail: str) -> cty.Parameter from {} fails { hcl.Diagnostics } {
+    let name = e.keyword() ?? { fail hcl.Diagnostics { items: [hcl.Diagnostic { severity: .Error, summary: summary.clone(), detail: detail.clone(), subject: .Some(e.range()), context: .None }] } }
+    cty.Parameter { name, ty: .Dynamic }
+}
+
+/// The names of the functions, in the order of the source.
+pub fn DeclaredFunctions.names(d: DeclaredFunctions) -> Vec<str> { d.places.keys_view().to_vec() }
+
+/// The parameters of a function, or none if there is no such function.
+pub fn DeclaredFunctions.signature(d: DeclaredFunctions, name: str) -> Option<cty.Signature> {
+    let place = d.places.lookup_str(name) ?? { return .None }
+    .Some(d.all[place].rules.clone())
+}
+
+/// Adds the functions to those of the caller. One that is declared here hides one
+/// with the same name in `inner`.
+///
+/// Besides its parameters, the result of a function can use `variables`. It can
+/// call all functions that are declared here, also itself, and those in
+/// `inner`. For functions in other scopes, `inner` can have declared functions
+/// too: those see only the functions in their own `inner`.
+pub fn DeclaredFunctions.with<F: hcl.Functions>(d: DeclaredFunctions, move inner: F, variables: Option<view hcl.EvalContext>) -> WithDeclared<F> { WithDeclared { declared: d, inner, variables } }
+
+/// The functions of a caller together with declared ones. See
+/// [[DeclaredFunctions.with]].
+@derive(Copy)
+pub struct WithDeclared<F> { priv declared: view DeclaredFunctions, priv inner: F, priv variables: Option<view hcl.EvalContext> }
+
+/// Where a call is, for the functions in `inner`. Their bodies have the numbers
+/// after those of the declared functions here.
+@derive(Copy)
+priv enum CallOrigin {
+    /// In a body of `inner`, with its number there.
+    Inner(u64),
+    /// Anywhere else.
+    Here,
+}
+
+priv fn origin_of(d: DeclaredFunctions, within: Option<u64>) -> CallOrigin {
+    let id = within ?? { return .Here }
+    if id < d.all.len() { .Here } else { .Inner(id - d.all.len()) }
+}
+
+/// The place of a declared function that a call can use.
+priv fn place_of(d: DeclaredFunctions, name: str, within: Option<u64>) -> Option<u64> {
+    if origin_of(d, within) is .Inner(_) { return .None }
+    d.places.lookup_str(name)
+}
+
+priv fn within_inner(d: DeclaredFunctions, within: Option<u64>) -> Option<u64> { match origin_of(d, within) { .Inner(id) => .Some(id), .Here => .None } }
+
+impl<F: hcl.Functions> hcl.Functions for WithDeclared<F> {
+    fn signature(f: WithDeclared<F>, name: str, within: Option<u64>) -> Option<cty.Signature> {
+        if place_of(f.declared, name, within) is .Some(i) { return .Some(f.declared.all[i].rules.clone()) }
+        F.signature(f.inner, name, within_inner(f.declared, within))
+    }
+
+    fn names(f: WithDeclared<F>, within: Option<u64>) -> Option<Vec<str>> {
+        let more = F.names(f.inner, within_inner(f.declared, within))
+        if origin_of(f.declared, within) is .Inner(_) { return more }
+        let all = f.declared.names()
+        if move more is .Some(names) { for name in names { all.push(name.clone()) } }
+        .Some(all)
+    }
+
+    fn call(f: WithDeclared<F>, site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer fails { cty.CallError } {
+        if place_of(f.declared, site.name(), site.within()) is .Some(id) { return hcl.CallAnswer.Body { id, state } }
+        match F.call(f.inner, site.with_origin(within_inner(f.declared, site.within())), move state)? {
+            .Body { id, state: next } => hcl.CallAnswer.Body { id: id.saturating_add(f.declared.all.len()), state: next },
+            other => move other,
+        }
+    }
+
+    fn body(f: WithDeclared<F>, id: u64) -> Option<hcl.FunctionBody> {
+        let n = f.declared.all.len()
+        if id >= n { return F.body(f.inner, id - n) }
+        .Some(hcl.FunctionBody { expression: f.declared.all[id].result.expression().as_view(), variables: f.variables })
+    }
+}

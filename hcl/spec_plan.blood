@@ -1,0 +1,370 @@
+/// What a specification says without a body: its schema, its type, and the plans
+/// for [[read_all_bodies]].
+namespace hcl
+
+/// The part of a specification that decodes one body.
+priv struct Region {
+    plan: BodyPlan,
+    /// For each reader of the plan, its node and the top of the content of its
+    /// blocks. The content is none for a node that reads only attributes.
+    readers: Vec<(u64, Option<u64>)>,
+    /// The index of the attribute or of the reader for the nodes that have one.
+    places: Vec<(u64, u64)>,
+    labels: Vec<LabelName>,
+}
+
+/// The node of a label, its index and its name.
+@derive(Copy)
+priv struct LabelName { node: u64, index: u64 }
+
+/// Finds what the nodes that decode the same body as `top` need from it.
+///
+/// The schema has each name only once. In Go, a required attribute that two
+/// specifications name gives an error even if it is there.
+priv fn scan_region(s: Spec, top: u64) -> Region from {} {
+    let attributes: Vec<AttributeSchema> = []
+    let plan = BodyPlan { only_attributes: false, schema: BodySchema { attributes: [], blocks: [] }, attributes: no_names(), types: no_names(), readers_of: [], readers: [] }
+    let part = Region { plan, readers: [], places: [], labels: [] }
+    let work: Vec<u64> = [top]
+    while (try work.pop()) is .Ok(node) {
+        match s.nodes[node] {
+            .Object { parts, .. } | .Tuple { parts } => for i in 0..parts.len() { work.push(parts[parts.len() - 1 - i]) },
+            .Default { primary, other } => { work.push(other); work.push(primary) },
+            .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => work.push(wrapped),
+            .Constant { .. } | .Expression { .. } => (),
+            .Label { index, .. } => part.labels.push(LabelName { node, index }),
+            .Attribute { name, required, .. } => {
+                let i = add_name(mut part.plan.attributes, name)
+                if i == attributes.len() { push_exact(mut attributes, AttributeSchema { name: name.clone(), required: false }) }
+                if required { attributes[i].required = true }
+                part.places.push((node, i))
+            },
+            .Block { type_name, content, .. } => add_reader(mut part, node, type_name, .Some(content), true),
+            .Sequence { type_name, content, .. } => add_reader(mut part, node, type_name, .Some(content), false),
+            .Keyed { type_name, content, .. } => add_reader(mut part, node, type_name, .Some(content), false),
+            .BlockAttributes { type_name, .. } => add_reader(mut part, node, type_name, .None, true),
+        }
+    }
+    part.plan.schema.attributes = move attributes
+    part
+}
+
+priv fn add_reader(mut part: Region, node: u64, type_name: str, content: Option<u64>, only_first: bool) {
+    let r = part.readers.len()
+    part.places.push((node, r))
+    push_exact(mut part.readers, (node, content))
+    push_exact(mut part.plan.readers, BlockReader { plan: 0, only_first })
+    let i = add_name(mut part.plan.types, type_name)
+    if i == part.plan.readers_of.len() { push_exact(mut part.plan.readers_of, []) }
+    push_exact(mut part.plan.readers_of[i], r)
+}
+
+/// The names of the labels that the blocks of a reader must have. `inner` has the
+/// labels in the content of the blocks.
+priv fn label_names(s: Spec, reader: u64, inner: [LabelName]) -> Vec<str> from {} {
+    let out: Vec<str> = if s.nodes[reader] is .Keyed { labels, .. } { labels.clone() } else { [] }
+    let own = out.len()
+    let n = own
+    for l in inner { if l.index < MAX_LABELS && own + l.index >= n { n = own + l.index + 1 } }
+    out.reserve(n - own)
+    for _ in own..n { out.push("") }
+    for l in inner {
+        if l.index >= MAX_LABELS { continue }
+        if s.nodes[l.node] is .Label { name, .. } { out[own + l.index] = name.clone() }
+    }
+    for i in own..n {
+        if out[i].len() == 0 { out[i] = if i - own < 10 { "missing0${i - own}" } else { "missing${i - own}" } }
+    }
+    out
+}
+
+/// The schema for the bodies that this decodes. If two specifications read the
+/// blocks of one type, the last one gives the names of the labels.
+pub fn SpecView.implied_schema(move v: SpecView) -> BodySchema from {} {
+    let s = v.of
+    let Region { plan, readers, .. } = scan_region(s, v.node)
+    let blocks: Vec<BlockSchema> = []
+    for i in 0..plan.types.names.len() {
+        let all = plan.readers_of[i]
+        let (node, content) = readers[all[all.len() - 1]]
+        let names = if content is .Some(top) { label_names(s, node, scan_region(s, top).labels) } else { label_names(s, node, []) }
+        blocks.push(BlockSchema { type_name: plan.types.names[i].clone(), label_names: names })
+    }
+    let BodyPlan { schema, .. } = move plan
+    BodySchema { blocks, ..schema }
+}
+
+/// The schema for the bodies that the specification decodes. It has each
+/// attribute and each type of block only once.
+pub fn Spec.implied_schema(s: Spec) -> BodySchema from {} { s.as_view().implied_schema() }
+
+/// A type of block in a specification.
+@derive(Copy)
+pub struct SpecBlock {
+    pub type_name: view str,
+    /// The specification for the bodies of the blocks. It is none if the blocks
+    /// are read as attributes with any names.
+    pub content: Option<SpecView>,
+}
+
+/// The types of blocks in the bodies that this decodes, in the order of the
+/// specification. It does not look into the blocks. If two specifications read
+/// the blocks of one type, the result has the last one.
+pub fn SpecView.blocks(move v: SpecView) -> Vec<SpecBlock> from { v } {
+    let s = v.of
+    let part = scan_region(s, v.node)
+    let out: Vec<SpecBlock> = []
+    for all in part.plan.readers_of {
+        let (node, content) = part.readers[all[all.len() - 1]]
+        let inner: Option<SpecView> = if content is .Some(top) { .Some(SpecView { of: s, node: top }) } else { .None }
+        if type_name_of(s, node) is .Some(type_name) { out.push(SpecBlock { type_name, content: inner }) }
+    }
+    out
+}
+
+/// See [[SpecView.blocks]].
+pub fn Spec.blocks(s: view Spec) -> Vec<SpecBlock> from { s } { s.as_view().blocks() }
+
+priv fn type_name_of(s: Spec, node: u64) -> Option<view str> from { s } {
+    match s.nodes[node] {
+        .Block { type_name, .. } => .Some(type_name),
+        .Sequence { type_name, .. } => .Some(type_name),
+        .Keyed { type_name, .. } => .Some(type_name),
+        .BlockAttributes { type_name, .. } => .Some(type_name),
+        _ => .None,
+    }
+}
+
+/// The plans of a specification.
+priv struct SpecPlans {
+    plans: Vec<BodyPlan>,
+    /// The top node of each plan.
+    tops: Vec<u64>,
+    /// How many labels come before those that a [[SpecNode.Label]] counts.
+    first_label: Vec<u64>,
+    /// For the nodes that need an attribute or blocks, the index of the attribute
+    /// or of the reader in the plan.
+    places: Vec<u64>,
+}
+
+/// Makes the plans, and checks everything that needs no types.
+priv fn plan_spec(v: SpecView) -> SpecPlans from {} fails { SpecError } {
+    let s = v.of
+    let out = SpecPlans { plans: [], tops: [v.node], first_label: [0], places: Vec.filled(v.node + 1, 0u64) }
+    let labels: Vec<Vec<LabelName>> = []
+    let readers: Vec<Vec<(u64, Option<u64>)>> = []
+    let at: u64 = 0
+    while at < out.tops.len() {
+        // The plan of the attributes of a block needs nothing from the nodes.
+        if s.nodes[out.tops[at]] is .BlockAttributes { .. } && at > 0 && out.first_label[at] == ATTRIBUTES_ONLY {
+            out.plans.push(BodyPlan { only_attributes: true, schema: BodySchema { attributes: [], blocks: [] }, attributes: no_names(), types: no_names(), readers_of: [], readers: [] })
+            labels.push([])
+            readers.push([])
+            at = at + 1
+            continue
+        }
+        let Region { plan, readers: own, places, labels: found } = scan_region(s, out.tops[at])
+        for l in found {
+            if at == 0 { if s.nodes[l.node] is .Label { name, .. } { fail SpecError.LabelWithoutBlock { name: name.clone() } } }
+            if l.index >= MAX_LABELS { fail SpecError.LabelTooLarge { index: l.index } }
+        }
+        for p in places { out.places[p.0] = p.1 }
+        for i in 0..own.len() {
+            let (node, content) = own[i]
+            plan.readers[i].plan = out.tops.len()
+            out.tops.push(content ?? node)
+            let first: u64 = 0
+            if s.nodes[node] is .Keyed { labels: names, type_name, .. } {
+                if names.len() == 0 { fail SpecError.NoLabels { type_name: type_name.clone() } }
+                first = names.len()
+            }
+            out.first_label.push(if content.is_none() { ATTRIBUTES_ONLY } else { first })
+        }
+        out.plans.push(move plan)
+        labels.push(move found)
+        readers.push(move own)
+        at = at + 1
+    }
+    for i in 0..out.plans.len() {
+        for t in 0..out.plans[i].types.names.len() {
+            let type_name = out.plans[i].types.names[t].clone()
+            let names: Option<Vec<str>> = .None
+            for r in out.plans[i].readers_of[t] {
+                let more = label_names(s, readers[i][r].0, labels[out.plans[i].readers[r].plan])
+                if names is .Some(before) { if before.len() != more.len() { fail SpecError.DifferentLabels { type_name } } }
+                names = .Some(move more)
+            }
+            push_exact(mut out.plans[i].schema.blocks, BlockSchema { type_name, label_names: names ?? [] })
+        }
+    }
+    out
+}
+
+/// The value of [[SpecPlans.first_label]] for a plan of only attributes.
+priv const ATTRIBUTES_ONLY: u64 = 18446744073709551615
+
+/// The types that a function of the caller gives, by the node. Each one is found
+/// only once.
+priv struct FoundTypes { types: Map<u64, cty.Type> }
+
+priv fn no_types() -> FoundTypes { FoundTypes { types: .new() } }
+
+@derive(Copy)
+priv enum TypeStep { Visit(u64), Finish(u64) }
+
+/// The type of the values of a node, perhaps with optional attributes.
+priv fn implied_type_at<A: SpecActions>(s: Spec, top: u64, mut found: FoundTypes, mut a: A) -> cty.Type from {} {
+    let done: Vec<cty.Type> = []
+    let steps: Vec<TypeStep> = [TypeStep.Visit(top)]
+    while (try steps.pop()) is .Ok(step) {
+        match step {
+            .Visit(node) => match s.nodes[node] {
+                .Attribute { ty, .. } => done.push(ty.clone()),
+                .Constant { value } => done.push(value.type_of().to_owned()),
+                .Expression { .. } => done.push(cty.Type.Dynamic),
+                .Label { .. } => done.push(cty.Type.String),
+                .BlockAttributes { element, .. } => done.push(cty.Type.Map(element.clone())),
+                .Block { content, .. } => steps.push(TypeStep.Visit(content)),
+                .Default { primary, .. } => steps.push(TypeStep.Visit(primary)),
+                .Refine { wrapped, .. } | .Validate { wrapped, .. } => steps.push(TypeStep.Visit(wrapped)),
+                .Evaluate { wrapped, .. } | .Call { wrapped, .. } => if found.types.get_view(node) is .Some(ty) { done.push(ty.to_owned()) } else {
+                    steps.push(TypeStep.Finish(node))
+                    steps.push(TypeStep.Visit(wrapped))
+                },
+                .Sequence { kind, content, .. } => if kind == .Tuple { done.push(cty.Type.Dynamic) } else {
+                    steps.push(TypeStep.Finish(node))
+                    steps.push(TypeStep.Visit(content))
+                },
+                .Keyed { kind, content, .. } => if kind == .Object { done.push(cty.Type.Dynamic) } else {
+                    steps.push(TypeStep.Finish(node))
+                    steps.push(TypeStep.Visit(content))
+                },
+                .Object { parts, .. } | .Tuple { parts } => {
+                    steps.push(TypeStep.Finish(node))
+                    // The type of the first part is then the last one.
+                    for i in parts { steps.push(TypeStep.Visit(i)) }
+                },
+            },
+            .Finish(node) => {
+                let ty = finished_type<A>(s, node, mut done, mut a)
+                if s.nodes[node] is .Evaluate { .. } | .Call { .. } { found.types.insert(node, ty.clone()) }
+                done.push(move ty)
+            },
+        }
+    }
+    done.pop() ?? cty.Type.Dynamic
+}
+
+/// Makes the type of a node from those of the nodes in it, which are at the end
+/// of `done`.
+priv fn finished_type<A: SpecActions>(s: Spec, node: u64, mut done: Vec<cty.Type>, mut a: A) -> cty.Type from {} {
+    match s.nodes[node] {
+        .Object { names, .. } => {
+            let all: Vec<(str, cty.Type)> = Vec.with_capacity(names.len())
+            for name in names { all.push((name.clone(), done.pop() ?? cty.Type.Dynamic)) }
+            cty.Type.object(move all)
+        },
+        .Tuple { parts } => {
+            let all: Vec<cty.Type> = Vec.with_capacity(parts.len())
+            for _ in 0..parts.len() { all.push(done.pop() ?? cty.Type.Dynamic) }
+            cty.Type.Tuple(move all)
+        },
+        .Sequence { kind, .. } => {
+            let element = done.pop() ?? cty.Type.Dynamic
+            if kind == .Set { cty.Type.Set(move element) } else { cty.Type.List(move element) }
+        },
+        .Keyed { labels, .. } => {
+            let ty = done.pop() ?? cty.Type.Dynamic
+            for _ in 0..labels.len() { ty = cty.Type.Map(move ty) }
+            ty
+        },
+        .Evaluate { expression, variable, .. } => {
+            let ty = done.pop() ?? cty.Type.Dynamic
+            let Outcome { value, .. } = A.evaluate(mut a, expression, variable, cty.Value.unknown(ty.without_optional_attributes()))
+            value.into_type()
+        },
+        .Call { function, .. } => {
+            let ty = done.pop() ?? cty.Type.Dynamic
+            A.call_type(mut a, function, ty.without_optional_attributes()) ?? cty.Type.Dynamic
+        },
+        _ => cty.Type.Dynamic,
+    }
+}
+
+/// The type of the values that this gives, as far as it is known without a body.
+/// A part whose type is not known has the dynamic type. A type of an attribute
+/// can have optional attributes, but the values do not have them in their type.
+pub fn SpecView.implied_type<A: SpecActions>(move v: SpecView, mut actions: A) -> cty.Type from {} { implied_type_at<A>(v.of, v.node, mut no_types(), mut actions) }
+
+/// The type of the values that the specification gives, if it needs no
+/// [[SpecActions]]. See [[SpecView.implied_type]].
+pub fn Spec.implied_type(s: Spec) -> cty.Type from {} { s.implied_type_with<NoActions>(mut NoActions {}) }
+
+/// See [[SpecView.implied_type]].
+pub fn Spec.implied_type_with<A: SpecActions>(s: Spec, mut actions: A) -> cty.Type from {} { s.as_view().implied_type<A>(mut actions) }
+
+/// Checks the content of each map of blocks up to the node `top`.
+///
+/// A node comes after the nodes in it, so one loop finds which types have a part
+/// of the dynamic type.
+priv fn check_maps<A: SpecActions>(s: Spec, top: u64, mut found: FoundTypes, mut a: A) fails { SpecError } {
+    let last: Option<u64> = .None
+    for i in 0..=top { if s.nodes[i] is .Keyed { kind, .. } { if kind == .Map { last = .Some(i) } } }
+    let .Some(end) = last else { return }
+    let dynamic: Vec<bool> = Vec.with_capacity(end + 1)
+    for i in 0..=end {
+        let own = match s.nodes[i] {
+            .Attribute { ty, .. } => has_dynamic_type(ty),
+            .Constant { value } => has_dynamic_type(value.type_of()),
+            .BlockAttributes { element, .. } => has_dynamic_type(element),
+            .Expression { .. } => true,
+            .Label { .. } => false,
+            .Object { parts, .. } | .Tuple { parts } => any_of(dynamic, parts),
+            .Block { content, .. } => dynamic[content],
+            .Sequence { kind, content, .. } => kind == .Tuple || dynamic[content],
+            .Keyed { kind, content, type_name, .. } => {
+                if kind == .Map && dynamic[content] { fail SpecError.DynamicMap { type_name: type_name.clone() } }
+                kind == .Object
+            },
+            .Default { primary, .. } => dynamic[primary],
+            .Refine { wrapped, .. } | .Validate { wrapped, .. } => dynamic[wrapped],
+            .Evaluate { .. } | .Call { .. } => has_dynamic_type(implied_type_at<A>(s, i, mut found, mut a)),
+        }
+        dynamic.push(own)
+    }
+}
+
+priv fn any_of(all: [bool], places: [u64]) -> bool {
+    for i in places { if all[i] { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct TypePart { ty: view cty.Type }
+
+/// Whether a part of the type is dynamic.
+priv fn has_dynamic_type(ty: cty.Type) -> bool {
+    let work: Vec<TypePart> = [TypePart { ty }]
+    while (try work.pop()) is .Ok(part) {
+        if part.ty is .Dynamic { return true }
+        push_parts(part.ty, mut work)
+    }
+    false
+}
+
+priv fn push_parts(ty: cty.Type, mut work: Vec<TypePart>) from { work, ty } {
+    if ty.element_type() is .Some(e) { work.push(TypePart { ty: e }) }
+    if ty is .Tuple(all) { for e in all { work.push(TypePart { ty: e }) } }
+    if ty.attribute_types() is .Some(all) { for e in all { work.push(TypePart { ty: e }) } }
+}
+
+/// Checks the specification, if it needs no [[SpecActions]]. A decode with a
+/// specification that is not valid gives only an error about this.
+pub fn Spec.check(s: Spec) fails { SpecError } { s.check_with<NoActions>(mut NoActions {})? }
+
+/// See [[Spec.check]]. The functions of the caller give the types of
+/// [[Spec.evaluate]] and [[Spec.call]].
+pub fn Spec.check_with<A: SpecActions>(s: Spec, mut actions: A) fails { SpecError } {
+    let _ = plan_spec(s.as_view())?
+    check_maps<A>(s, top_of(s), mut no_types(), mut actions)?
+}

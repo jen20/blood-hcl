@@ -42,6 +42,10 @@ The trait `hcl.Functions` has four methods: the signature of a function, the nam
 
 A parameter with the type `hcl.expression_type()` takes an expression that is not evaluated. The function reads it through the place of the call. The methods also get the number of the body that has the call, so a body can have other functions than the expression that uses it.
 
+The functions that a configuration declares in blocks are a wrapper too, `hcl.ext.WithDeclared`. Its bodies have the first numbers, and those of the functions in it come after them. So a caller can put wrappers with bodies in each other. The functions in a wrapper do not see those around it: what a function does depends only on where it is declared.
+
+The evaluator does not keep the result of a body for another call with equal arguments. That would only help for calls with equal arguments and without errors, and it would have to keep all the arguments and results, which can be large.
+
 `hcl.OnValues` makes this trait from any `cty.FunctionSet`.
 
 In `cty`, each function is a type that implements the trait `Function`. It gives its signature, its return type and its result. The function `call` checks the arguments against the signature, as `Function.Call` does in Go. A type that wraps a function implements the same trait, as `Unpredictable` does.
@@ -139,6 +143,17 @@ A borrowed value is only a reference, so it cannot hold marks that come from bot
 ### Decoding
 
 There are two ways to decode: `@derive(hcl.Decode)` for structs, and specifications that a program builds at run time. Both use one decoder.
+
+The decoder works on any `AnyBody`, and has two parts:
+
+1. `read_all_bodies` reads a body and all the bodies in it. A `BodyPlan` gives the schema for one body, and names the plans for the blocks in it by their index. So the plan of a struct that contains itself can name itself. The result is a flat list, where a body comes before the bodies in it. This part does not know what a specification is, and `@derive(hcl.Decode)` uses it too.
+2. A loop from the last body to the first one makes the values. So the results of the blocks are ready before the body that contains them.
+
+A specification is a flat table of nodes, as an expression is. A node names the nodes in it by their index. A function that puts one specification into another adds a node to the same table. If several specifications become one, the largest table stays where it is, so deep nesting costs no more than flat text.
+
+A value of Blood cannot keep a function. So a specification has the names of functions, and the trait `SpecActions` runs them.
+
+A body can say that its contents are unknown, or give marks for its value. These are methods of `AnyBody` with a default. In Go, they are the interfaces `UnknownBody` and `MarkedBody`. The dynamic blocks need them.
 
 ### Diagnostics
 

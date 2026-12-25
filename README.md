@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers and bools of `cty` exist. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, objects and tuples of `cty` exist. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -20,9 +20,21 @@ The work is at an early stage. Only the strings, numbers and bools of `cty` exis
 - A string always holds valid UTF-8. Each byte that is not part of valid UTF-8 becomes `U+FFFD`. Go keeps the raw bytes, and makes the same replacement when it writes the string as JSON.
 - Two bugs of the Go normalization are fixed. In rare text, Go moves a combining mark past a character that blocks it: `U+0073 U+0B3E U+0307 U+0F73` becomes text that starts with `U+1E61`. Go also confuses some characters above `U+FFFF` with other characters: `U+10041 U+0300` becomes `U+00C0`.
 
+### Lists, maps, objects and tuples
+
+- A list or map that is made from no values, or from values of different types, gives an error. Go panics. Use `Value.list_of` or `Value.map_of` to make an empty one.
+- If two names of a map or object are the same text in NFC, the last one counts. Go chooses one of them at random.
+- An object type with an optional attribute that it does not declare gives an error. Go panics.
+
+### Equality
+
+- Go compares the elements of maps and the attributes of objects in a random order. If one pair is unknown and another pair is different, Go gives sometimes unknown and sometimes false. Here the order is that of the names, and the first pair that is not equal gives the result. Two maps with different keys are never equal, even if an element is unknown.
+
 ### Reading a value
 
 - The contents of a null value, an unknown value or a value of a different type give an error. Go panics.
+- An index that is negative, not a whole number or too large gives an error, and so does an attribute that the object does not have. Go panics. As in Go, a key that a map does not have gives a null value.
+- The length of an unknown object, or of a value that has no length, gives an error. Go panics.
 
 ## License
 

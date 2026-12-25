@@ -1,0 +1,111 @@
+/// Conversions between values and the types of a caller. The types cannot nest
+/// without a limit, but a [[cty.Value]] in one of them can.
+namespace depth.cty_convertible
+
+priv const CHECKS: [str; 12] = ["value", "option", "list", "map", "struct", "tuple", "wrong_type", "marked", "wide_list", "wide_map", "wide_structs", "wide_error"]
+
+/// The kinds of the nested values.
+priv const KINDS: [str; 5] = ["lists", "maps", "tuples", "objects", "sets"]
+
+@derive(cty.Convertible)
+priv struct Holder { v: cty.Value, all: Vec<cty.Value> = [], other: Option<cty.Value>, n: i64 = 1 }
+
+@derive(cty.Convertible)
+priv struct Row { id: u64, name: str = "none" }
+
+priv fn deep(kind: str, n: u64) -> Option<cty.Value> {
+    let v = cty.Value.string("leaf")
+    for _ in 0..n {
+        v = match kind {
+            "lists" => cty.Value.list([move v]) ?? { return .None },
+            "maps" => cty.Value.map([("k", move v)]) ?? { return .None },
+            "sets" => cty.Value.set([move v]) ?? { return .None },
+            "tuples" => cty.Value.tuple([move v]),
+            _ => cty.Value.object([("k", move v)]),
+        }
+    }
+    .Some(move v)
+}
+
+/// Converts to the type and back, and compares.
+priv fn round_trip<T: cty.Convertible>(move v: cty.Value) -> bool {
+    let x: T = v.clone().decode<T>() ?? { return false }
+    let back = cty.Value.of<T>(x) ?? { return false }
+    back.type_of() == v.type_of() && back == v
+}
+
+priv fn check_kind(name: str, kind: str, n: u64) -> bool {
+    let v = deep(kind, n) ?? { return false }
+    match name {
+        "value" => round_trip<cty.Value>(move v),
+        "option" => round_trip<Option<cty.Value>>(move v),
+        "list" => round_trip<Vec<cty.Value>>(cty.Value.list([v.clone(), move v]) ?? { return false }),
+        "map" => round_trip<Map<str, cty.Value>>(cty.Value.map([("a", v.clone()), ("b", move v)]) ?? { return false }),
+        "tuple" => {
+            let one = cty.Value.number(cty.Number.from_u64(1))
+            let x: Holder = cty.Value.tuple([v.clone(), cty.Value.tuple([]), v.clone(), move one]).decode<Holder>() ?? { return true }
+            x.v == v
+        },
+        "struct" => {
+            let x: Holder = cty.Value.object([("v", v.clone()), ("other", v.clone())]).decode<Holder>() ?? { return false }
+            let back = cty.Value.of<Holder>(x) ?? { return false }
+            let y: Holder = (move back).decode<Holder>() ?? { return false }
+            y.v == v && y.other.is_some() && y.n == 1
+        },
+        "wrong_type" => {
+            if (try v.clone().decode<Holder>()) is .Ok(_) { return false }
+            if (try v.clone().decode<bool>()) is .Ok(_) { return false }
+            let mixed: Vec<cty.Value> = [cty.Value.bool(true), move v]
+            // Different types cannot be in one list.
+            n == 0 || (try cty.Value.of<Vec<cty.Value>>(mixed)) is .Err(_)
+        },
+        _ => {
+            let marked = (move v).with_mark("m")
+            let x: cty.Value = marked.clone().decode<cty.Value>() ?? { return false }
+            x.is_marked() && !((try marked.decode<Vec<cty.Value>>()) is .Ok(_))
+        },
+    }
+}
+
+priv fn check_wide(name: str, n: u64) -> bool {
+    match name {
+        "wide_list" => {
+            let all: Vec<u64> = [i for i in 0..n]
+            let v = cty.Value.of<Vec<u64>>(all) ?? { return false }
+            let back: Vec<u64> = (move v).decode<Vec<u64>>() ?? { return false }
+            back == all
+        },
+        "wide_map" => {
+            let all: Map<str, u64> = .new()
+            for i in 0..n { all.insert("k$i", i) }
+            let v = cty.Value.of<Map<str, u64>>(all) ?? { return false }
+            let back: Map<str, u64> = (move v).decode<Map<str, u64>>() ?? { return false }
+            back.len() == n && back.lookup_str("k0") == .Some(0)
+        },
+        "wide_structs" => {
+            let all: Vec<Row> = [Row { id: i } for i in 0..n]
+            let v = cty.Value.of<Vec<Row>>(all) ?? { return false }
+            let back: Vec<Row> = (move v).decode<Vec<Row>>() ?? { return false }
+            back.len() == n && back[n - 1].id == n - 1
+        },
+        _ => {
+            let all: Vec<i64> = [if i + 1 == n { -1 } else { 1 } for i in 0..n]
+            let v = cty.Value.of<Vec<i64>>(all) ?? { return false }
+            (try (move v).decode<Vec<u64>>()) is .Err(_)
+        },
+    }
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    if name.starts_with("wide") { return check_wide(name, n) }
+    for kind in KINDS { if name.ends_with("/$kind") { return check_kind(name[..name.len() - kind.len() - 1], kind, n) } }
+    false
+}
+
+priv fn all_checks() -> Vec<str> {
+    let out: Vec<str> = []
+    for name in CHECKS { if name.starts_with("wide") { out.push(name.clone()) } else { for kind in KINDS { out.push("$name/$kind") } } }
+    out
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(all_checks(), check) } }

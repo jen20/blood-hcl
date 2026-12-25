@@ -1,0 +1,70 @@
+namespace cty.stdlib
+
+priv fn s(text: str) -> cty.Value from {} { cty.Value.string(text[..].clone()) }
+
+priv fn n(text: str) -> cty.Value from {} { cty.Value.number(cty.Number.parse(text) ?? cty.Number.zero()) }
+
+priv fn message(r: Result<cty.Value, cty.CallError>) -> str { match r { .Ok(_) => "no error", .Err(e) => "$e" } }
+
+test "each function on strings has a short form" {
+    assert upper(s("ab"))? == s("AB") && lower(s("AB"))? == s("ab") && title(s("a b"))? == s("A B")
+    assert reverse(s("abc"))? == s("cba") && strlen(s("abc"))? == n("3") && substr(s("abc"), n("1"), n("1"))? == s("b")
+    let words = split(s(","), s("b,a"))?
+    assert words == cty.Value.list([s("b"), s("a")])? && sort(words.clone())? == cty.Value.list([s("a"), s("b")])?
+    assert join(s("-"), [words.clone(), words.clone()])? == s("b-a-b-a")
+    assert chomp(s("a\n"))? == s("a") && indent(n("2"), s("a\nb"))? == s("a\n  b")
+    assert trim_space(s(" a "))? == s("a") && trim(s("xax"), s("x"))? == s("a")
+    assert trim_prefix(s("xax"), s("x"))? == s("ax") && trim_suffix(s("xax"), s("x"))? == s("xa")
+}
+
+test "each function on numbers has a short form" {
+    assert add(n("7"), n("2"))? == n("9") && subtract(n("7"), n("2"))? == n("5") && multiply(n("7"), n("2"))? == n("14")
+    assert divide(n("7"), n("2"))? == n("3.5") && modulo(n("7"), n("2"))? == n("1") && negate(n("7"))? == n("-7") && absolute(n("-7"))? == n("7")
+    let yes = cty.Value.bool(true)
+    assert greater_than(n("2"), n("1"))? == yes && greater_than_or_equal_to(n("1"), n("1"))? == yes
+    assert less_than(n("1"), n("2"))? == yes && less_than_or_equal_to(n("1"), n("1"))? == yes
+    assert min([n("2"), n("1")])? == n("1") && max([n("2"), n("3")])? == n("3")
+    assert int(n("-1.5"))? == n("-1") && ceil(n("1.5"))? == n("2") && floor(n("-1.5"))? == n("-2") && signum(n("-9"))? == n("-1")
+    assert log(n("8"), n("2"))? == n("3") && pow(n("2"), n("10"))? == n("1024") && parse_int(s("ff"), n("16"))? == n("255")
+}
+
+test "each function on other values has a short form" {
+    let yes = cty.Value.bool(true)
+    let no = cty.Value.bool(false)
+    assert not(no.clone())? == yes && and(yes.clone(), no.clone())? == no && or(yes.clone(), no.clone())? == yes
+    assert equal(s("a"), s("a"))? == yes && not_equal(s("a"), s("a"))? == no
+    assert coalesce([cty.Value.null(.String), s("a")])? == s("a")
+    assert convert_to(s("1"), .Number)? == n("1") && assert_not_null(s("a"))? == s("a")
+}
+
+test "a caller finds the functions by their names" {
+    let names = cty.function_names(Stdlib {})
+    for name in ["abs", "and", "assertnotnull", "coalesce", "join", "parseint", "split", "strrev", "tolist", "upper"] { assert names.contains(name) }
+    assert cty.call_named(Stdlib {}, "tolist", [cty.Value.tuple([s("a"), n("1")])])? == .Some(cty.Value.list([s("a"), s("1")])?)
+    assert cty.call_named(Stdlib {}, "toset", [cty.Value.tuple([s("a"), s("a")])])? == .Some(cty.Value.set([s("a")])?)
+    assert cty.call_named(Stdlib {}, "tomap", [cty.Value.object([("a", n("1"))])])? == .Some(cty.Value.map([("a", n("1"))])?)
+    for name in names {
+        let signature = cty.find_signature(Stdlib {}, name) ?? { assert false; return }
+        assert signature.description != ""
+    }
+}
+
+test "an argument cannot ask for much more memory than it uses" {
+    let lines = s(std.text.repeat("\n", 1000))
+    assert message(try indent(n("268436"), lines.clone())) == "the spaces need too much memory"
+    assert message(try indent(n("9223372036854775807"), lines.clone())) == "the spaces need too much memory"
+    // There is nothing to indent, so the number does not matter.
+    assert indent(n("9223372036854775807"), s("a"))? == s("a")
+    let list = split(s(""), s(std.text.repeat("a", 1000)))?
+    assert message(try join(s(std.text.repeat("-", 268705)), [list.clone()])) == "the separators need too much memory"
+    assert strlen(join(s(std.text.repeat("-", 1000)), [move list])?)? == n("1000000")
+}
+
+test "an error has the index of its argument" {
+    assert (try indent(n("-1"), s("a"))) is .Err(.Argument { index: 0, .. })
+    assert message(try indent(n("-1"), s("a"))) == "the number of spaces must not be negative"
+    assert (try parse_int(s("a"), n("99"))) is .Err(.Argument { index: 1, .. })
+    assert (try parse_int(s("z"), n("10"))) is .Err(.Argument { index: 0, .. })
+    assert message(try int(n("inf"))) == "can't truncate infinity to an integer"
+    assert message(try pow(n("-8"), n("0.3"))) == "the result is not a number"
+}

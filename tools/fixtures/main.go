@@ -46,6 +46,9 @@ func main() {
 		if err := printTables(filepath.Join(dir, "..", "print_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
+		if err := caseTables(filepath.Join(dir, "..", "stdlib", "case_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	// Each area writes its own file.
@@ -62,6 +65,8 @@ func main() {
 		"set_operations.tsv": setOperations,
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
+
+		"../stdlib/testdata/scalar.tsv": stdlibScalar,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {
 			log.Fatal(err)

@@ -117,31 +117,33 @@ priv const EXACT_SHIFT: i64 = 2048
 /// 200 digits, so no end or tie of the exact value can matter.
 priv fn decimal_of(m: std.bigint.BigInt, shift: i64) -> Decimal {
     if m.bit_len() <= NUMBER_PRECISION + 2 && (shift > EXACT_SHIFT || shift < -EXACT_SHIFT) {
-        if decimal_leading(m, shift) is .Some(d) { return d }
+        if decimal_leading(m, shift, 200) is .Some(d) { return d }
     }
     decimal_exact(m, shift)
 }
 
-/// The first 250 digits of `m * 2^shift`, or `None` if the rounding of the
-/// calculation can change the first 200 of them.
-priv fn decimal_leading(m: std.bigint.BigInt, shift: i64) -> Option<Decimal> {
-    let prec: u64 = 1100
+/// The first `count + 50` digits of `m * 2^shift`, or `None` if the rounding of the
+/// calculation can change the first `count` of them. `count` is at least 200.
+priv fn decimal_leading(m: std.bigint.BigInt, shift: i64, count: u64) -> Option<Decimal> {
+    // A digit needs less than 3.33 bits.
+    let prec = (count - 200) * 333 / 100 + 1100
     let x = number_round(false, m, shift, prec, false)
     if x.kind != .Finite { return .None }
-    // Scale by a power of ten that leaves about 280 digits before the point.
-    let power = x.exp * 30103 / 100000 - 280
+    // Scale by a power of ten that leaves about 80 digits more than `count` before
+    // the point.
+    let power = x.exp * 30103 / 100000 - count.to_i64() - 80
     let five = power_of_five(std.num.max(power, -power).to_u64(), prec)
     let scaled = if power >= 0 { number_div(x, five, prec) ?? Number.zero() } else { number_mul(x, five, prec) ?? Number.zero() }
     if scaled.kind != .Finite || five.kind != .Finite { return .None }
     let whole = number_whole(Number { exp: scaled.exp - power, ..scaled })
     let digits = std.bytes.of_str(whole.to_str())
     let exp = digits.len().to_i64() + power
-    if digits.len() < 260 { return .None }
-    digits.truncate(250)
-    // An error in the last digits can only reach the first 200 through a run
-    // of nines or zeros.
+    if digits.len() < count + 60 { return .None }
+    digits.truncate(count + 50)
+    // An error in the last digits can only reach the first ones through a run of
+    // nines or zeros.
     let mixed = false
-    for i in 200..250 { if digits[i] != DIGIT_0 && digits[i] != DIGIT_9 { mixed = true } }
+    for i in count..count + 50 { if digits[i] != DIGIT_0 && digits[i] != DIGIT_9 { mixed = true } }
     if !mixed { return .None }
     trim_zeros(mut digits)
     .Some(Decimal { digits: move digits, exp })

@@ -103,8 +103,10 @@ test "the quick decimal digits agree with the exact ones" (seed: u64) {
     while m.bit_len() > NUMBER_PRECISION { m = m.shr(1) }
     for shift in [2049i64, 3001, 7777, -2049, -3001, -7777] {
         let exact_digits = decimal_exact(m, shift)
-        let .Some(quick) = decimal_leading(m, shift) else { assert false; return }
-        assert quick.exp == exact_digits.exp
-        assert quick.digits[0..200] == exact_digits.digits[0..200]
+        for count in [200u64, 201, 317, 500] {
+            let .Some(quick) = decimal_leading(m, shift, count) else { assert false; return }
+            assert quick.exp == exact_digits.exp
+            assert quick.digits[0..count] == exact_digits.digits[0..count]
+        }
     }
 }

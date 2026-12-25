@@ -49,7 +49,8 @@ go-textseg (github.com/apparentlymart/go-textseg)
 
 Go (the Go standard library, src/math/big, src/strconv and
 src/encoding/json)
-  Location: cty/number.blood, cty/number_text.blood, cty/set_hash.blood,
+  Location: cty/number.blood, cty/number_text.blood,
+            cty/number_format.blood, cty/set_hash.blood,
             cty/print_tables.blood, cty/json_scan.blood
   License:  BSD-3-Clause (the notice follows)
   Source:   https://go.dev

@@ -148,3 +148,11 @@ test "a capsule has no JSON" {
     let replaced = v.transform { _, move x => if (try x.as_capsule("door")) is .Ok(_) { Value.string("front") } else { move x } }?
     assert replaced.to_json(replaced.type_of())? == "{\"a\":[\"front\"]}"
 }
+
+test "a view of an element gives its JSON" {
+    let list = Value.list([Value.string("a"), Value.null(.String)])?
+    let object = Value.object([("b", move list), ("a", Value.bool(true))])
+    let view_of_list = object.value_at(1)?
+    assert view_of_list.to_json()? == "[\"a\",null]" && object.as_view().to_json()? == "{\"a\":true,\"b\":[\"a\",null]}"
+    assert (try Value.unknown(.Bool).as_view().to_json()) is .Err(_)
+}

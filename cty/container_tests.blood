@@ -417,3 +417,12 @@ test "a read of one element copies nothing" {
     assert follow(v, "other", 1, mut marks)?.known_type() is .Some(.Bool)
     assert Value.unknown(.Dynamic).as_view().known_type().is_none()
 }
+
+test "a list of records is a list of objects with strings" {
+    let made = Value.list_of_records(["b", "a", "b"], [["1", "2", "3"], ["4", "5", "6"]])?
+    let first = Value.object([("a", Value.string("2")), ("b", Value.string("3"))])
+    let second = Value.object([("a", Value.string("5")), ("b", Value.string("6"))])
+    assert made == Value.list([move first, move second])?
+    assert (try Value.list_of_records(["a", "b"], [["1"]])) is .Err(.NoSuchElement)
+    assert Value.list_of_records(["a"], [])?.count()? == 0
+}

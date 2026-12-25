@@ -25,6 +25,7 @@ import (
 //	null unknown notnull         take a type and push a value
 //	emptylist emptymap           take the element type and push a value
 //	[N] (N) {a,b} <a,b>          take elements and push a list, tuple, map or object
+//	>=1 len<=2 ^a                refine the value on top, see operations.go
 //	mark/a                       add a mark to the value on top, see marks.go
 
 // failed is the result of an operation that makes go-cty panic.
@@ -128,8 +129,16 @@ func (m *machine) step(word string) {
 			return
 		}
 		if text, ok := strings.CutPrefix(word, "n:"); ok {
-			push(cty.MustParseNumberVal(text))
+			push(own(cty.MustParseNumberVal(text)))
 			return
+		}
+		if strings.ContainsAny(word[:1], "<>l^") && !strings.HasSuffix(word, ">") {
+			v := pop(&m.values, 1)[0]
+			if b, ok := refineWord(v.Refine(), word); ok {
+				push(b.NewValue())
+				return
+			}
+			panic("unknown word " + word)
 		}
 		if mark, ok := strings.CutPrefix(word, "mark/"); ok {
 			push(pop(&m.values, 1)[0].Mark(mark))
@@ -206,9 +215,9 @@ func programFor(v cty.Value) string {
 	case v.IsNull():
 		return programForType(t) + " null"
 	case !v.IsKnown() && v.Range().DefinitelyNotNull():
-		return programForType(t) + " notnull"
+		return programForType(t) + " notnull" + refinementWords(v)
 	case !v.IsKnown():
-		return programForType(t) + " unknown"
+		return programForType(t) + " unknown" + refinementWords(v)
 	case t == cty.String:
 		return "s:" + v.AsString()
 	case t == cty.Number:

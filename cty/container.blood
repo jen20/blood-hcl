@@ -242,7 +242,8 @@ pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
 }
 
 /// The number of elements as a value. It is unknown if a list, a map or a
-/// value of the dynamic type is unknown. The result has the marks of the value.
+/// value of the dynamic type is unknown, but it then has the bounds that are
+/// known. The result has the marks of the value.
 pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
     let marks = Marks.new()
     let length = bare_length(v.unmark(mut marks))?
@@ -254,7 +255,11 @@ priv fn bare_length(move v: ValueView) -> Value fails { Error } {
     if !v.is_known() {
         // As in Go, an unknown object has no length, but a tuple has one.
         let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_), .None => true }
-        if without { return Value { ty: .Number, data: .Unknown(Refinement { not_null: true }) } }
+        if without {
+            let range = ValueRange { v }
+            let most = range.max_length()? ?? MAX_LENGTH
+            return settle(.Number, .Number { from: .Inclusive(Number.from_u64(range.min_length()?)), to: .Inclusive(Number.from_u64(most)) })
+        }
         if v.ty is .Some(.Object { .. }) { fail Error.Unknown }
     }
     Value.number(Number.from_u64(v.count()?))

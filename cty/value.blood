@@ -39,11 +39,8 @@ priv fn bare(d: Data) -> view Data from { d } {
     match d { .Marked { inner, .. } => inner[0], _ => d }
 }
 
-/// What is known about an unknown value.
-@derive(Copy, Eq)
-priv struct Refinement { not_null: bool }
-
-/// The reason why a value does not give its contents.
+/// The reason why a value does not give its contents, or why an operation has no
+/// result.
 @derive(Copy, Eq, Show)
 pub enum Error {
     /// The value has a different type.
@@ -57,6 +54,9 @@ pub enum Error {
     /// The value has marks. Remove them first, for example with
     /// [[Value.unmark]] or [[ValueView.unmark]].
     Marked,
+    /// The operation has no result for these values, such as infinity minus
+    /// infinity.
+    Undefined,
 }
 
 /// The reason why values cannot be the elements of one collection.
@@ -83,7 +83,7 @@ pub fn Value.null(move ty: Type) -> Value { Value { ty: move ty, data: .Null } }
 
 /// A value of a known type that is not known yet. With [[Type.Dynamic]], the
 /// type is not known either.
-pub fn Value.unknown(move ty: Type) -> Value { Value { ty: move ty, data: .Unknown(Refinement { not_null: false }) } }
+pub fn Value.unknown(move ty: Type) -> Value { Value { ty: move ty, data: .Unknown(no_refinement()) } }
 
 pub fn Value.type_of(v: Value) -> view Type from { v } { v.ty }
 
@@ -150,7 +150,7 @@ pub fn ValueView.to_value(move v: ValueView) -> Value {
     let ty: Type = match v.ty { .Some(t) => t.to_owned(), .None => .Dynamic }
     let data: Data = match v.data {
         .Null => .Null,
-        .Unknown => .Unknown(Refinement { not_null: false }),
+        .Unknown => .Unknown(no_refinement()),
         .Stored(d) => d.to_owned(),
     }
     Value { ty: move ty, data: move data }

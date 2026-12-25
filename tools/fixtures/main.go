@@ -50,6 +50,7 @@ func main() {
 		"containers.tsv": containers,
 		"marks.tsv":      valueMarks,
 		"numbers.tsv":    numbers,
+		"operations.tsv": operations,
 		"primitives.tsv": primitives,
 	} {
 		if err := write(filepath.Join(dir, name)); err != nil {

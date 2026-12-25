@@ -1,0 +1,128 @@
+/// Ranges: what is known about a value, whether it is known or not.
+namespace cty
+
+/// What is known about a value. For an unknown value, this is its type and its
+/// refinements. For a known value, the range has only that value, as far as a
+/// range can say it. A range borrows the value.
+@derive(Copy)
+pub struct ValueRange {
+    /// A value without own marks.
+    priv v: ValueView,
+}
+
+/// What is known about the value. It cannot have marks.
+pub fn ValueView.range(move v: ValueView) -> ValueRange from { v } fails { Error } {
+    if v.is_marked() { fail Error.Marked }
+    ValueRange { v }
+}
+
+/// The same as [[ValueView.range]].
+pub fn Value.range(v: Value) -> ValueRange from { v } fails { Error } {
+    let w = v.as_view()
+    w.range()?
+}
+
+/// Lends the type, or gives none if it is [[Type.Dynamic]].
+pub fn ValueRange.known_type(move r: ValueRange) -> Option<view Type> from { r } { r.v.ty }
+
+/// Whether the value is null or can become null. The other parts of a range
+/// apply only if it does not.
+pub fn ValueRange.can_be_null(move r: ValueRange) -> bool { !r.v.is_definitely_not_null() }
+
+priv fn view_limits(move v: ValueView) -> Option<view Limits> from { v } {
+    let .Stored(d) = v.data else { return .None }
+    data_limits(d)
+}
+
+/// The lower bound of a number.
+pub fn ValueRange.lower_bound(move r: ValueRange) -> Bound fails { Error } {
+    if !(r.v.ty is .None | .Some(.Number)) { fail Error.WrongType }
+    if (try r.v.as_number()) is .Ok(n) { return .Inclusive(n.to_owned()) }
+    if view_limits(r.v) is .Some(l) { if l is .Number { from, .. } { return from.clone() } }
+    .Unbounded
+}
+
+/// The upper bound of a number.
+pub fn ValueRange.upper_bound(move r: ValueRange) -> Bound fails { Error } {
+    if !(r.v.ty is .None | .Some(.Number)) { fail Error.WrongType }
+    if (try r.v.as_number()) is .Ok(n) { return .Inclusive(n.to_owned()) }
+    if view_limits(r.v) is .Some(l) { if l is .Number { to, .. } { return to.clone() } }
+    .Unbounded
+}
+
+/// Lends the text that a string starts with, if some of it is known. It is in
+/// NFC.
+pub fn ValueRange.prefix(move r: ValueRange) -> Option<view str> from { r } fails { Error } {
+    let v = r.v
+    if !(v.ty is .None | .Some(.String)) { fail Error.WrongType }
+    let .Stored(d) = v.data else { return .None }
+    if d is .Str(s) { return if s.len() == 0 { .None } else { .Some(s) } }
+    let .Some(l) = data_limits(d) else { return .None }
+    if l is .Prefix(s) { return .Some(s) }
+    .None
+}
+
+/// The least number of elements that a collection can have.
+pub fn ValueRange.min_length(move r: ValueRange) -> u64 fails { Error } {
+    let (min, _) = length_limits(r.v)?
+    min
+}
+
+/// The largest number of elements that a collection can have. None is no limit.
+pub fn ValueRange.max_length(move r: ValueRange) -> Option<u64> fails { Error } {
+    let (_, max) = length_limits(r.v)?
+    max
+}
+
+priv fn length_limits(move v: ValueView) -> (u64, Option<u64>) fails { Error } {
+    if !(v.ty is .None | .Some(.List(_)) | .Some(.Map(_))) { fail Error.WrongType }
+    if view_state(v) == .Known { let n = v.count()?; return (n, .Some(n)) }
+    if view_limits(v) is .Some(l) { if l is .Length { min, max } { return (min, max) } }
+    (0, .None)
+}
+
+/// The least and the largest number, which are infinities without a bound.
+priv fn number_ends(move v: ValueView) -> (Number, Number) fails { Error } {
+    let r = ValueRange { v }
+    let low = r.lower_bound()?
+    let high = r.upper_bound()?
+    let from = match move low { .Unbounded => Number.infinity(true), .Inclusive(n) => move n, .Exclusive(n) => move n }
+    let to = match move high { .Unbounded => Number.infinity(false), .Inclusive(n) => move n, .Exclusive(n) => move n }
+    (move from, move to)
+}
+
+/// Whether the range has a value: true, false, or an unknown bool if that is
+/// not known. The result is often unknown: like Go, this finds out mainly that
+/// a value is not in the range. The result has the marks of the value.
+pub fn ValueRange.includes(move r: ValueRange, v: Value) -> Value {
+    let marks = Marks.new()
+    let w = v.as_view()
+    let found = range_includes(r, w.unmark(mut marks)) ?? .None
+    bool_or_unknown(found).with_marks(move marks)
+}
+
+priv fn range_includes(move r: ValueRange, move v: ValueView) -> Option<bool> fails { Error } {
+    if r.v.is_null() { return .Some(v.is_null()) }
+    if v.is_null() { return .Some(r.can_be_null()) }
+    let .Some(want) = r.v.ty else { return .None }
+    let .Some(given) = v.ty else { return .Some(false) }
+    if !conforms(given, want) { return .Some(false) }
+    let excluded = match want {
+        .String => if v.is_known() { !v.as_str()?.starts_with(r.prefix()? ?? "") } else { false },
+        .Number => if v.is_known() {
+            let n = v.as_number()?
+            below(n, r.lower_bound()?) || above(n, r.upper_bound()?)
+        } else {
+            let (low, high) = number_ends(v)?
+            let (from, to) = number_ends(r.v)?
+            high < from || low > to
+        },
+        .List(_) | .Map(_) => {
+            let (low, high) = length_limits(v)?
+            let (from, to) = length_limits(r.v)?
+            (high ?? from) < from || low > (to ?? low)
+        },
+        _ => false,
+    }
+    if excluded { .Some(false) } else { .None }
+}

@@ -1,0 +1,75 @@
+/// The start of a string whose end is not known.
+namespace cty
+
+/// The part of `text` that is at the start of each string that starts with
+/// `text`, whatever comes after it. The result is in NFC.
+///
+/// Later text can change the last character. For example, a combining accent
+/// changes the letter before it. So this leaves out the last character, unless
+/// it is one that never changes, such as `-`, `/` or a space.
+pub fn safe_prefix(text: str) -> str {
+    let s = normalize(text)
+    let boundary = last_nfc_boundary(s) ?? s.len()
+    if boundary != s.len() { return s[..boundary].clone() }
+    // The start of the last grapheme cluster.
+    let start: u64 = 0
+    let next = next_grapheme(s, 0)
+    while next < s.len() {
+        start = next
+        next = next_grapheme(s, next)
+    }
+    if s.len() == start + 1 && never_combines(s.byte(start)) { return s }
+    s[..start].clone()
+}
+
+/// Whether the character is a delimiter that no later text can change. The list
+/// is that of Go. It has no letters and digits, because a mark can follow them.
+priv fn never_combines(b: u8) -> bool {
+    b is ' ' | '\t' | '-' | '_' | ':' | ';' | '/' | '\\' | ',' | '.' | '(' | ')' | '{' | '}' | '[' | ']' | '|' | '?' | '!' | '~' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '+' | '"' | '\''
+}
+
+/// The start of the last character of a text in NFC that later text could
+/// combine with, or the end if the last character never combines. There is none
+/// if the text has only combining characters.
+priv fn last_nfc_boundary(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let end = s.len()
+    let marks: u64 = 0
+    while end > 0 {
+        let start = last_char(s, end)
+        let c = std.text.decode_char(s, start).c
+        let p = nfc_record(c)
+        if end == s.len() && never_changes(c, p) { return .Some(end) }
+        // Go cuts a longer sequence of combining characters.
+        if marks + p.trail > MAX_MARKS { return .Some(end) }
+        marks = marks + p.trail
+        end = start
+        if p.lead == 0 { return .Some(end) }
+    }
+    .None
+}
+
+/// The start of the character that ends at `end`.
+priv fn last_char(s: str, end: u64) -> u64 {
+    let at = end - 1
+    while at > 0 && s.byte(at) & 0xC0 == 0x80 { at = at - 1 }
+    at
+}
+
+/// Whether normalization never changes the character, with any text around it.
+priv fn never_changes(c: u32, p: NfcProperties) -> bool {
+    if c >= HANGUL_FIRST && c <= HANGUL_LAST || c >= HANGUL_L && c < HANGUL_L + HANGUL_L_COUNT { return false }
+    p.class == 0 && p.trail == 0 && !p.backward && p.len == 0 && !combines_forward(c)
+}
+
+/// Whether the character is the first one of a pair in NFC_PAIRS.
+priv fn combines_forward(c: u32) -> bool {
+    let key = c.to_u64() << 21
+    let lo: u64 = 0
+    let hi = NFC_PAIRS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if NFC_PAIRS[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo < NFC_PAIRS.len() && NFC_PAIRS[lo] >> 21 == c.to_u64()
+}

@@ -8961,7 +8961,7 @@ attribute	dynamic null	b	dynamic unknown
 attribute	dynamic null	é	dynamic unknown
 attribute	dynamic null	é	dynamic unknown
 attribute	dynamic null		dynamic unknown
-length	dynamic unknown	number notnull	error
+length	dynamic unknown	number notnull >=0 <=9223372036854775807	error
 elements	dynamic unknown	error
 index	dynamic unknown	n:0	dynamic unknown	bool notnull
 index	dynamic unknown	n:1	dynamic unknown	bool notnull
@@ -9528,7 +9528,7 @@ attribute	string list null	b	error
 attribute	string list null	é	error
 attribute	string list null	é	error
 attribute	string list null		error
-length	string list unknown	number notnull	error
+length	string list unknown	number notnull >=0 <=9223372036854775807	error
 elements	string list unknown	error
 index	string list unknown	n:0	string unknown	bool notnull
 index	string list unknown	n:1	string unknown	bool notnull
@@ -9555,7 +9555,7 @@ attribute	string list unknown	b	error
 attribute	string list unknown	é	error
 attribute	string list unknown	é	error
 attribute	string list unknown		error
-length	number list unknown	number notnull	error
+length	number list unknown	number notnull >=0 <=9223372036854775807	error
 elements	number list unknown	error
 index	number list unknown	n:0	number unknown	bool notnull
 index	number list unknown	n:1	number unknown	bool notnull
@@ -9582,7 +9582,7 @@ attribute	number list unknown	b	error
 attribute	number list unknown	é	error
 attribute	number list unknown	é	error
 attribute	number list unknown		error
-length	dynamic list unknown	number notnull	error
+length	dynamic list unknown	number notnull >=0 <=9223372036854775807	error
 elements	dynamic list unknown	error
 index	dynamic list unknown	n:0	dynamic unknown	bool notnull
 index	dynamic list unknown	n:1	dynamic unknown	bool notnull
@@ -10122,7 +10122,7 @@ attribute	string map null	b	error
 attribute	string map null	é	error
 attribute	string map null	é	error
 attribute	string map null		error
-length	string map unknown	number notnull	error
+length	string map unknown	number notnull >=0 <=9223372036854775807	error
 elements	string map unknown	error
 index	string map unknown	n:0	error	false
 index	string map unknown	n:1	error	false
@@ -10149,7 +10149,7 @@ attribute	string map unknown	b	error
 attribute	string map unknown	é	error
 attribute	string map unknown	é	error
 attribute	string map unknown		error
-length	dynamic map unknown	number notnull	error
+length	dynamic map unknown	number notnull >=0 <=9223372036854775807	error
 elements	dynamic map unknown	error
 index	dynamic map unknown	n:0	error	false
 index	dynamic map unknown	n:1	error	false

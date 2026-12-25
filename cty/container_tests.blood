@@ -65,8 +65,8 @@ priv fn Machine.value_for(mut m: Machine, word: str) -> Value fails { std.Malfor
     if word == "true" || word == "false" { return Value.bool(word == "true") }
     if word == "null" { return Value.null(m.pop_type()) }
     if word == "unknown" { return Value.unknown(m.pop_type()) }
-    // The only way to get an unknown value that is not null, for now.
-    if word == "notnull" { let _ = m.pop_type(); return Value.unknown(.Bool).equals(Value.bool(true)) }
+    if word == "notnull" { return refined(Value.unknown(m.pop_type()), "set") ?? { fail std.Malformed { at: 0 } } }
+    if is_refine_word(word) { return refined(m.values.pop() ?? Value.null(.Dynamic), word) ?? { fail std.Malformed { at: 0 } } }
     if word == "emptylist" { return Value.list_of(m.pop_type(), [])? }
     if word == "emptymap" { return Value.map_of(m.pop_type(), [])? }
     if word.starts_with("mark/") { return (m.values.pop() ?? Value.null(.Dynamic)).with_mark(word[5..]) }
@@ -137,7 +137,7 @@ priv fn program_for_type(t: Type) -> str {
 /// The word for a value, and whether it needs the program for `of` before it.
 priv fn value_word(move v: ValueView) -> (str, bool) fails { TooManyDigits, Error } {
     if v.is_null() { return ("null", true) }
-    if !v.is_known() { return (if v.is_definitely_not_null() { "notnull" } else { "unknown" }, true) }
+    if !v.is_known() { return ("${if v.is_definitely_not_null() { "notnull" } else { "unknown" }}${refinement_words(v)?}", true) }
     if (try v.as_str()) is .Ok(s) { return ("s:$s", false) }
     if (try v.as_number()) is .Ok(n) { return ("n:${n.to_text()?}", false) }
     if (try v.as_bool()) is .Ok(b) { return ("$b", false) }

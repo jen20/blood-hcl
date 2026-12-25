@@ -1,0 +1,106 @@
+/// Traversals: a variable and the steps from its value to a value in it.
+namespace hcl
+
+/// The name of a variable and the steps after it, such as `var.list[0]`.
+///
+/// A traversal with a [[TraversalStep.Splat]] is a pattern. It stands for many
+/// values, so it has no value of its own.
+@derive(Eq)
+pub struct Traversal {
+    /// The file of the spans.
+    pub filename: str,
+    /// The name of the variable.
+    pub root: str,
+    pub root_span: Span,
+    pub steps: Vec<TraversalStep>,
+}
+
+/// A step from a value to a value in it.
+@derive(Eq)
+pub enum TraversalStep {
+    /// The attribute of an object, or the element of a map.
+    Attribute { name: str, span: Span },
+    /// The element with a key.
+    Index { key: cty.Value, span: Span },
+    /// All elements. Only a pattern has it.
+    Splat { span: Span },
+}
+
+/// The source of the step, with its dot or brackets.
+pub fn TraversalStep.span(s: TraversalStep) -> Span {
+    match s { .Attribute { span, .. } => span, .Index { span, .. } => span, .Splat { span } => span }
+}
+
+/// The source from the name of the variable to the last step.
+pub fn Traversal.range(t: Traversal) -> Range {
+    let n = t.steps.len()
+    let span = if n == 0 { t.root_span } else { t.root_span.to(t.steps[n - 1].span()) }
+    span.in_file(t.filename)
+}
+
+/// Whether the traversal has a splat, and so has no value.
+pub fn Traversal.is_pattern(t: Traversal) -> bool {
+    for s in t.steps { if s is .Splat { .. } { return true } }
+    false
+}
+
+/// The steps with one more before them, for the attribute with the name of the
+/// variable. The result starts from a value that the caller has.
+pub fn Traversal.into_relative(move t: Traversal) -> Vec<TraversalStep> {
+    let Traversal { root, root_span, steps, .. } = move t
+    let out = Vec.with_capacity<TraversalStep>(steps.len() + 1)
+    out.push(TraversalStep.Attribute { name: move root, span: root_span })
+    for s in move steps { out.push(s) }
+    out
+}
+
+/// The value at the end of the traversal. This copies only that value, and not
+/// the whole variable. After an error, the value is unknown.
+pub fn Traversal.value(t: Traversal, ctx: EvalContext) -> Outcome<cty.Value> from {} {
+    let .Some(root) = ctx.variable(t.root) else {
+        return failed_step(unknown_variable(ctx, t.root), .Some(t.root_span.in_file(t.filename)))
+    }
+    follow_steps(root, t.steps, t.filename)
+}
+
+/// The value at the end of some steps from a value. The spans of the steps are
+/// in the file. After an error, the value is unknown.
+pub fn follow_steps(v: cty.Value, steps: [TraversalStep], filename: str) -> Outcome<cty.Value> from {} {
+    let unknown = cty.Value.unknown(.Dynamic)
+    let marks = cty.Marks.new()
+    let end = follow(v.as_view(), steps, unknown.as_view(), mut marks) catch {
+        FailedStep { at, problem } => { return failed_step(move problem, .Some(steps[at].span().in_file(filename))) }
+    }
+    Outcome { value: end.to_value().with_marks(move marks), diagnostics: .new() }
+}
+
+/// The result of an operation that has an error.
+priv fn failed_step(move problem: Problem, move subject: Option<Range>) -> Outcome<cty.Value> {
+    let Problem { summary, detail } = move problem
+    Outcome {
+        value: cty.Value.unknown(.Dynamic),
+        diagnostics: Diagnostics { items: [Diagnostic { severity: .Error, summary, detail, subject, context: .None }] },
+    }
+}
+
+/// The step that has an error, and the error.
+priv struct FailedStep { at: u64, problem: Problem }
+
+/// Lends the value at the end of some steps, and adds the marks on the way to
+/// `marks`. `unknown` is the unknown value of the dynamic type, for a result
+/// that is not in `v`.
+priv fn follow(move v: cty.ValueView, steps: [TraversalStep], move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { FailedStep } {
+    let at = v
+    for i in 0..steps.len() {
+        at = follow_step(at, steps[i], unknown, mut marks) catch { Problem { summary, detail } => fail FailedStep { at: i, problem: Problem { summary, detail } } }
+    }
+    at
+}
+
+priv fn follow_step(move v: cty.ValueView, step: TraversalStep, move unknown: cty.ValueView, mut marks: cty.Marks) -> cty.ValueView from { v, unknown } fails { Problem } {
+    match step {
+        .Attribute { name, .. } => attribute_of(v, name, mut marks)?,
+        .Index { key, .. } => element_of(v, key, unknown, mut marks)?,
+        .Splat { .. } => fail Problem { summary: "Cannot evaluate traversal pattern", detail: "A pattern stands for many values, so it has no value of its own." },
+    }
+}

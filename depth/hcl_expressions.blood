@@ -1,0 +1,275 @@
+/// Expressions, traversals and contexts: parse, ask and evaluate.
+namespace depth.hcl_expressions
+
+priv const CHECKS: [str; 55] = [
+    "parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition",
+    "conditional_unknown", "conditional_mismatch", "attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses",
+    "error_operators", "error_conditionals", "error_steps", "error_brackets", "error_keys", "error_variables", "error_operands", "error_null_index", "diagnostics",
+    "ranges", "copy", "constant", "keyword", "static", "relative", "contexts", "unknown_in_contexts",
+    "traversal_object", "traversal_map", "traversal_list", "traversal_tuple", "traversal_deep_end", "traversal_pattern", "traversal_error", "traversal_strings",
+    "follow", "path", "path_marked", "index_deep", "attribute_deep", "index_type_error", "summary_deep", "equal_deep", "types_deep", "types_same", "suggestion_long",
+    "block_values",
+]
+
+priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..depth { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..depth { out.push_str(close) }
+    out
+}
+
+priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
+
+/// Puts `v` in `depth` objects, maps, lists or tuples. An odd name is for
+/// marked levels.
+priv fn deep_value(kind: str, depth: u64, move v: cty.Value) -> cty.Value from {} {
+    for _ in 0..depth {
+        v = if kind == "object" { cty.Value.object([("a", move v)]) } else if kind == "marked" { cty.Value.object([("a", move v)]).with_mark("m") } else if kind == "map" { cty.Value.map([("a", move v)]) ?? cty.Value.null(.Dynamic) } else if kind == "list" { cty.Value.list([move v]) ?? cty.Value.null(.Dynamic) } else { cty.Value.tuple([move v]) }
+    }
+    v
+}
+
+/// The variables of most checks.
+priv fn variables() -> Map<str, cty.Value> {
+    let all: Map<str, cty.Value> = Map.new()
+    let _ = all.insert("one", number(1))
+    let _ = all.insert("t", cty.Value.bool(true))
+    let _ = all.insert("u", cty.Value.unknown(.Bool))
+    let _ = all.insert("l", cty.Value.list([number(0)]) ?? number(0))
+    let _ = all.insert("no", cty.Value.null(.Number))
+    let _ = all.insert("s", cty.Value.string("text"))
+    let _ = all.insert("x", number(1).with_mark("m"))
+    all
+}
+
+priv fn parse(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_expression(src, "f", .initial()) }
+
+/// Whether the source has no syntax error, and gives this value with this
+/// number of variables.
+priv fn gives(src: [u8], want: cty.Value, uses: u64) -> bool {
+    let result = parse(src)
+    let e = result.value
+    let found = e.value(hcl.EvalContext.of(variables()))
+    !result.diagnostics.has_errors() && !found.diagnostics.has_errors() && found.value == want && e.variables().len() == uses && e.range().end.byte == src.len()
+}
+
+/// Whether the source has this number of syntax errors, or at least one if it
+/// is none, and an evaluation ends.
+priv fn is_bad(src: [u8], errors: Option<u64>) -> bool {
+    let result = parse(src)
+    let n = result.diagnostics.items.len()
+    let _ = result.value.value(hcl.EvalContext.of(variables()))
+    let _ = result.value.variables()
+    let _ = result.value.start_range()
+    n > 0 && n == (errors ?? n)
+}
+
+/// Whether the source is good, and its evaluation gives this number of errors.
+priv fn fails_with(src: [u8], errors: u64) -> bool {
+    let result = parse(src)
+    let found = result.value.value(hcl.EvalContext.of(variables()))
+    let copy = found.diagnostics.items.clone()
+    !result.diagnostics.has_errors() && copy.len() == errors && copy == found.diagnostics.items && "${found.diagnostics}".len() > 0
+}
+
+priv fn check_operators(name: str, n: u64) -> bool {
+    let even = n % 2 == 0
+    if name == "parentheses" { return gives(nested("(", "one", ")", n), number(1), 1) }
+    if name == "negate" { return gives(nested("-", "one", "", n), number(if even { 1 } else { -1 }), 1) }
+    if name == "not" { return gives(nested("!", "t", "", n), cty.Value.bool(even), 1) }
+    if name == "left_operators" { return gives(nested("", "one", " + 0", n), number(1), 1) }
+    if name == "right_operators" { return gives(nested("0 + (", "one", ")", n), number(1), 1) }
+    if name == "all_operators" { return gives(nested("true || false && 1 == 2 + 3 * -(", "one", ")", n), cty.Value.bool(true), 1) }
+    if name == "logical" { return gives(nested("u && (", "u", ")", n), cty.Value.unknown(.Bool).refine_not_null() ?? number(0), n + 1) }
+    if name == "conditional_yes" { return gives(nested("t ? ", "one", " : 0", n), number(1), n + 1) }
+    if name == "conditional_no" { return gives(nested("false ? 0 : ", "one", "", n), number(1), 1) }
+    if name == "conditional_condition" { return gives(nested("(", "t", " ? true : false)", n), cty.Value.bool(true), 1) }
+    let src = nested("u ? 1 : (", "one", ")", n)
+    let result = parse(src)
+    !result.value.value(hcl.EvalContext.of(variables())).diagnostics.has_errors()
+}
+
+/// Reads a deep variable `v` with a source, which must give 1.
+priv fn reads(kind: str, src: [u8], n: u64) -> bool {
+    let all = variables()
+    let _ = all.insert("v", deep_value(kind, n, number(1)))
+    let result = parse(src)
+    let found = result.value.value(hcl.EvalContext.of(move all))
+    !result.diagnostics.has_errors() && !found.diagnostics.has_errors() && found.value == number(1)
+}
+
+priv fn check_steps(name: str, n: u64) -> bool {
+    if name == "attributes" { return reads("object", nested("v", ".a", "", 1), 1) && reads("map", chain("v", ".a", n), n) && reads("object", chain("v", ".a", n), n) }
+    if name == "legacy_index" { return reads("list", chain("v", ".0[0]", n / 2), n / 2 * 2) }
+    if name == "literal_index" { return reads("tuple", chain("v", "[0]", n), n) }
+    if name == "nested_index" { return gives(nested("l[", "0", "]", n), number(0), n) }
+    if name == "chain_of_indexes" { return reads("list", chain("v", "[1 - one]", n), n) }
+    reads("object", nested("(", "v", ").a", n), n)
+}
+
+/// The text and then `n` copies of a step.
+priv fn chain(start: str, step: str, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(start)
+    for _ in 0..n { out.push_str(step) }
+    out
+}
+
+priv fn check_errors(name: str, n: u64) -> bool {
+    if name == "error_operators" { return is_bad(nested("1 + (", "", "", n), .None) && is_bad(nested("-", "", "", n), .Some(1)) && is_bad(nested("1 + ", "* 1", "", n), .None) }
+    if name == "error_conditionals" { return is_bad(nested("t ? ", "", "", n), .None) && is_bad(nested("t ? (", "1", ")", n), .None) }
+    if name == "error_steps" { return is_bad(chain("one", ". ", n), .Some(n)) && is_bad(chain("one", ".1.2[0]", n), .Some(n)) }
+    if name == "error_brackets" { return is_bad(nested("l[", "", "", n), .None) && is_bad(nested("l[", "0", " 0]", n), .None) && is_bad(nested("(", "0", " 0)", n), .None) }
+    if name == "error_keys" { return is_bad(nested("l[one.", "", "].", n), .None) && is_bad(nested("(one.", "", ").", n), .None) }
+    if name == "error_variables" { return fails_with(nested("zzzzzz + (", "one", ")", n), n) }
+    if name == "error_operands" { return fails_with(nested("l + (", "one", ")", n), n) && fails_with(nested("-(", "l", ")", n), 1) }
+    // Each error describes the expression in it, and all the others too.
+    if name == "error_null_index" { return fails_with(nested("no[one][", "one", "]", n), n) }
+    if name == "conditional_mismatch" { return fails_with(nested("(true ? ", "one", " : l)", n), 1) }
+    let result = parse(nested("s[one][", "one", "]", n)).value.value(hcl.EvalContext.of(variables()))
+    let items = result.diagnostics.items
+    let text = ""
+    // There is a limit for the variables of all diagnostics together.
+    let described: u64 = 0
+    for d in items {
+        text.push("$d")
+        if d.evaluated is .Some(e) { if e.variables.len() > 0 && e == e.clone() { described = described + 1 } }
+    }
+    items.len() == n && text.len() > n && described > 0
+}
+
+priv fn check_questions(name: str, n: u64) -> bool {
+    if name == "ranges" {
+        let e = parse(nested("((", "one", " + 1) ? 1 : 1)", n)).value
+        return e.start_range().start.byte == n * 2 && e.range().start.byte == 0
+    }
+    if name == "copy" {
+        let e = parse(nested("-(l[one] + ", "one", ")", n)).value.clone()
+        return e.variables().len() == 2 * n + 1
+    }
+    if name == "constant" {
+        let v = deep_value("map", n, number(1))
+        let e = hcl.Expression.constant(v.clone(), hcl.Range { filename: "f", start: .initial(), end: .initial() })
+        return e.value(hcl.EvalContext.new()).value == v && e.variables().len() == 0 && e.start_range() == e.range() && e.keyword().is_none()
+    }
+    if name == "keyword" { return parse(nested("(", "one", ")", n)).value.keyword().is_none() && parse(b"one").value.keyword() == .Some("one") }
+    if name == "static" {
+        let t = parse(chain("one", ".a[0]", n)).value.as_traversal() ?? { return false }
+        return t.steps.len() == 2 * n && (try parse(nested("(", "one", ")", n)).value.as_traversal()) is .Err(_)
+    }
+    (parse(chain("one", ".a", n)).value.as_relative_traversal() ?? { return false }).len() == n + 1
+}
+
+/// Runs a check in `n` contexts, each one the child of another.
+priv fn check_contexts(name: str, n: u64) -> bool {
+    // A child borrows its parent, so the contexts are in one `Vec` only if
+    // they do not borrow each other. A chain of a few levels is all that a
+    // caller can build without recursion, and a wide one shows the search.
+    let all: Map<str, cty.Value> = Map.new()
+    for i in 0..std.num.min(n, 100000) { let _ = all.insert("name$i", number(1)) }
+    let _ = all.insert("one", number(1))
+    let root = hcl.EvalContext.of(move all)
+    let a = root.child(Map.new())
+    let b = a.child(Map.new())
+    if name == "contexts" { return b.variable("one").is_some() && b.parent().is_some() && parse(nested("(", "one", ")", n)).value.value(b).value == number(1) }
+    b.variable("other").is_none() && parse(b"nome1").value.value(b).diagnostics.items[0].detail.contains("Did you mean \"name0\"")
+}
+
+priv fn traversal_text(kind: str, n: u64) -> Vec<u8> { chain("v", if kind == "object" || kind == "map" { ".a" } else { "[0]" }, n) }
+
+priv fn check_traversals(name: str, n: u64) -> bool {
+    if name == "traversal_pattern" {
+        let result = hcl.parse_traversal_pattern(chain("v", "[*].a", n), "f", .initial())
+        let .Some(t) = result.value else { return false }
+        return t.is_pattern() && t.steps.len() == 2 * n && t.value(hcl.EvalContext.of(variables())).diagnostics.has_errors()
+    }
+    if name == "traversal_error" { return hcl.parse_traversal(nested("v[", "0", "]", n), "f", .initial()).diagnostics.has_errors() && hcl.parse_traversal(nested("v.", "", "", n), "f", .initial()).diagnostics.has_errors() }
+    if name == "traversal_strings" {
+        let result = hcl.parse_traversal(chain("v", "[\"a\"]", n), "f", .initial())
+        let .Some(t) = result.value else { return false }
+        return !result.diagnostics.has_errors() && t.steps.len() == n && t == t.clone() && !t.is_pattern() && t.steps[n - 1].span().end.byte == t.range().end.byte
+    }
+    if name == "traversal_deep_end" {
+        // The value at the end is deep, and so is its copy.
+        let all = variables()
+        let _ = all.insert("v", deep_value("tuple", n, number(1)))
+        let .Some(t) = hcl.parse_traversal(b"v[0]", "f", .initial()).value else { return false }
+        return t.value(hcl.EvalContext.of(move all)).value == deep_value("tuple", n - 1, number(1))
+    }
+    let kind = name["traversal_".len()..].clone()
+    let result = hcl.parse_traversal(traversal_text(kind, n), "f", .initial())
+    let .Some(t) = result.value else { return false }
+    let all = variables()
+    let _ = all.insert("v", deep_value(kind, n, number(1)))
+    t.value(hcl.EvalContext.of(move all)).value == number(1)
+}
+
+priv fn check_access(name: str, n: u64) -> bool {
+    if name == "follow" {
+        let .Some(t) = hcl.parse_traversal(chain("a", ".a", n - 1), "f", .initial()).value else { return false }
+        return hcl.follow_steps(deep_value("object", n, number(1)), t.clone().into_relative(), "f").value == number(1)
+    }
+    if name == "path" || name == "path_marked" {
+        let p = cty.Path.new()
+        for _ in 0..n { p = p.attribute("a") }
+        let found = hcl.apply_path(deep_value(if name == "path" { "map" } else { "marked" }, n, number(1)), p, .None)
+        let (bare, marks) = found.value.unmark()
+        return bare == number(1) && marks.is_empty() == (name == "path")
+    }
+    if name == "index_deep" { return hcl.index(deep_value("list", n, number(1)), number(0), .None).value == deep_value("list", n - 1, number(1)) }
+    if name == "attribute_deep" { return hcl.attribute(deep_value("map", n, number(1)), "a", .None).value == deep_value("map", n - 1, number(1)) }
+    if name == "index_type_error" {
+        // The key does not convert, and the error must not show all of it.
+        return hcl.index(cty.Value.tuple([number(1)]), deep_value("tuple", n, number(1)), .None).diagnostics.has_errors() && hcl.attribute(deep_value("list", n, number(1)), "a", .None).diagnostics.has_errors()
+    }
+    let all = variables()
+    let kinds = ["object", "map", "list", "tuple"]
+    for kind in kinds {
+        let _ = all.insert("a$kind", deep_value(kind, n, number(1)))
+        let _ = all.insert("b$kind", deep_value(kind, n, if name == "types_deep" { cty.Value.tuple([]) } else { number(1) }))
+        let _ = all.insert("n$kind", cty.Value.null(deep_value(kind, n, number(1)).type_of().to_owned()))
+    }
+    let ctx = hcl.EvalContext.of(move all)
+    for kind in kinds {
+        if name == "summary_deep" {
+            let source: Vec<u8> = []
+            source.push_str("a$kind + n$kind")
+            let items = parse(source).value.value(ctx).diagnostics.items.clone()
+            if items.len() == 0 || !(items == items.clone()) { return false }
+        } else {
+            let source: Vec<u8> = []
+            source.push_str(if name == "equal_deep" { "a$kind == b$kind" } else { "true ? a$kind : b$kind" })
+            let found = parse(source).value.value(ctx)
+            if found.diagnostics.has_errors() != (name == "types_deep") { return false }
+        }
+    }
+    true
+}
+
+priv fn check(name: str, n: u64) -> bool {
+    for x in ["parentheses", "negate", "not", "left_operators", "right_operators", "all_operators", "logical", "conditional_yes", "conditional_no", "conditional_condition", "conditional_unknown"] { if name == x { return check_operators(name, n) } }
+    for x in ["attributes", "legacy_index", "literal_index", "nested_index", "chain_of_indexes", "chain_in_parentheses"] { if name == x { return check_steps(name, n) } }
+    if name.starts_with("error_") || name == "diagnostics" || name == "conditional_mismatch" { return check_errors(name, n) }
+    for x in ["ranges", "copy", "constant", "keyword", "static", "relative"] { if name == x { return check_questions(name, n) } }
+    if name.ends_with("contexts") { return check_contexts(name, n) }
+    if name.starts_with("traversal_") { return check_traversals(name, n) }
+    if name == "suggestion_long" {
+        let src = chain("n", "a", n)
+        let all: Map<str, cty.Value> = Map.new()
+        let _ = all.insert(std.text.from_utf8_lossy(chain("na", "a", n)), number(1))
+        return parse(src).value.value(hcl.EvalContext.of(move all)).diagnostics.items[0].detail.contains("Did you mean")
+    }
+    if name == "block_values" {
+        let file: Vec<u8> = []
+        file.push_str("a = ")
+        file.append_copy(nested("(", "one", " + 1)", n))
+        file.push_str("\n")
+        let body = hcl.parse(file, "f").value
+        let .Some(a) = body.attribute("a") else { return false }
+        return a.value(hcl.EvalContext.of(variables())).value == number(1 + n.to_i64())
+    }
+    check_access(name, n)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { depth.run(CHECKS, check) } }

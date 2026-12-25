@@ -148,7 +148,7 @@ priv fn check(name: str, n: u64) -> bool {
         src.push_str("\n}\n")
         let content = hcl.parse(src, "f").value.content(schema([], ["name"])).value
         let inner = content.blocks[0].body.clone().content(schema(["a"], [])).value
-        return (inner.attribute("a") ?? { return false }).value().value.is_known()
+        return (inner.attribute("a") ?? { return false }).value(hcl.EvalContext.new()).value.is_known()
     }
     if name == "wide_errors" {
         let src: Vec<u8> = []

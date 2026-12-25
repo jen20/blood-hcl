@@ -4,7 +4,8 @@ namespace cty
 /// A value: a type, and contents that can be null or unknown.
 ///
 /// `==` compares two values exactly, with their types and what is known about
-/// them. [[Value.equals]] is the comparison of the HCL language.
+/// them. [[Value.equals]] is the comparison of the HCL language. A
+/// [[ValueView]] lends a value, or an element of one, without a copy.
 @derive(Eq)
 pub struct Value { priv ty: Type, priv data: Data }
 
@@ -20,6 +21,12 @@ priv enum Data {
     Str(str),
     Num(Number),
     Boolean(bool),
+    /// The elements of a list or tuple, or the attributes of an object in the
+    /// order of the names in its type.
+    Items(Vec<Data>),
+    /// The elements of a map. The keys are in NFC and in the order of their
+    /// bytes, and `items` has the same order.
+    Entries { keys: Vec<str>, items: Vec<Data> },
 }
 
 /// What is known about an unknown value.
@@ -67,53 +74,114 @@ pub fn Value.unknown(move ty: Type) -> Value { Value { ty: move ty, data: .Unkno
 
 pub fn Value.type_of(v: Value) -> view Type from { v } { v.ty }
 
-pub fn Value.is_known(v: Value) -> bool { !(v.data is .Unknown(_)) }
+pub fn Value.is_known(v: Value) -> bool { v.as_view().is_known() }
 
 /// Whether the value is null. An unknown value is not, but it can become null.
-pub fn Value.is_null(v: Value) -> bool { v.data is .Null }
+pub fn Value.is_null(v: Value) -> bool { v.as_view().is_null() }
 
 /// Whether the value can never be null, even if it is unknown.
-pub fn Value.is_definitely_not_null(v: Value) -> bool {
-    match v.data {
-        .Null => false,
-        .Unknown(r) => r.not_null,
-        _ => true,
-    }
-}
-
-/// Why a value has no contents of type `want`.
-priv fn no_contents(v: Value, want: Type) -> Error {
-    if v.ty != want && v.ty != Type.Dynamic { return .WrongType }
-    match v.data {
-        .Null => .Null,
-        .Unknown(_) => .Unknown,
-        _ => .WrongType,
-    }
-}
+pub fn Value.is_definitely_not_null(v: Value) -> bool { v.as_view().is_definitely_not_null() }
 
 /// Lends the text of a string.
 pub fn Value.as_str(v: Value) -> view str from { v } fails { Error } {
-    match v.data { .Str(s) => s, _ => fail no_contents(v, .String) }
+    let w = v.as_view()
+    w.as_str()?
 }
 
 /// Lends a number.
 pub fn Value.as_number(v: Value) -> view Number from { v } fails { Error } {
-    match v.data { .Num(n) => n, _ => fail no_contents(v, .Number) }
+    let w = v.as_view()
+    w.as_number()?
 }
 
-pub fn Value.as_bool(v: Value) -> bool fails { Error } {
-    match v.data { .Boolean(b) => b, _ => fail no_contents(v, .Bool) }
+pub fn Value.as_bool(v: Value) -> bool fails { Error } { v.as_view().as_bool()? }
+
+/// A borrowed value, such as one element of a list. A copy of it is cheap,
+/// and a read from it lends from the same value, so a chain of reads copies
+/// nothing. [[ValueView.to_value]] makes a copy that owns its contents.
+///
+/// Its methods take it with `move`, so that a result can outlive it. The
+/// caller can still use it, because a `move` of a type that copies is a copy.
+@derive(Copy)
+pub struct ValueView {
+    /// None is the dynamic type. A result can have this type where no type in
+    /// the value is dynamic, so there is nothing to borrow.
+    priv ty: Option<view Type>,
+    priv data: DataView,
 }
 
-/// Whether two values are equal in the HCL language: true, false, or an
-/// unknown bool if that depends on what is not known yet. Null values are
-/// equal, also if their types differ.
-pub fn Value.equals(a: Value, b: Value) -> Value {
-    let unknown = Value { ty: .Bool, data: .Unknown(Refinement { not_null: true }) }
-    if a.is_null() && b.is_definitely_not_null() || b.is_null() && a.is_definitely_not_null() { return Value.bool(false) }
-    if a.is_known() && b.is_known() { return Value.bool(a.is_null() && b.is_null() || a == b) }
-    // An unknown value can still become null, and equal a null of any type.
-    if a.is_null() || b.is_null() { return unknown }
-    if a.is_known() != b.is_known() && a.ty != b.ty && a.ty != Type.Dynamic && b.ty != Type.Dynamic { return Value.bool(false) }
-    unknown
+/// Borrowed contents, or contents that are not a part of the borrowed value,
+/// such as those of an element of an unknown list.
+@derive(Copy)
+priv enum DataView { Null, Unknown, Stored(view Data) }
+
+/// What the contents say without a look at the elements.
+@derive(Copy, Eq)
+priv enum State { Null, Unknown, UnknownNotNull, Known }
+
+priv fn data_state(d: Data) -> State {
+    match d {
+        .Null => .Null,
+        .Unknown(r) => if r.not_null { .UnknownNotNull } else { .Unknown },
+        _ => .Known,
+    }
+}
+
+priv fn view_type(ty: Type) -> Option<view Type> from { ty } { if ty is .Dynamic { .None } else { .Some(ty) } }
+
+/// Lends the value.
+pub fn Value.as_view(v: Value) -> ValueView from { v } { ValueView { ty: view_type(v.ty), data: .Stored(v.data) } }
+
+/// Copies the borrowed value.
+pub fn ValueView.to_value(move v: ValueView) -> Value {
+    let ty: Type = match v.ty { .Some(t) => t.to_owned(), .None => .Dynamic }
+    let data: Data = match v.data {
+        .Null => .Null,
+        .Unknown => .Unknown(Refinement { not_null: false }),
+        .Stored(d) => d.to_owned(),
+    }
+    Value { ty: move ty, data: move data }
+}
+
+/// Lends the type, or gives none if it is [[Type.Dynamic]].
+pub fn ValueView.known_type(move v: ValueView) -> Option<view Type> from { v } { v.ty }
+
+priv fn view_state(v: ValueView) -> State {
+    match v.data { .Null => .Null, .Unknown => .Unknown, .Stored(d) => data_state(d) }
+}
+
+pub fn ValueView.is_known(move v: ValueView) -> bool { view_state(v) is .Null | .Known }
+
+/// Whether the value is null. An unknown value is not, but it can become null.
+pub fn ValueView.is_null(move v: ValueView) -> bool { view_state(v) is .Null }
+
+/// Whether the value can never be null, even if it is unknown.
+pub fn ValueView.is_definitely_not_null(move v: ValueView) -> bool { view_state(v) is .Known | .UnknownNotNull }
+
+/// Why a value does not give its contents. `fits` says if its type can have
+/// contents of the wanted kind.
+priv fn no_contents(v: ValueView, fits: bool) -> Error {
+    if !fits && v.ty.is_some() { return .WrongType }
+    match view_state(v) {
+        .Null => .Null,
+        .Known => .WrongType,
+        _ => .Unknown,
+    }
+}
+
+/// Lends the text of a string.
+pub fn ValueView.as_str(move v: ValueView) -> view str from { v } fails { Error } {
+    if v.data is .Stored(d) { if d is .Str(s) { return s } }
+    fail no_contents(v, v.ty is .Some(.String))
+}
+
+/// Lends a number.
+pub fn ValueView.as_number(move v: ValueView) -> view Number from { v } fails { Error } {
+    if v.data is .Stored(d) { if d is .Num(n) { return n } }
+    fail no_contents(v, v.ty is .Some(.Number))
+}
+
+pub fn ValueView.as_bool(move v: ValueView) -> bool fails { Error } {
+    if v.data is .Stored(d) { if d is .Boolean(b) { return b } }
+    fail no_contents(v, v.ty is .Some(.Bool))
 }

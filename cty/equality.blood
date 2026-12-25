@@ -1,0 +1,139 @@
+/// The equality of the HCL language.
+namespace cty
+
+/// A bool that is not known yet, but that cannot be null.
+priv fn unknown_bool() -> Value { Value { ty: .Bool, data: .Unknown(Refinement { not_null: true }) } }
+
+@derive(Copy)
+priv enum Verdict { Equal, Different, Unknown }
+
+/// Compares two values as far as possible without a look at their contents.
+/// The result is none if the contents decide.
+priv fn compare_states(a: State, b: State) -> Option<Verdict> {
+    if a == .Null && b == .Null { return .Some(.Equal) }
+    if a == .Null && b is .Known | .UnknownNotNull { return .Some(.Different) }
+    if b == .Null && a is .Known | .UnknownNotNull { return .Some(.Different) }
+    // An unknown value can still become null, and equal a null of any type.
+    if a != .Known || b != .Known { return .Some(.Unknown) }
+    .None
+}
+
+/// Whether two values are equal in the HCL language: true, false, or an
+/// unknown bool if that depends on what is not known yet. Null values are
+/// equal, also if their types differ.
+///
+/// The first pair of elements that is not equal decides the result. For maps
+/// and objects, the order is that of the names. Two maps with different keys
+/// are not equal, whatever their elements are.
+pub fn ValueView.equals(move a: ValueView, move b: ValueView) -> Value {
+    let verdict = compare_states(view_state(a), view_state(b))
+    match verdict {
+        .Some(.Equal) => Value.bool(true),
+        .Some(.Different) => Value.bool(false),
+        .Some(.Unknown) => {
+            if a.is_known() != b.is_known() && !a.is_null() && !b.is_null() {
+                let can_match = if a.is_known() { may_have_type(a, b) } else { may_have_type(b, a) }
+                if !can_match { return Value.bool(false) }
+            }
+            unknown_bool()
+        },
+        .None => compare_known(a, b),
+    }
+}
+
+/// The same as [[ValueView.equals]].
+pub fn Value.equals(a: Value, b: Value) -> Value { a.as_view().equals(b.as_view()) }
+
+/// Whether an unknown value can become a value with the type of a known one.
+priv fn may_have_type(move known: ValueView, move unknown: ValueView) -> bool {
+    let .Some(want) = unknown.ty else { return true }
+    match known.ty { .Some(given) => conforms(given, want), .None => false }
+}
+
+/// Compares two values that are known and not null.
+priv fn compare_known(move a: ValueView, move b: ValueView) -> Value {
+    let .Some(x) = a.ty else { return unknown_bool() }
+    let .Some(y) = b.ty else { return unknown_bool() }
+    let .Stored(p) = a.data else { return unknown_bool() }
+    let .Stored(q) = b.data else { return unknown_bool() }
+    // The types of the elements follow from the types of the values, so only
+    // the types at the top need these checks.
+    if !has_final_type(x, p) || !has_final_type(y, q) {
+        return if conforms(x, y) || conforms(y, x) { unknown_bool() } else { Value.bool(false) }
+    }
+    if x != y { return Value.bool(false) }
+    match compare_contents(p, q) {
+        .Equal => Value.bool(true),
+        .Different => Value.bool(false),
+        .Unknown => unknown_bool(),
+    }
+}
+
+@derive(Copy)
+priv struct Element { ty: view Type, data: view Data }
+
+/// Adds the elements directly in the contents.
+priv fn push_elements(ty: Type, data: Data, mut elements: Vec<Element>) from { elements, ty, data } {
+    match data {
+        .Items(items) => match ty {
+            .List(e) => for x in items { elements.push(Element { ty: e, data: x }) },
+            .Tuple(types) => for i in 0..items.len() { elements.push(Element { ty: types[i], data: items[i] }) },
+            .Object { types, .. } => for i in 0..items.len() { elements.push(Element { ty: types[i], data: items[i] }) },
+            _ => (),
+        },
+        .Entries { items, .. } => if ty is .Map(e) { for x in items { elements.push(Element { ty: e, data: x }) } },
+        _ => (),
+    }
+}
+
+/// Whether the type of the value cannot change when more of it is known. It
+/// can change if an unknown value in it has a type that contains the dynamic
+/// type.
+priv fn has_final_type(ty: Type, data: Data) -> bool {
+    if !has_dynamic(ty) { return true }
+    let elements: Vec<Element> = [Element { ty, data }]
+    while elements.len() > 0 {
+        let e = elements.pop() ?? { break }
+        if e.data is .Unknown(_) && has_dynamic(e.ty) { return false }
+        push_elements(e.ty, e.data, mut elements)
+    }
+    true
+}
+
+@derive(Copy)
+priv struct DataPair { a: view Data, b: view Data }
+
+/// Whether two contents that are known and not null differ, apart from their
+/// elements. Adds the pairs of elements. The first pair goes last, so that
+/// `pop` gives it first.
+priv fn differ(a: Data, b: Data, mut pairs: Vec<DataPair>) -> bool from { pairs, a, b } {
+    match a {
+        .Items(xs) => {
+            let .Items(ys) = b else { return true }
+            if xs.len() != ys.len() { return true }
+            for i in 0..ys.len() { let at = ys.len() - 1 - i; pairs.push(DataPair { a: xs[at], b: ys[at] }) }
+            false
+        },
+        .Entries { keys, items } => {
+            let .Entries { keys: others, items: ys } = b else { return true }
+            if keys != others { return true }
+            for i in 0..ys.len() { let at = ys.len() - 1 - i; pairs.push(DataPair { a: items[at], b: ys[at] }) }
+            false
+        },
+        _ => a != b,
+    }
+}
+
+/// Compares the contents of two values that have the same type.
+priv fn compare_contents(a: Data, b: Data) -> Verdict {
+    let pairs: Vec<DataPair> = [DataPair { a, b }]
+    while pairs.len() > 0 {
+        let pair = pairs.pop() ?? { break }
+        match compare_states(data_state(pair.a), data_state(pair.b)) {
+            .Some(.Equal) => (),
+            .Some(v) => { return v },
+            .None => if differ(pair.a, pair.b, mut pairs) { return .Different },
+        }
+    }
+    .Equal
+}

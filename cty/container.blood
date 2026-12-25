@@ -1,0 +1,289 @@
+/// Lists, maps, tuples and objects.
+namespace cty
+
+/// Splits the values into the one type that they have, and their contents. A
+/// value of the dynamic type is null or unknown, and it takes the type of the
+/// others. `ty` is the type if it is known already.
+priv fn same_type_contents(move values: Vec<Value>, move ty: Option<Type>) -> (Type, Vec<Data>) fails { ElementsError } {
+    let fixed = ty.is_some()
+    let common = (move ty) ?? Type.Dynamic
+    let items = Vec.with_capacity<Data>(values.len())
+    for v in move values {
+        let Value { ty: own, data } = move v
+        if !(own is .Dynamic) {
+            if common is .Dynamic && !fixed {
+                common = move own
+            } else if own != common {
+                fail ElementsError.Mixed { first: move common, second: move own }
+            }
+        }
+        items.push(move data)
+    }
+    (move common, move items)
+}
+
+priv fn split_pairs(move pairs: Vec<(str, Value)>) -> (Vec<str>, Vec<Value>) {
+    let names = Vec.with_capacity<str>(pairs.len())
+    let values = Vec.with_capacity<Value>(pairs.len())
+    let sorted = sorted_by_name<Value>(move pairs)
+    for pair in move sorted {
+        let (name, v) = move pair
+        names.push(move name)
+        values.push(move v)
+    }
+    (move names, move values)
+}
+
+/// A list of these values. They give the type of the elements, so there must
+/// be at least one, and they must have the same type. A value of the dynamic
+/// type takes the type of the others.
+pub fn Value.list(move elements: Vec<Value>) -> Value fails { ElementsError } {
+    if elements.len() == 0 { fail ElementsError.Empty }
+    let (ty, items) = same_type_contents(move elements, .None)?
+    Value { ty: .List(move ty), data: .Items(move items) }
+}
+
+/// A list with elements of type `ty`. It can be empty. Each value must have
+/// that type or the dynamic type.
+pub fn Value.list_of(move ty: Type, move elements: Vec<Value>) -> Value fails { ElementsError } {
+    let (common, items) = same_type_contents(move elements, .Some(move ty))?
+    Value { ty: .List(move common), data: .Items(move items) }
+}
+
+/// A map of these values. They give the type of the elements, as for
+/// [[Value.list]]. The map has the keys in NFC. If a key occurs more than
+/// once, the last one counts.
+pub fn Value.map(move elements: Vec<(str, Value)>) -> Value fails { ElementsError } {
+    if elements.len() == 0 { fail ElementsError.Empty }
+    let (keys, values) = split_pairs(move elements)
+    let (ty, items) = same_type_contents(move values, .None)?
+    Value { ty: .Map(move ty), data: .Entries { keys: move keys, items: move items } }
+}
+
+/// A map with elements of type `ty`. It can be empty. Each value must have
+/// that type or the dynamic type.
+pub fn Value.map_of(move ty: Type, move elements: Vec<(str, Value)>) -> Value fails { ElementsError } {
+    let (keys, values) = split_pairs(move elements)
+    let (common, items) = same_type_contents(move values, .Some(move ty))?
+    Value { ty: .Map(move common), data: .Entries { keys: move keys, items: move items } }
+}
+
+priv fn split_values(move values: Vec<Value>) -> (Vec<Type>, Vec<Data>) {
+    let types = Vec.with_capacity<Type>(values.len())
+    let items = Vec.with_capacity<Data>(values.len())
+    for v in move values {
+        let Value { ty, data } = move v
+        types.push(move ty)
+        items.push(move data)
+    }
+    (move types, move items)
+}
+
+/// A tuple of these values.
+pub fn Value.tuple(move elements: Vec<Value>) -> Value {
+    let (types, items) = split_values(move elements)
+    Value { ty: .Tuple(move types), data: .Items(move items) }
+}
+
+/// An object with these attributes. It has the names in NFC. If a name occurs
+/// more than once, the last one counts.
+pub fn Value.object(move attributes: Vec<(str, Value)>) -> Value {
+    let (names, values) = split_pairs(move attributes)
+    let (types, items) = split_values(move values)
+    Value { ty: .Object { names: move names, types: move types, optional: [] }, data: .Items(move items) }
+}
+
+/// The type of an element of a list, map, tuple or object. The caller checks
+/// that `i` is less than the length of a tuple or object. As in a
+/// [[ValueView]], none is the dynamic type.
+priv fn type_at(ty: Type, i: u64) -> Option<view Type> from { ty } {
+    match ty {
+        .List(e) => if e is .Dynamic { .None } else { .Some(e) },
+        .Map(e) => if e is .Dynamic { .None } else { .Some(e) },
+        .Tuple(types) => view_type(types[i]),
+        .Object { types, .. } => view_type(types[i]),
+        _ => .None,
+    }
+}
+
+priv fn dynamic_view() -> ValueView from {} { ValueView { ty: .None, data: .Unknown } }
+
+/// Whether a key with the type `want` is known. The type of the key can also
+/// be the dynamic type, and then the key counts as unknown.
+priv fn known_key(key: Value, want: Type) -> bool fails { Error } {
+    if key.ty is .Dynamic { return false }
+    if key.ty != want { fail Error.WrongType }
+    key.is_known()
+}
+
+/// The index in a known key.
+priv fn key_index(key: Value) -> u64 fails { Error } {
+    let .Some(i) = key.as_number()?.to_i64() else { fail Error.NoSuchElement }
+    if i < 0 { fail Error.NoSuchElement }
+    i.to_u64()
+}
+
+/// Lends the contents of the elements or attributes. The caller checks the
+/// type.
+priv fn view_items(move v: ValueView) -> view Vec<Data> from { v } fails { Error } {
+    if v.data is .Stored(d) {
+        if d is .Items(items) { return items }
+        if d is .Entries { items, .. } { return items }
+    }
+    fail no_contents(v, true)
+}
+
+/// Lends the keys of a map. The caller checks the type.
+priv fn view_keys(move v: ValueView) -> [str] from { v } fails { Error } {
+    if v.data is .Stored(d) { if d is .Entries { keys, .. } { return keys } }
+    fail no_contents(v, true)
+}
+
+/// Lends an element. The key is a number for a list or tuple, and a string for
+/// a map.
+///
+/// The result is unknown if the value or the key is unknown or has the
+/// dynamic type. For a tuple with an unknown key, the result has the dynamic
+/// type. An element that a map does not have is null, as in Go.
+pub fn ValueView.index(move v: ValueView, key: Value) -> ValueView from { v } fails { Error } {
+    let .Some(ty) = v.ty else { return dynamic_view() }
+    match ty {
+        .List(_) => {
+            if !known_key(key, .Number)? || !v.is_known() { return ValueView { ty: type_at(ty, 0), data: .Unknown } }
+            let i = key_index(key)?
+            let items = view_items(move v)?
+            if i >= items.len() { fail Error.NoSuchElement }
+            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+        },
+        .Map(_) => {
+            if !known_key(key, .String)? || !v.is_known() { return ValueView { ty: type_at(ty, 0), data: .Unknown } }
+            let name = key.as_str()?
+            let .Some(i) = find_normal_name(view_keys(move v)?, name) else { return ValueView { ty: type_at(ty, 0), data: .Null } }
+            let items = view_items(move v)?
+            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+        },
+        .Tuple(types) => {
+            if !known_key(key, .Number)? { return dynamic_view() }
+            let i = key_index(key)?
+            if i >= types.len() { fail Error.NoSuchElement }
+            if !v.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
+            let items = view_items(move v)?
+            ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+        },
+        _ => fail Error.WrongType,
+    }
+}
+
+/// Whether [[ValueView.index]] finds an element for the key: true, false, or
+/// an unknown bool. A key of the wrong type gives false.
+pub fn ValueView.has_index(move v: ValueView, key: Value) -> Value fails { Error } {
+    let .Some(ty) = v.ty else { return unknown_bool() }
+    let want: Type = match ty {
+        .List(_) => .Number,
+        .Tuple(_) => .Number,
+        .Map(_) => .String,
+        _ => fail Error.WrongType,
+    }
+    let known = known_key(key, want) ?? { return Value.bool(false) }
+    // The type of a tuple gives its length, so the value does not matter.
+    if !known || !v.is_known() && !(ty is .Tuple(_)) { return unknown_bool() }
+    if ty is .Map(_) { return Value.bool(find_normal_name(view_keys(move v)?, key.as_str()?).is_some()) }
+    let i = key_index(key) catch { Error.NoSuchElement => { return Value.bool(false) }, _ => ? }
+    Value.bool(i < v.count()?)
+}
+
+/// Lends an attribute of an object. An attribute of an unknown object is
+/// unknown, and so is one of a value of the dynamic type.
+pub fn ValueView.attribute(move v: ValueView, name: str) -> ValueView from { v } fails { Error } {
+    let .Some(ty) = v.ty else { return dynamic_view() }
+    let .Object { names, .. } = ty else { fail Error.WrongType }
+    let .Some(i) = find_name(names, name) else { fail Error.NoSuchElement }
+    if !v.is_known() { return ValueView { ty: type_at(ty, i), data: .Unknown } }
+    let items = view_items(move v)?
+    ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+}
+
+/// The number of elements or attributes. The type of a tuple or object gives
+/// it, so the value itself can be null or unknown.
+pub fn ValueView.count(move v: ValueView) -> u64 fails { Error } {
+    if v.ty is .Some(ty) {
+        match ty {
+            .Tuple(types) => { return types.len() },
+            .Object { types, .. } => { return types.len() },
+            .List(_) | .Map(_) => { return view_items(move v)?.len() },
+            _ => (),
+        }
+    }
+    fail no_contents(v, false)
+}
+
+/// The number of elements as a value. It is unknown if a list, a map or a
+/// value of the dynamic type is unknown.
+pub fn ValueView.length(move v: ValueView) -> Value fails { Error } {
+    if !v.is_known() {
+        // As in Go, an unknown object has no length, but a tuple has one.
+        let without = match v.ty { .Some(ty) => ty is .List(_) | .Map(_), .None => true }
+        if without { return Value { ty: .Number, data: .Unknown(Refinement { not_null: true }) } }
+        if v.ty is .Some(.Object { .. }) { fail Error.Unknown }
+    }
+    Value.number(Number.from_u64(v.count()?))
+}
+
+/// The key of the element at a place from zero up to [[ValueView.count]]. The
+/// key is a number for a list or tuple, and a string for a map or object. The
+/// order is that of the elements, or that of the bytes of the keys. The value
+/// must be known.
+pub fn ValueView.key_at(move v: ValueView, i: u64) -> Value fails { Error } {
+    if !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    if i >= v.count()? { fail Error.NoSuchElement }
+    if v.ty is .Some(.Map(_)) { return normal_string(view_keys(move v)?[i]) }
+    if v.ty is .Some(.Object { names, .. }) { return normal_string(names[i]) }
+    Value.number(Number.from_u64(i))
+}
+
+/// Lends the element at a place, as for [[ValueView.key_at]].
+pub fn ValueView.value_at(move v: ValueView, i: u64) -> ValueView from { v } fails { Error } {
+    if !v.is_known() || v.is_null() { fail no_contents(v, has_elements(v)) }
+    if i >= v.count()? { fail Error.NoSuchElement }
+    let .Some(ty) = v.ty else { fail Error.WrongType }
+    let items = view_items(move v)?
+    ValueView { ty: type_at(ty, i), data: .Stored(items[i]) }
+}
+
+/// Whether values of the type can have elements or attributes.
+priv fn has_elements(v: ValueView) -> bool {
+    match v.ty { .Some(ty) => ty is .List(_) | .Map(_) | .Tuple(_) | .Object { .. }, .None => false }
+}
+
+/// A string from text that is in NFC already.
+priv fn normal_string(s: str) -> Value { Value { ty: .String, data: .Str(s.clone()) } }
+
+/// The same as [[ValueView.index]].
+pub fn Value.index(v: Value, key: Value) -> ValueView from { v } fails { Error } {
+    let w = v.as_view()
+    w.index(key)?
+}
+
+/// The same as [[ValueView.has_index]].
+pub fn Value.has_index(v: Value, key: Value) -> Value fails { Error } { v.as_view().has_index(key)? }
+
+/// The same as [[ValueView.attribute]].
+pub fn Value.attribute(v: Value, name: str) -> ValueView from { v } fails { Error } {
+    let w = v.as_view()
+    w.attribute(name)?
+}
+
+/// The same as [[ValueView.count]].
+pub fn Value.count(v: Value) -> u64 fails { Error } { v.as_view().count()? }
+
+/// The same as [[ValueView.length]].
+pub fn Value.length(v: Value) -> Value fails { Error } { v.as_view().length()? }
+
+/// The same as [[ValueView.key_at]].
+pub fn Value.key_at(v: Value, i: u64) -> Value fails { Error } { v.as_view().key_at(i)? }
+
+/// The same as [[ValueView.value_at]].
+pub fn Value.value_at(v: Value, i: u64) -> ValueView from { v } fails { Error } {
+    let w = v.as_view()
+    w.value_at(i)?
+}

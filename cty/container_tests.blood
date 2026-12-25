@@ -4,7 +4,7 @@ namespace cty
 /// their words.
 priv struct Machine { types: Vec<Type>, values: Vec<Value> }
 
-priv fn names_in(list: str) -> Vec<str> { if list == "" { [] } else { list.split(",") } }
+priv fn names_in(move list: str) -> Vec<str> { if list == "" { [] } else { list.split(",") } }
 
 priv fn Machine.pop_type(mut m: Machine) -> Type { m.types.pop() ?? Type.Dynamic }
 
@@ -43,7 +43,47 @@ priv fn Machine.step(mut m: Machine, word: str) fails { std.Malformed, std.Overf
         m.types.push(Type.object_with_optional(move pairs, optional)?)
         return
     }
+    m.values.push(m.value_for(word)?)
+}
+
+priv fn Machine.pop_values(mut m: Machine, n: u64) -> Vec<Value> {
+    let out: Vec<Value> = []
+    for _ in 0..n { out.push(m.values.pop() ?? Value.null(.Dynamic)) }
+    out.reverse()
+    out
+}
+
+priv fn Machine.pop_pairs(mut m: Machine, names: Vec<str>) -> Vec<(str, Value)> {
+    let out: Vec<(str, Value)> = []
+    let values = m.pop_values(names.len())
+    for v in move values { out.push((names[out.len()].clone(), move v)) }
+    out
+}
+
+/// The value that a word makes, from the values and types before it.
+priv fn Machine.value_for(mut m: Machine, word: str) -> Value fails { std.Malformed, std.Overflow, NotANumber, ElementsError } {
+    if word == "true" || word == "false" { return Value.bool(word == "true") }
+    if word == "null" { return Value.null(m.pop_type()) }
+    if word == "unknown" { return Value.unknown(m.pop_type()) }
+    // The only way to get an unknown value that is not null, for now.
+    if word == "notnull" { let _ = m.pop_type(); return Value.unknown(.Bool).equals(Value.bool(true)) }
+    if word == "emptylist" { return Value.list_of(m.pop_type(), [])? }
+    if word == "emptymap" { return Value.map_of(m.pop_type(), [])? }
+    if word.starts_with("s:") { return Value.string(word[2..].clone()) }
+    if word.starts_with("n:") { return Value.number(Number.parse(word[2..])?) }
+    let inner = word[1..word.len() - 1].clone()
+    if word.starts_with("[") { return Value.list(m.pop_values(std.num.parse_u64(inner)?))? }
+    if word.starts_with("(") { return Value.tuple(m.pop_values(std.num.parse_u64(inner)?)) }
+    let names = names_in(move inner)
+    if word.starts_with("{") { return Value.map(m.pop_pairs(names))? }
+    if word.starts_with("<") { return Value.object(m.pop_pairs(names)) }
     fail std.Malformed { at: 0 }
+}
+
+priv fn value_of_program(program: str) -> Value fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let m = Machine { types: [], values: [] }
+    for word in program.split(" ") { m.step(word)? }
+    m.values.pop() ?? { fail std.Malformed { at: 0 } }
 }
 
 priv fn type_of_program(program: str) -> Type fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
@@ -93,8 +133,73 @@ priv fn program_for_type(t: Type) -> str {
     program_of(move words)
 }
 
+/// The word for a value, and whether it needs the program for `of` before it.
+priv fn value_word(move v: ValueView) -> (str, bool) fails { TooManyDigits, Error } {
+    if v.is_null() { return ("null", true) }
+    if !v.is_known() { return (if v.is_definitely_not_null() { "notnull" } else { "unknown" }, true) }
+    if (try v.as_str()) is .Ok(s) { return ("s:$s", false) }
+    if (try v.as_number()) is .Ok(n) { return ("n:${n.to_text()?}", false) }
+    if (try v.as_bool()) is .Ok(b) { return ("$b", false) }
+    let n = v.count()?
+    let .Some(ty) = v.known_type() else { return ("?", false) }
+    let names: Vec<str> = []
+    if ty is .Map(_) || ty.is_object() { for i in 0..n { names.push(v.key_at(i)?.as_str()?.to_owned()) } }
+    let list = std.text.join(names, ",")
+    if ty is .Tuple(_) { return ("($n)", false) }
+    if ty.is_object() { return ("<$list>", false) }
+    if n == 0 { return (if ty is .Map(_) { "emptymap" } else { "emptylist" }, true) }
+    (if ty is .Map(_) { "{$list}" } else { "[$n]" }, false)
+}
+
+/// Adds the words of the type that a word such as "null" needs.
+priv fn push_types_of(move v: ValueView, mut words: Vec<str>) {
+    let .Some(ty) = v.known_type() else { words.push("dynamic"); return }
+    if v.is_known() && !v.is_null() {
+        if ty.element_type() is .Some(e) { push_type_words(e, mut words) }
+    } else { push_type_words(ty, mut words) }
+}
+
+/// A program that builds the value. It reads the value only through its views.
+priv fn program_for(root: ValueView) -> str fails { TooManyDigits, Error } {
+    let words: Vec<str> = []
+    let steps: Vec<ValueView> = [root]
+    while steps.len() > 0 {
+        let v = steps.pop() ?? { break }
+        let (word, needs_type) = value_word(v)?
+        words.push(move word)
+        if needs_type { push_types_of(v, mut words); continue }
+        let n = v.count() ?? 0
+        for i in 0..n { steps.push(v.value_at(i)?) }
+    }
+    program_of(move words)
+}
+
+priv fn value_result(program: str) -> str fails { std.Malformed, std.Overflow, NotANumber, Error, TooManyDigits } {
+    let v = value_of_program(program) catch { ElementsError.Empty | ElementsError.Mixed { .. } => { return "error" }, _ => ? }
+    program_for(v.as_view())?
+}
+
+priv fn value_or_error(r: Result<Value, Error>) -> str fails { TooManyDigits, Error } {
+    match r { .Ok(v) => program_for(v.as_view())?, .Err(_) => "error" }
+}
+
+priv fn view_or_error(r: Result<ValueView, Error>) -> str fails { TooManyDigits, Error } {
+    match r { .Ok(v) => program_for(v)?, .Err(_) => "error" }
+}
+
+/// The keys and values that the places of a value give.
+priv fn elements_of(v: Value) -> str fails { TooManyDigits, Error } {
+    if (try v.key_at(0)) is .Err(e) { return if e == Error.NoSuchElement { "none" } else { "error" } }
+    let all: Vec<str> = []
+    for i in 0..v.count()? {
+        all.push(program_for(v.key_at(i)?.as_view())?)
+        all.push(program_for(v.value_at(i)?)?)
+    }
+    std.text.join(all, " ")
+}
+
 /// Compares every row of one kind with the result from go-cty.
-priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
     let text = std.sys.Fs.read_text("cty/testdata/containers.tsv")?
     let rows: u64 = 0
     let wrong: u64 = 0
@@ -108,6 +213,28 @@ priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.A
             got = "${f[1]}\t${program_for_type(t)}\t${t.name()}\t${t.constraint_name()}"
         } else if kind == "sametype" {
             got = "${f[1]}\t${f[2]}\t${type_of_program(f[1])? == type_of_program(f[2])?}"
+        } else if kind == "value" {
+            got = "${f[1]}\t${value_result(f[1])?}"
+        } else if kind == "index" {
+            let v = value_of_program(f[1])?
+            let key = value_of_program(f[2])?
+            got = "${f[1]}\t${f[2]}\t${view_or_error(try v.index(key))?}\t${value_or_error(try v.has_index(key))?}"
+        } else if kind == "attribute" {
+            let v = value_of_program(f[1])?
+            got = "${f[1]}\t${f[2]}\t${view_or_error(try v.attribute(f[2]))?}"
+        } else if kind == "length" {
+            let v = value_of_program(f[1])?
+            let count = match try v.count() { .Ok(n) => "$n", .Err(_) => "error" }
+            got = "${f[1]}\t${value_or_error(try v.length())?}\t$count"
+        } else if kind == "elements" {
+            got = "${f[1]}\t${elements_of(value_of_program(f[1])?)?}"
+        } else if kind == "equal" {
+            let a = value_of_program(f[1])?
+            let b = value_of_program(f[2])?
+            // Go can give more than one result, so the row lists all of them.
+            let equal = program_for(a.equals(b).as_view())?
+            if f[3].split("|").contains(equal) { equal = f[3].clone() }
+            got = "${f[1]}\t${f[2]}\t$equal\t${a == b}"
         }
         if got != line[kind.len() + 1..] {
             wrong = wrong + 1
@@ -120,6 +247,13 @@ priv fn compare_containers(kind: str, least: u64) needs { std.sys.Fs, std.test.A
 
 test "types match go-cty: contents and names" { provide { std.sys.Host } { compare_containers("type", 30)? } }
 test "types match go-cty: equality" { provide { std.sys.Host } { compare_containers("sametype", 900)? } }
+
+test "values match go-cty: elements" { provide { std.sys.Host } { compare_containers("value", 700)? } }
+test "values match go-cty: index" { provide { std.sys.Host } { compare_containers("index", 1700)? } }
+test "values match go-cty: attribute" { provide { std.sys.Host } { compare_containers("attribute", 400)? } }
+test "values match go-cty: length" { provide { std.sys.Host } { compare_containers("length", 80)? } }
+test "values match go-cty: keys and values in order" { provide { std.sys.Host } { compare_containers("elements", 80)? } }
+test "values match go-cty: equality of containers" { provide { std.sys.Host } { compare_containers("equal", 10000)? } }
 
 test "an optional attribute must be one of the attributes" {
     assert (try Type.object_with_optional([("a", .String)], ["b"])) is .Err(.NoSuchElement)
@@ -141,4 +275,91 @@ test "a type can lose its optional attributes at any depth" {
     let t = Type.object_with_optional([("m", .Map(.List(inner.clone()))), ("t", .Tuple([.String, move inner, .Number]))], ["m", "t"])?
     let plain = Type.object([("x", .Bool), ("y", .Dynamic)])
     assert t.without_optional_attributes() == Type.object([("m", .Map(.List(plain.clone()))), ("t", .Tuple([.String, plain.clone(), .Number]))])
+}
+
+test "the constructors of collections refuse values that do not fit" {
+    let mixed = try Value.list([Value.unknown(.Dynamic), Value.bool(true), Value.null(.Dynamic), Value.string("a")])
+    assert mixed is .Err(.Mixed { first: .Bool, second: .String })
+    assert (try Value.list([])) is .Err(.Empty)
+    assert (try Value.map([])) is .Err(.Empty)
+    // For a map, the order is that of the keys.
+    let map = try Value.map([("b", Value.bool(true)), ("a", Value.string("a"))])
+    assert map is .Err(.Mixed { first: .String, second: .Bool })
+    assert (try Value.list_of(.String, [Value.unknown(.Dynamic), Value.bool(true)])) is .Err(.Mixed { first: .String, second: .Bool })
+    assert (try Value.list_of(.Dynamic, [Value.bool(true)])) is .Err(.Mixed { first: .Dynamic, second: .Bool })
+    assert (try Value.map_of(.String, [("a", Value.bool(true))])) is .Err(.Mixed { first: .String, second: .Bool })
+    assert Value.list_of(.Bool, [Value.bool(true)])? == Value.list([Value.bool(true)])?
+    assert Value.map_of(.Bool, [("a", Value.bool(true))])? == Value.map([("a", Value.bool(true))])?
+}
+
+test "the last value for a name counts" {
+    let object = Value.object([("e\u{301}", Value.bool(true)), ("a", Value.string("")), ("\u{E9}", Value.bool(false))])
+    assert object == Value.object([("a", Value.string("")), ("\u{E9}", Value.bool(false))])
+    let map = Value.map([("k", Value.bool(true)), ("k", Value.bool(false))])?
+    assert map.count()? == 1
+    assert !map.index(Value.string("k"))?.as_bool()?
+}
+
+test "a read says why it has no result" {
+    let list = Value.list([Value.bool(true)])?
+    let index = Value.number(Number.from_i64(1))
+    assert (try list.index(index)) is .Err(.NoSuchElement)
+    assert (try list.index(Value.string("a"))) is .Err(.WrongType)
+    assert (try list.index(Value.null(.Number))) is .Err(.Null)
+    assert (try list.attribute("a")) is .Err(.WrongType)
+    assert (try Value.null(.List(.Bool)).index(index)) is .Err(.Null)
+    assert (try Value.bool(true).index(index)) is .Err(.WrongType)
+    let object = Type.object([("a", .Bool)])
+    assert (try Value.null(object.clone()).attribute("a")) is .Err(.Null)
+    assert (try Value.unknown(object.clone()).attribute("b")) is .Err(.NoSuchElement)
+    assert (try Value.unknown(object.clone()).length()) is .Err(.Unknown)
+    assert (try Value.unknown(.List(.Bool)).count()) is .Err(.Unknown)
+    assert (try Value.null(.List(.Bool)).length()) is .Err(.Null)
+    assert (try Value.string("a").length()) is .Err(.WrongType)
+    assert (try list.key_at(1)) is .Err(.NoSuchElement)
+    assert (try list.value_at(1)) is .Err(.NoSuchElement)
+    assert (try Value.null(move object).value_at(0)) is .Err(.Null)
+}
+
+// Go gives a random result where this rule decides, so these results come from
+// the rule in the README.
+test "the first name that is not equal decides, but different keys come first" {
+    let unknown = Value.unknown(.Bool)
+    let yes = Value.bool(true)
+    let no = Value.bool(false)
+    let a = Value.object([("a", unknown.clone()), ("b", yes.clone())])
+    assert !a.equals(Value.object([("a", yes.clone()), ("b", no.clone())])).is_known()
+    let b = Value.object([("a", yes.clone()), ("b", unknown.clone())])
+    assert !b.equals(Value.object([("a", no.clone()), ("b", no.clone())])).as_bool()?
+    let c = Value.map([("a", unknown.clone()), ("c", yes.clone())])?
+    let d = Value.map([("a", yes.clone()), ("b", yes.clone())])?
+    assert !c.equals(d).as_bool()?
+    assert !d.equals(c).as_bool()?
+}
+
+/// A chain of reads whose result borrows only from the value at its start.
+priv fn follow(root: Value, name: str, times: u64) -> ValueView from { root } fails { Error } {
+    let at = root.as_view()
+    for _ in 0..times { at = at.attribute(name)? }
+    at
+}
+
+/// The budget fails the test if a read copies the 1000 strings of the list. The
+/// conversion of the key to an integer needs a few allocations.
+@budget(max_heap_allocs: 10)
+priv fn read_deep(root: Value, key: Value) -> bool fails { Error } {
+    let list = follow(root, "next", 3)?
+    list.index(key)?.as_str()? == "a string that is too long to store without the heap"
+}
+
+test "a read of one element copies nothing" {
+    let texts: Vec<Value> = []
+    for _ in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap")) }
+    let v = Value.list(move texts)?
+    for _ in 0..3 { v = Value.object([("next", move v), ("other", Value.bool(true))]) }
+    assert read_deep(v, Value.number(Number.from_i64(999)))?
+    assert follow(v, "next", 2)?.to_value().attribute("next")?.count()? == 1000
+    assert follow(v, "next", 3)?.equals(follow(v, "next", 3)?).as_bool()?
+    assert follow(v, "other", 1)?.known_type() is .Some(.Bool)
+    assert Value.unknown(.Dynamic).as_view().known_type().is_none()
 }

@@ -71,8 +71,8 @@ pub fn Type.object(move attributes: Vec<(str, Type)>) -> Type {
 
 /// The object type with these attributes, some of which are optional. This
 /// matters only for a conversion to the type: it adds a null value for an
-/// optional attribute that is missing. A value never has such a type: see
-/// [[Type.without_optional_attributes]].
+/// optional attribute that is missing. Do not make a value of such a type: use
+/// [[Type.without_optional_attributes]] first.
 pub fn Type.object_with_optional(move attributes: Vec<(str, Type)>, optional: [str]) -> Type fails { Error } {
     let marked = Vec.with_capacity<(str, bool)>(optional.len())
     for name in optional { marked.push((name.clone(), true)) }

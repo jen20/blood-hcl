@@ -68,7 +68,7 @@ test "content with a schema, the rest of a body and merged bodies agree with Go"
             assert "$key $result" == "$key ${std.text.join(f[3..].to_vec(), "\t")}"
             rows = rows + 1
         }
-        assert rows == 858
+        assert rows == 918
     }
 }
 
@@ -77,14 +77,14 @@ test "a caller reads attributes and nested blocks with a schema" {
     let schema = read_schema("zone! / service:name")
     let Partial { content, rest } = parse(src, "main.hcl").get()?.partial_content(schema).get()?
     let .Some(zone) = content.attribute("zone") else { fail cty.Error.NoSuchElement }
-    assert zone.value().get()? == cty.Value.number(cty.Number.from_i64(1))
+    assert zone.value(EvalContext.new()).get()? == cty.Value.number(cty.Number.from_i64(1))
     assert content.attribute("extra").is_none()
     let ports: Vec<str> = []
     for service in move content.blocks {
         let Block { labels, body, .. } = move service
         let inner = body.content(read_schema("port! /")).get()?
         let .Some(port) = inner.attribute("port") else { fail cty.Error.NoSuchElement }
-        ports.push("${labels[0].text} ${show_value(port.value().get()?)?}")
+        ports.push("${labels[0].text} ${show_value(port.value(EvalContext.new()).get()?)?}")
     }
     assert std.text.join(ports, ", ") == "web 80, db 5432"
     let extra = rest.just_attributes().get()?

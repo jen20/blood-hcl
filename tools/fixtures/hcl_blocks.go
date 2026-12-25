@@ -49,7 +49,7 @@ func randomSource(rnd *rand.Rand, size int) string {
 
 // syntaxTree describes the bodies of a tree, each one before the bodies in it
 // and after the bodies that have less nesting. The result is false if the tree
-// has an expression that is not a literal.
+// has an expression that blood-hcl cannot read yet.
 func syntaxTree(root *hclsyntax.Body) (string, bool) {
 	var rows []string
 	bodies := []*hclsyntax.Body{root}
@@ -57,7 +57,7 @@ func syntaxTree(root *hclsyntax.Body) (string, bool) {
 		body := bodies[i]
 		rows = append(rows, "body "+span(body.SrcRange)+" "+span(body.EndRange))
 		for _, a := range sortedAttributes(body) {
-			value, ok := literal(a.Expr)
+			value, ok := constant(a.Expr)
 			if !ok {
 				return "", false
 			}

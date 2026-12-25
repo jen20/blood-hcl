@@ -1,0 +1,77 @@
+/// The variables that expressions can use.
+namespace hcl
+
+/// The variables for the evaluation of expressions. A child context borrows
+/// its parent, and adds variables for a part of a configuration.
+pub struct EvalContext {
+    priv parent: Option<view EvalContext>,
+    /// None if this context says nothing about variables.
+    priv variables: Option<Map<str, cty.Value>>,
+}
+
+/// A context without variables. An expression that uses a variable then has
+/// the error "Variables not allowed".
+pub fn EvalContext.new() -> EvalContext { EvalContext { parent: .None, variables: .None } }
+
+/// A context with these variables, by name.
+pub fn EvalContext.of(move variables: Map<str, cty.Value>) -> EvalContext { EvalContext { parent: .None, variables: .Some(move variables) } }
+
+/// A context with more variables. A variable here hides one with the same name
+/// in the parent.
+pub fn EvalContext.child(parent: EvalContext, move variables: Map<str, cty.Value>) -> EvalContext from { parent } {
+    EvalContext { parent: .Some(parent), variables: .Some(move variables) }
+}
+
+/// Lends the parent.
+pub fn EvalContext.parent(c: EvalContext) -> Option<view EvalContext> from { c } { c.parent }
+
+/// Lends the value of a variable from this context, or from the nearest one
+/// around it that has the variable.
+pub fn EvalContext.variable(c: EvalContext, name: str) -> Option<view cty.Value> from { c } {
+    let at: view EvalContext = c
+    while true {
+        if at.variables is .Some(all) { if all.get_view(name) is .Some(v) { return .Some(v) } }
+        let .Some(up) = at.parent else { return .None }
+        at = up
+    }
+    .None
+}
+
+/// Whether this context or one around it has variables, even if it has none
+/// with a name.
+priv fn allows_variables(c: EvalContext) -> bool {
+    let at: view EvalContext = c
+    while at.variables.is_none() {
+        let .Some(up) = at.parent else { return false }
+        at = up
+    }
+    true
+}
+
+/// The error about a name that no context has, as a summary and a detail.
+priv fn unknown_variable(c: EvalContext, name: str) -> Problem {
+    if !allows_variables(c) { return Problem { summary: "Variables not allowed", detail: "This expression cannot use variables." } }
+    let detail = "There is no variable with the name \"$name\"."
+    if similar_variable(c, name) is .Some(other) { detail.push(" Did you mean \"$other\"?") }
+    Problem { summary: "Unknown variable", detail }
+}
+
+/// The name of a variable that is almost the same: the first one by the order
+/// of the text, from the nearest context that has one.
+priv fn similar_variable(c: EvalContext, name: str) -> Option<str> {
+    let at: view EvalContext = c
+    while true {
+        if at.variables is .Some(all) {
+            let best: Option<str> = .None
+            for other in all.keys_view() {
+                if !is_similar(name, other) { continue }
+                if best is .Some(b) { if !(other < b) { continue } }
+                best = .Some(other.clone())
+            }
+            if best.is_some() { return best }
+        }
+        let .Some(up) = at.parent else { return .None }
+        at = up
+    }
+    .None
+}

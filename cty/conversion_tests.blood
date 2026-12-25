@@ -1,0 +1,153 @@
+namespace cty
+
+/// Reads conversions.tsv, which tools/fixtures/conversions.go describes.
+priv fn conversion_result(r: Result<Value, PathError>) -> str fails { TooManyDigits, Error } {
+    match r { .Ok(v) => program_for(v.as_view())?, .Err(e) => path_error_text(e)? }
+}
+
+priv fn path_error_text(e: PathError) -> str fails { TooManyDigits, Error } {
+    let steps: Vec<str> = []
+    for step in e.path.steps() { steps.push(match step { .Attribute(name) => ".$name", .Index(key) => program_for(key.as_view())? }) }
+    "at ${std.text.join(steps, ";")}: ${e.message}"
+}
+
+/// Go can give more than one result, and then the row has all of them.
+priv fn agrees(got: str, want: str) -> bool { got == want || want.split(" or ").contains(got) }
+
+/// The two fields of a row "convert".
+priv fn conversion_fields(v: Value, to: Type) -> Vec<str> fails { TooManyDigits, Error } {
+    let result = conversion_result(try v.clone().convert(to))?
+    let safe = match Conversion.find(v.type_of(), to, .Safe) { .Some(c) => conversion_result(try c.convert(v.clone()))?, .None => "none" }
+    if safe == result { safe = "same" }
+    [move result, move safe]
+}
+
+priv fn conformance_text(given: Type, want: Type) -> str fails { TooManyDigits, Error } {
+    let all: Vec<str> = []
+    for e in given.conformance_errors(want) {
+        let steps: Vec<str> = []
+        for step in e.path.steps() {
+            steps.push(match step { .Attribute(name) => ".$name", .Index(key) => if key.is_known() { program_for(key.as_view())? } else { "any" } })
+        }
+        all.push("at ${std.text.join(steps, ";")}: ${e.message}")
+    }
+    if all.len() == 0 { return "none" }
+    all.sort()
+    std.text.join(all, " ; ")
+}
+
+priv fn unified_text(types: [Type], allow: Allow) -> str {
+    let .Some(u) = Type.unify(types, allow) else { return "none" }
+    let out = "${program_for_type(u.ty)} "
+    for c in u.conversions { out.push(if c.is_some() { "+" } else { "-" }) }
+    out
+}
+
+priv fn applied_text(values: [Value], allow: Allow) -> str fails { TooManyDigits, Error } {
+    let types: Vec<Type> = []
+    for v in values { types.push(v.type_of().to_owned()) }
+    let .Some(u) = Type.unify(types, allow) else { return "none" }
+    let all: Vec<str> = []
+    for i in 0..values.len() {
+        all.push(match u.conversions[i] { .Some(c) => conversion_result(try c.convert(values[i].clone()))?, .None => "same" })
+    }
+    std.text.join(all, " ; ")
+}
+
+priv fn compare_conversions(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/conversions.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let got: Vec<str> = []
+        // The place of the first result.
+        let at: u64 = 3
+        if kind == "convert" {
+            got = conversion_fields(value_of_program(f[1])?, type_of_program(f[2])?)?
+        } else if kind == "late" {
+            let c = Conversion.find(.Dynamic, type_of_program(f[2])?, .Unsafe) ?? { assert false; return }
+            got = [conversion_result(try c.convert(value_of_program(f[1])?))?]
+        } else if kind == "find" {
+            let from = type_of_program(f[1])?
+            let to = type_of_program(f[2])?
+            got = ["${Conversion.find(from, to, .Safe).is_some()}", "${Conversion.find(from, to, .Unsafe).is_some()}", from.mismatch(to)]
+        } else if kind == "conform" {
+            got = [conformance_text(type_of_program(f[1])?, type_of_program(f[2])?)?]
+        } else if kind == "unify" {
+            let types: Vec<Type> = []
+            if f[1] != "" { for p in f[1].split(" ; ") { types.push(type_of_program(p)?) } }
+            got = [unified_text(types, .Safe), unified_text(types, .Unsafe)]
+            at = 2
+        } else if kind == "apply" {
+            let values: Vec<Value> = []
+            for p in f[1].split(" ; ") { values.push(value_of_program(p)?) }
+            got = [applied_text(values, .Safe)?, applied_text(values, .Unsafe)?]
+            at = 2
+        }
+        let same = true
+        for i in 0..got.len() { if !agrees(got[i], f[at + i]) { same = false } }
+        if !same {
+            wrong = wrong + 1
+            if wrong <= 12 { dbg("got ${std.text.join(got, " | ")}, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "conversions match go-cty: values" { provide { std.sys.Host } { compare_conversions("convert", 8000)? } }
+test "conversions of values whose type was not known match go-cty" { provide { std.sys.Host } { compare_conversions("late", 500)? } }
+test "conversions match go-cty: which ones exist, and the text for the others" { provide { std.sys.Host } { compare_conversions("find", 3000)? } }
+test "types conform to a type as in go-cty" { provide { std.sys.Host } { compare_conversions("conform", 3000)? } }
+test "types unify as in go-cty" { provide { std.sys.Host } { compare_conversions("unify", 3000)? } }
+test "the conversions to a unified type match go-cty" { provide { std.sys.Host } { compare_conversions("apply", 800)? } }
+
+test "a conversion error has the path of the value" {
+    let port = Value.object([("ports", Value.list([Value.string("80"), Value.string("http")])?)])
+    let want = Type.object([("ports", .List(.Number))])
+    let .Err(e) = try port.clone().convert(want) else { assert false; return }
+    assert e.path == Path.new().attribute("ports").index(Value.number(Number.from_i64(1)))
+    assert e.message == "a number is required" && "$e" == e.message
+    // Without a conversion between the types, the path is empty.
+    let .Err(other) = try port.clone().convert(.Bool) else { assert false; return }
+    assert other.path == Path.new() && other.message == "bool required, but have object"
+    assert other.message == port.type_of().mismatch(.Bool)
+}
+
+test "a conversion says which types it is for" {
+    let c = Conversion.find(.Number, .String, .Safe) ?? { assert false; return }
+    assert c.source() == Type.Number && c.target() == Type.String
+    assert c.convert(Value.number(Number.from_i64(4)))? == Value.string("4")
+    let .Err(e) = try c.convert(Value.bool(true)) else { assert false; return }
+    assert e.message == "number required, but have bool"
+    assert Conversion.find(.String, .Number, .Safe).is_none() && Conversion.find(.String, .String, .Unsafe).is_none()
+}
+
+// Go converts the tuple again, and not the list that it became first. So it
+// panics here, because it reads the string as a number.
+test "a tuple that unifies with a list converts through a list" {
+    let tuple = Value.tuple([Value.string("x"), Value.number(Number.from_i64(1))])
+    let types: [Type] = [.Tuple([.Dynamic, .Number]), .List(.String)]
+    let u = Type.unify(types, .Unsafe) ?? { assert false; return }
+    assert u.ty == Type.List(.String) && u.conversions[1].is_none()
+    let c = Conversion.find(.Dynamic, u.ty, .Unsafe) ?? { assert false; return }
+    assert c.convert(move tuple)? == Value.list([Value.string("x"), Value.string("1")])?
+    let object = Value.object([("a", Value.unknown(.Dynamic)), ("b", Value.object([("k", Value.bool(true))]))])
+    let map = Value.map([("a", Value.unknown(.Dynamic))])?
+    let both = Type.unify([object.type_of().to_owned(), map.type_of().to_owned()], .Unsafe) ?? { assert false; return }
+    let .Some(through) = both.conversions[0] else { assert false; return }
+    assert through.convert(move object)?.type_of() == Type.Map(.Object { names: ["k"], types: [.Bool], optional: [] })
+}
+
+test "the unknown key of a conformance error stands for each element" {
+    let given = Type.object([("l", .List(.Bool)), ("m", .Map(.Bool)), ("s", .Set(.Bool))])
+    let want = Type.object([("l", .List(.Number)), ("m", .Map(.Number)), ("s", .Set(.Number))])
+    let errors = given.conformance_errors(want)
+    assert errors.len() == 3
+    assert errors[0].path == Path.new().attribute("l").index(Value.unknown(.Number))
+    assert errors[1].path == Path.new().attribute("m").index(Value.unknown(.String))
+    assert errors[2].path == Path.new().attribute("s").index(Value.unknown(.Dynamic))
+}

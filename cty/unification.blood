@@ -1,0 +1,249 @@
+/// The type that several types convert to.
+namespace cty
+
+/// How general a list, tuple or set is, as [[compare_rule]] sees it. As in Go, a
+/// set comes last.
+priv fn sequence_rank(node: Node) -> i64 { match node { .List(_) => 3, .Tuple(_) => 2, .Set(_) => 1, _ => 0 } }
+
+/// Which of two types is more general. This assumes that a conversion exists,
+/// because [[unify_rule]] checks that.
+priv fn compare_rule(r: Rules, a: u64, b: u64, mut needed: Vec<Ask>) -> Option<Answer> {
+    if a == b { return .Some(.Order(0)) }
+    let x = node_of(r, a)
+    let y = node_of(r, b)
+    // A dynamic type can become the type of the others.
+    if x is .Dynamic { return .Some(.Order(1)) }
+    if y is .Dynamic { return .Some(.Order(-1)) }
+    if x is .String && y is .Number | .Bool { return .Some(.Order(-1)) }
+    if y is .String && x is .Number | .Bool { return .Some(.Order(1)) }
+    if x is .Map(_) && y is .Object { .. } { return .Some(.Order(-1)) }
+    if y is .Map(_) && x is .Object { .. } { return .Some(.Order(1)) }
+    let pairs: Vec<(u64, u64)> = []
+    if x is .Map(e) { if y is .Map(f) { return ask(r, .Compare { a: e, b: f }, mut needed) } }
+    let rank = sequence_rank(x)
+    let other_rank = sequence_rank(y)
+    if rank > 0 && other_rank > 0 {
+        if rank != other_rank { return .Some(.Order(if rank > other_rank { -1 } else { 1 })) }
+        if element_of(x) is .Some(e) { if element_of(y) is .Some(f) { return ask(r, .Compare { a: e, b: f }, mut needed) } }
+    }
+    if x is .Object { names, .. } {
+        let .Object { names: others, .. } = y else { return .Some(.Order(0)) }
+        if names != others { return .Some(.Order(0)) }
+    } else if !(x is .Tuple(_)) || !(y is .Tuple(_)) { return .Some(.Order(0)) }
+    let parts = parts_of(x) ?? { return .Some(.Order(0)) }
+    let others = parts_of(y) ?? { return .Some(.Order(0)) }
+    if parts.len() != others.len() { return .Some(.Order(0)) }
+    for i in 0..parts.len() { pairs.push((parts[i], others[i])) }
+    parts_order(r, pairs, mut needed)
+}
+
+/// The order of two types from the pairs of types in them. There is none if each
+/// of the two has a more general part.
+priv fn parts_order(r: Rules, pairs: [(u64, u64)], mut needed: Vec<Ask>) -> Option<Answer> {
+    let first = false
+    let second = false
+    let complete = true
+    for pair in pairs {
+        match ask(r, .Compare { a: pair.0, b: pair.1 }, mut needed) {
+            .Some(.Order(n)) => { if n < 0 { first = true } else if n > 0 { second = true } },
+            _ => { complete = false },
+        }
+    }
+    if !complete { return .None }
+    .Some(.Order(if first == second { 0 } else if first { -1 } else { 1 }))
+}
+
+/// The places in a list of types that have the same type.
+priv struct TypeGroup {
+    places: Vec<u64>,
+    /// The groups with less general types.
+    below: Vec<u64>,
+    /// The number of places with more general types that are not in the order yet.
+    above: u64,
+}
+
+/// The types in the order in which they are tried as the result, with the more
+/// general ones first. This is the topological order of Go.
+priv fn sorted_types(r: Rules, types: [u64], mut needed: Vec<Ask>) -> Option<Vec<u64>> {
+    let numbers = Map.new<u64, u64>()
+    let groups: Vec<TypeGroup> = []
+    let group_at = Vec.with_capacity<u64>(types.len())
+    for i in 0..types.len() {
+        let g = numbers.ensure(types[i], 0)
+        if g == groups.len() { groups.push(TypeGroup { places: [], below: [], above: 0 }) }
+        groups[g].places.push(i)
+        group_at.push(g)
+    }
+    let complete = true
+    for i in 0..groups.len() {
+        for j in i + 1..groups.len() {
+            let found = ask(r, .Compare { a: types[groups[i].places[0]], b: types[groups[j].places[0]] }, mut needed)
+            let .Some(.Order(n)) = found else { complete = false; continue }
+            if n == 0 { continue }
+            let (above, below) = if n < 0 { (i, j) } else { (j, i) }
+            let count = groups[above].places.len()
+            groups[above].below.push(below)
+            groups[below].above = groups[below].above + count
+        }
+    }
+    if !complete { return .None }
+    let order = Vec.with_capacity<u64>(types.len())
+    for i in 0..types.len() { if groups[group_at[i]].above == 0 { order.push(i) } }
+    let next: u64 = 0
+    while next < order.len() {
+        let g = group_at[order[next]]
+        next = next + 1
+        let ready: Vec<u64> = []
+        for k in 0..groups[g].below.len() {
+            let b = groups[g].below[k]
+            groups[b].above = groups[b].above - 1
+            if groups[b].above == 0 { for place in groups[b].places { ready.push(place) } }
+        }
+        ready.sort()
+        for place in ready { order.push(place) }
+    }
+    // As in Go, the first type stands for those in a cycle.
+    while order.len() < types.len() { order.push(0) }
+    let sorted = Vec.with_capacity<u64>(types.len())
+    for i in order { sorted.push(types[i]) }
+    .Some(move sorted)
+}
+
+priv fn unify_rule(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    if types.len() == 0 { return .Some(.No) }
+    let maps: u64 = 0
+    let lists: u64 = 0
+    let sets: u64 = 0
+    let objects: u64 = 0
+    let tuples: u64 = 0
+    let dynamic: u64 = 0
+    for t in types {
+        match node_of(r, t) {
+            .Map(_) => { maps = maps + 1 },
+            .List(_) => { lists = lists + 1 },
+            .Set(_) => { sets = sets + 1 },
+            .Object { .. } => { objects = objects + 1 },
+            .Tuple(_) => { tuples = tuples + 1 },
+            .Dynamic => { dynamic = dynamic + 1 },
+            _ => (),
+        }
+    }
+    // Types of one kind can have a unified type that is none of them. This comes
+    // first, because an unsafe conversion of an object can lose attributes.
+    let n = types.len()
+    if dynamic < n && (maps + dynamic == n || lists + dynamic == n || sets + dynamic == n || objects + dynamic == n || tuples + dynamic == n) {
+        // The kind of result depends on what the dynamic types become.
+        if dynamic > 0 { return .Some(.Unified { ty: type_id(mut r.table, .Dynamic), how: .Unknown }) }
+        if objects > 0 { return unify_objects(mut r, types, loose, mut needed) }
+        if tuples > 0 { return unify_tuples(mut r, types, loose, mut needed) }
+        return unify_collections(mut r, types, loose, mut needed)
+    }
+    if maps > 0 && maps + objects + dynamic == n || lists > 0 && lists + tuples + dynamic == n {
+        let through = unify_through(mut r, types, loose, mut needed) ?? { return .None }
+        if !(through is .No) { return .Some(through) }
+    } else if objects > 0 && tuples > 0 {
+        return .Some(.No)
+    }
+    let tried: Map<u64, bool> = Map.new()
+    for ty in sorted_types(r, types, mut needed) ?? { return .None } {
+        if tried.contains(ty) { continue }
+        tried.insert(ty, true)
+        if all_convert(r, pairs_to(types, ty), loose, mut needed) ?? { return .None } { return .Some(.Unified { ty, how: .Direct }) }
+    }
+    .Some(.No)
+}
+
+/// The answer that this is the unified type, if all types convert to it.
+priv fn unified_if_convert(r: Rules, types: [u64], ty: u64, loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let found = all_convert(r, pairs_to(types, ty), loose, mut needed) ?? { return .None }
+    .Some(if found { Answer.Unified { ty, how: .Direct } } else { Answer.No })
+}
+
+priv fn unify_collections(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let elements = Vec.with_capacity<u64>(types.len())
+    for t in types { elements.push(element_of(node_of(r, t)) ?? t) }
+    let unified = ask_unified(r, move elements, loose, mut needed) ?? { return .None }
+    let element = unified ?? { return .Some(.No) }
+    let ty = with_element(mut r, types[0], element)
+    unified_if_convert(r, types, ty, loose, mut needed)
+}
+
+/// The types at one place of each tuple or object.
+priv fn types_at(r: Rules, types: [u64], at: u64) -> Vec<u64> {
+    let all = Vec.with_capacity<u64>(types.len())
+    for t in types { if parts_of(node_of(r, t)) is .Some(parts) { all.push(parts[at]) } }
+    all
+}
+
+/// The unified type of each place, if the tuples or objects have the same number
+/// of them: none if an answer is missing, and `.Some(.None)` if there is none.
+priv fn unify_columns(r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Option<Vec<u64>>> {
+    let count = match parts_of(node_of(r, types[0])) { .Some(parts) => parts.len(), .None => 0 }
+    let all = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        match ask_unified(r, types_at(r, types, i), loose, mut needed) {
+            .Some(.Some(ty)) => all.push(ty),
+            .Some(.None) => { return .Some(.None) },
+            .None => (),
+        }
+    }
+    if all.len() == count { .Some(.Some(move all)) } else { .None }
+}
+
+/// Objects with the same names unify as an object, and all others as a map. An
+/// object does not unify with one that has fewer attributes, although it
+/// converts to it, because the result would be a surprise.
+priv fn unify_objects(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let same = true
+    if node_of(r, types[0]) is .Object { names, .. } {
+        for t in types { if node_of(r, t) is .Object { names: others, .. } { if names != others { same = false } } }
+    }
+    unify_structures(mut r, types, same, loose, mut needed)
+}
+
+priv fn unify_tuples(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let same = true
+    if parts_of(node_of(r, types[0])) is .Some(first) {
+        for t in types { if parts_of(node_of(r, t)) is .Some(parts) { if parts.len() != first.len() { same = false } } }
+    }
+    unify_structures(mut r, types, same, loose, mut needed)
+}
+
+priv fn unify_structures(mut r: Rules, types: [u64], same: bool, loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    if same {
+        let columns = unify_columns(r, types, loose, mut needed) ?? { return .None }
+        let parts = (move columns) ?? { return .Some(.No) }
+        let ty = with_parts(mut r, types[0], move parts)
+        let found = unified_if_convert(r, types, ty, loose, mut needed) ?? { return .None }
+        if !(found is .No) { return .Some(found) }
+    }
+    unify_as_collection(mut r, types, loose, mut needed)
+}
+
+/// The list type that all of the tuples convert to, or the map type that all of
+/// the objects convert to.
+priv fn unify_as_collection(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let elements: Vec<u64> = []
+    for t in types { if parts_of(node_of(r, t)) is .Some(parts) { for part in parts { elements.push(part) } } }
+    let unified = ask_unified(r, move elements, loose, mut needed) ?? { return .None }
+    let element = unified ?? { return .Some(.No) }
+    let is_map = types.len() > 0 && node_of(r, types[0]) is .Object { .. }
+    let ty = type_id(mut r.table, if is_map { Node.Map(element) } else { Node.List(element) })
+    unified_if_convert(r, types, ty, loose, mut needed)
+}
+
+/// Maps with objects, or lists with tuples. The objects can be maps, and the
+/// tuples can be lists, so this first finds one such type for all of them.
+priv fn unify_through(mut r: Rules, types: [u64], loose: bool, mut needed: Vec<Ask>) -> Option<Answer> {
+    let structures: Vec<u64> = []
+    for t in types { if parts_of(node_of(r, t)).is_some() { structures.push(t) } }
+    let first = unify_as_collection(mut r, structures, loose, mut needed) ?? { return .None }
+    let .Unified { ty: through, .. } = first else { return .Some(.No) }
+    let all = Vec.with_capacity<u64>(types.len())
+    for t in types { all.push(if parts_of(node_of(r, t)).is_some() { through } else { t }) }
+    let unified = ask_unified(r, move all, loose, mut needed) ?? { return .None }
+    let ty = unified ?? { return .Some(.No) }
+    // With a dynamic type, the result is dynamic.
+    if element_of(node_of(r, ty)).is_none() { return .Some(.No) }
+    .Some(.Unified { ty, how: .Through(through) })
+}

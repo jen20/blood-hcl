@@ -1,0 +1,154 @@
+/// Conversions between types.
+namespace cty
+
+/// Which conversions a caller accepts.
+@derive(Copy, Eq, Show)
+pub enum Allow {
+    /// Only conversions that work for all values of the type, such as a number to
+    /// a string.
+    Safe,
+    /// Also conversions that fail for some values or lose something, such as a
+    /// string to a number, or a list to a set.
+    Unsafe,
+}
+
+/// A conversion of values of one type to another type. [[Conversion.find]] and
+/// [[Type.unify]] make it, so it exists only if the types allow it.
+@derive(Eq)
+pub struct Conversion { priv from: Type, priv to: Type, priv allow: Allow, priv route: Route }
+
+@derive(Eq)
+priv enum Route {
+    Direct,
+    /// First to this type.
+    Through(Type),
+    /// The result is always unknown, because the type of another value is not
+    /// known yet.
+    Unknown,
+}
+
+/// The conversion between two types, or none if there is none. A caller needs no
+/// value for this question.
+///
+/// A conversion to [[Type.Dynamic]] changes nothing. An unsafe conversion from
+/// [[Type.Dynamic]] always exists, and fails later if the value does not fit.
+/// The target can have optional attributes: see [[Type.object_with_optional]].
+/// The values that the conversion gives do not have them in their type.
+///
+/// As in Go, there is no conversion between two equal types if they are
+/// primitive, or maps of a type without a conversion to itself. So first check
+/// if the types are equal.
+pub fn Conversion.find(from: Type, to: Type, allow: Allow) -> Option<Conversion> {
+    let r = new_rules()
+    let a = add_type(mut r.table, from)
+    let b = add_type(mut r.table, to)
+    if no_conversion(mut r, a, b, allow == .Unsafe) { return .None }
+    .Some(Conversion { from: from.clone(), to: to.clone(), allow, route: .Direct })
+}
+
+/// Lends the type of the values that this converts.
+pub fn Conversion.source(c: Conversion) -> view Type from { c } { c.from }
+
+/// Lends the type that the caller asked for. The type of a result can differ: it
+/// has the real types in the place of dynamic types, and no optional attributes.
+pub fn Conversion.target(c: Conversion) -> view Type from { c } { c.to }
+
+/// Converts a value of the type [[Conversion.source]]. If that is
+/// [[Type.Dynamic]], the value can have any type.
+///
+/// Null stays null, and unknown stays unknown but keeps what is known about its
+/// length. The marks stay, except those of a null value in a list, set or object,
+/// as in Go. The error has the path of the value that does not convert.
+pub fn Conversion.convert(c: Conversion, move v: Value) -> Value fails { PathError } {
+    let loose = c.allow == .Unsafe
+    match c.route {
+        .Unknown => Value.unknown(.Dynamic),
+        // Go converts the original value again in the second step, which can fail or
+        // panic. The first result can have real types in the place of dynamic ones.
+        .Through(first) => {
+            let between = convert_between(move v, c.from, first, loose)?
+            if between.ty == c.to { return between }
+            convert_with(move between, c.to, loose)?
+        },
+        .Direct => convert_between(move v, c.from, c.to, loose)?,
+    }
+}
+
+priv fn convert_between(move v: Value, from: Type, to: Type, loose: bool) -> Value fails { PathError } {
+    if v.ty == from { return convert_with(move v, to, loose)? }
+    if !(from is .Dynamic) {
+        fail PathError { path: Path.new(), message: "${from.name()} required, but have ${v.ty.name()}" }
+    }
+    if to is .Dynamic { return v }
+    if v.is_known() && !v.is_null() { return v.convert(to)? }
+    // As in Go, a null or unknown value converts whatever its type is.
+    let r = new_rules()
+    let a = add_type(mut r.table, v.ty)
+    let b = add_type(mut r.table, to)
+    let Value { data, .. } = move v
+    let (marks, inner) = split_marks(move data)
+    let (ty, contents) = convert_unknown(mut r, a, b, move inner)
+    Value { ty: type_with_id(mut r.table, ty), data: join_marks(move marks, move contents) }
+}
+
+priv fn convert_with(move v: Value, to: Type, loose: bool) -> Value fails { PathError } {
+    let r = new_rules()
+    let from = add_type(mut r.table, v.ty)
+    let target = add_type(mut r.table, to)
+    if no_conversion(mut r, from, target, loose) {
+        fail PathError { path: Path.new(), message: mismatch_text(mut r, from, target) }
+    }
+    let Value { data, .. } = move v
+    let (ty, contents) = convert_data(mut r, from, target, loose, move data)?
+    Value { ty: type_with_id(mut r.table, ty), data: move contents }
+}
+
+/// Converts the value to a type, also with an unsafe conversion. A value that
+/// has the type already does not change.
+///
+/// If there is no conversion between the types, the error has an empty path, and
+/// its message is the one of [[Type.mismatch]]. If the conversion fails for this
+/// value, the error is the one of [[Conversion.convert]].
+pub fn Value.convert(move v: Value, to: Type) -> Value fails { PathError } {
+    if v.ty == to.without_optional_attributes() { return v }
+    convert_with(move v, to, true)?
+}
+
+/// A type that several types convert to.
+@derive(Eq)
+pub struct Unified {
+    pub ty: Type,
+    /// The conversion for each of the types, in their order. It is none if the
+    /// type is `ty` already.
+    pub conversions: Vec<Option<Conversion>>,
+}
+
+/// Finds the most general type that all of the types convert to, or none if
+/// there is none. No types have no such type.
+///
+/// Objects with the same attributes, or tuples of the same length, unify part by
+/// part. All others can become a map or a list. If some of the types are
+/// dynamic and all others are of one compound kind, the result is
+/// [[Type.Dynamic]], and the conversions make each value unknown. Otherwise, a
+/// dynamic type does not matter for the result with [[Allow.Unsafe]].
+pub fn Type.unify(types: [Type], allow: Allow) -> Option<Unified> {
+    let r = new_rules()
+    let ids = Vec.with_capacity<u64>(types.len())
+    for t in types { ids.push(add_type(mut r.table, t)) }
+    let .Unified { ty: id, how } = solve(mut r, .Unify { types: ids.clone(), loose: allow == .Unsafe }) else { return .None }
+    let ty = type_with_id(mut r.table, id)
+    let conversions = Vec.with_capacity<Option<Conversion>>(types.len())
+    for i in 0..types.len() {
+        if how is .Direct && ids[i] == id { conversions.push(.None); continue }
+        let route: Route = match how {
+            .Unknown => .Unknown,
+            .Direct => .Direct,
+            .Through(first) => {
+                if ids[i] == id { conversions.push(.None); continue }
+                if first == id || parts_of(node_of(r, ids[i])).is_none() { Route.Direct } else { Route.Through(type_with_id(mut r.table, first)) }
+            },
+        }
+        conversions.push(.Some(Conversion { from: types[i].clone(), to: ty.clone(), allow, route: move route }))
+    }
+    .Some(Unified { ty: move ty, conversions: move conversions })
+}

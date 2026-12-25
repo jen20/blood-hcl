@@ -1,0 +1,373 @@
+/// The conversion of the contents of a value.
+namespace cty
+
+/// Why contents do not convert.
+priv enum Failure {
+    /// The contents are the problem.
+    Contents(str),
+    /// There is no conversion between the types.
+    NoConversion,
+}
+
+/// A list, map, set, tuple or object whose parts a loop converts.
+///
+/// `from`, `to` and `types` have the numbers of types. `from` and `to` have one
+/// item if it is the same for all parts.
+priv struct OpenValue {
+    marks: Marks,
+    /// The types of the whole value, before and after.
+    source: u64,
+    target: u64,
+    /// The type of the elements that the target has, if it is a collection.
+    element: u64,
+    from: Vec<u64>,
+    to: Vec<u64>,
+    /// The keys or attribute names, if there are some.
+    names: Vec<str>,
+    items: Vec<Data>,
+    /// The types of the parts that are done.
+    types: Vec<u64>,
+    loose: bool,
+    /// Whether the parts have their final types, which can still differ, and the
+    /// loop converts them to one type.
+    joining: bool,
+}
+
+priv fn part_type(types: [u64], i: u64) -> u64 { if types.len() == 1 { types[0] } else { types[i] } }
+
+/// The path to the part that the loop works on.
+priv fn open_path(r: Rules, open: [OpenValue]) -> Path {
+    let path = Path.new()
+    for v in open {
+        let i = v.types.len()
+        let is_object = node_of(r, v.source) is .Object { .. } && node_of(r, v.target) is .Object { .. }
+        path.steps.push(if is_object {
+            PathStep.Attribute(v.names[i].clone())
+        } else if v.names.len() > 0 {
+            PathStep.Index(normal_string(v.names[i]))
+        } else { PathStep.Index(Value.number(Number.from_u64(i))) })
+    }
+    path
+}
+
+/// Converts contents of one type to another type, for which there must be a
+/// conversion. The result has the number of its type, which is not `to` if that
+/// contains the dynamic type or an optional attribute.
+priv fn convert_data(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data) -> (u64, Data) fails { PathError } {
+    let open: Vec<OpenValue> = []
+    let done = start(mut r, from, to, loose, move data, mut open) catch { e => fail failure_at(r, open, move e) }
+    while true {
+        if move done is .Some(result) {
+            if open.len() == 0 { return result }
+            let (ty, contents) = move result
+            store(mut r, mut open[open.len() - 1], ty, move contents)
+        }
+        let last = open.len() - 1
+        let i = open[last].types.len()
+        if i < open[last].items.len() {
+            let item: Data = .Null
+            std.mem.swap(mut open[last].items[i], mut item)
+            let f = part_type(open[last].from, i)
+            let t = part_type(open[last].to, i)
+            // As in Go, the elements of a map always go through a conversion.
+            let always = !open[last].joining && node_of(r, open[last].source) is .Map(_) && node_of(r, open[last].target) is .Map(_)
+            if f == t && !always { done = .Some((f, move item)); continue }
+            let mode = open[last].loose
+            done = start(mut r, f, t, mode, move item, mut open) catch { e => {
+                if e is .NoConversion && node_of(r, open[last].target) is .Object { .. } { fail no_attribute(mut r, mut open, f, t) }
+                fail failure_at(r, open, move e)
+            } }
+            continue
+        }
+        if !open[last].joining && joins(mut r, open[last]) {
+            // As in Go, the elements of a map get one type only in the safe way.
+            open[last].loose = open[last].loose && !(node_of(r, open[last].source) is .Map(_))
+            let unified = solve(mut r, .Unify { types: open[last].types.clone(), loose: open[last].loose })
+            let .Unified { ty, .. } = unified else { fail no_common_type(r, mut open) }
+            open[last].joining = true
+            open[last].to = [ty]
+            let types: Vec<u64> = []
+            std.mem.swap(mut open[last].types, mut types)
+            open[last].from = move types
+            done = .None
+            continue
+        }
+        let whole = open.pop() ?? { break }
+        done = .Some(finish(mut r, move whole) catch { e => fail failure_at(r, open, move e) })
+    }
+    (from, .Null)
+}
+
+priv const NO_COMMON_TYPE: str = "cannot find a common base type for all elements"
+
+priv fn failure_at(r: Rules, open: [OpenValue], move e: Failure) -> PathError {
+    PathError { path: open_path(r, open), message: match move e { .Contents(text) => move text, .NoConversion => NO_COMMON_TYPE.clone() } }
+}
+
+/// The path of a map or object with elements that have no common type is the one
+/// of the map or object. As in Go, for a list it is the one of its last element.
+priv fn no_common_type(r: Rules, mut open: Vec<OpenValue>) -> PathError {
+    let last = open.len() - 1
+    if node_of(r, open[last].target) is .List(_) { let _ = open[last].types.pop() ?? 0 } else { open.truncate(last) }
+    failure_at(r, open, .NoConversion)
+}
+
+/// The error for a map with a key whose value does not convert to the attribute.
+/// Its path is the one of the map.
+priv fn no_attribute(mut r: Rules, mut open: Vec<OpenValue>, from: u64, to: u64) -> PathError {
+    let last = open.len() - 1
+    let name = quoted(open[last].names[open[last].types.len()])
+    open.truncate(last)
+    let reason = mismatch_text(mut r, from, to)
+    failure_at(r, open, .Contents("map element type is incompatible with attribute $name: $reason"))
+}
+
+/// Puts a converted part back.
+priv fn store(mut r: Rules, mut v: OpenValue, ty: u64, move item: Data) {
+    let i = v.types.len()
+    // As in Go, a null value loses its marks here, and the optional attributes
+    // of its type.
+    let to_node = node_of(r, v.target)
+    let resets = to_node is .Object { .. } | .Set(_) || to_node is .List(_) && !(node_of(r, v.source) is .Tuple(_))
+    if resets && !v.joining && bare(item) is .Null {
+        v.items[i] = Data.Null
+        v.types.push(plain_type(mut r, ty))
+        return
+    }
+    v.items[i] = move item
+    v.types.push(ty)
+}
+
+/// The type without optional attributes.
+priv fn plain_type(mut r: Rules, ty: u64) -> u64 { match solve(mut r, .Plain { ty }) { .Yes(plain) => plain, _ => ty } }
+
+/// Whether the converted parts still need one type for all. This is only
+/// possible if the type of the elements contains the dynamic type.
+priv fn joins(mut r: Rules, v: OpenValue) -> bool {
+    let same = true
+    for t in v.types { if t != v.types[0] { same = false } }
+    if same { return false }
+    match node_of(r, v.target) {
+        .List(_) => node_of(r, v.source) is .Tuple(_),
+        .Map(_) => element_of(node_of(r, v.element)).is_some() || node_of(r, v.element) is .Object { .. },
+        _ => false,
+    }
+}
+
+/// Starts to convert contents. Those with parts go to `open`, and all others
+/// give the result.
+priv fn start(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data, mut open: Vec<OpenValue>) -> Option<(u64, Data)> fails { Failure } {
+    let element = match solve(mut r, .Convert { from, to, loose }) { .Yes(e) => e, _ => fail Failure.NoConversion }
+    if node_of(r, to) is .Dynamic { return .Some((from, move data)) }
+    let (marks, inner) = split_marks(move data)
+    if inner is .Null | .Unknown(_) {
+        let (ty, contents) = convert_unknown(mut r, from, to, move inner)
+        return .Some((ty, join_marks(move marks, move contents)))
+    }
+    if !(inner is .Items(_) | .Entries { .. } | .Members { .. }) {
+        return .Some((to, join_marks(move marks, convert_primitive(node_of(r, to), inner)?)))
+    }
+    if node_of(r, from) is .Set(own) && node_of(r, to) is .List(_) && set_length_unknown(inner) {
+        let ty = type_id(mut r.table, .List(own))
+        return .Some((ty, join_marks(move marks, .Unknown(no_refinement()))))
+    }
+    open.push(open_value(r, move marks, move inner, from, to, element, loose))
+    .None
+}
+
+priv fn set_length_unknown(set: Data) -> bool { match set { .Members { items, .. } => items.len() > 1 && any_unknown(set), _ => false } }
+
+priv fn open_value(r: Rules, move marks: Marks, move data: Data, from: u64, to: u64, element: u64, loose: bool) -> OpenValue {
+    let v = OpenValue { marks: move marks, source: from, target: to, element, from: [], to: [element], names: [], items: [], types: [], loose, joining: false }
+    match move data {
+        .Items(items) => { v.items = move items },
+        .Members { items, .. } => { v.items = move items },
+        .Entries { keys, items } => { v.names = move keys; v.items = move items },
+        _ => (),
+    }
+    match node_of(r, from) {
+        .Object { names, types, .. } => { v.names = names.clone(); v.from = types.clone() },
+        .Tuple(types) => { v.from = types.clone() },
+        other => { v.from = [element_of(other) ?? from] },
+    }
+    match node_of(r, to) {
+        .Tuple(types) => { v.to = types.clone() },
+        .Object { names, types, .. } => keep_attributes(mut v, names, types),
+        _ => (),
+    }
+    v
+}
+
+/// Drops the parts that are not attributes of the target.
+priv fn keep_attributes(mut v: OpenValue, names: [str], types: [u64]) {
+    let old_names: Vec<str> = []
+    let old_items: Vec<Data> = []
+    std.mem.swap(mut v.names, mut old_names)
+    std.mem.swap(mut v.items, mut old_items)
+    let from: Vec<u64> = []
+    v.to = []
+    let i: u64 = 0
+    for item in move old_items {
+        if find_normal_name(names, old_names[i]) is .Some(at) {
+            v.names.push(old_names[i].clone())
+            v.items.push(move item)
+            v.to.push(types[at])
+            from.push(part_type(v.from, i))
+        }
+        i = i + 1
+    }
+    v.from = move from
+}
+
+priv fn convert_primitive(to: Node, data: Data) -> Data fails { Failure } {
+    match data {
+        .Num(n) => if to is .String { return Data.Str(n.to_text() ?? { fail Failure.Contents("the number has too many digits") }) },
+        .Boolean(b) => if to is .String { return Data.Str("$b") },
+        .Str(s) => {
+            if to is .Number { return Data.Num(Number.parse(s) ?? { fail Failure.Contents("a number is required") }) }
+            if to is .Bool { return Data.Boolean(parse_bool(s)?) }
+        },
+        _ => (),
+    }
+    fail Failure.NoConversion
+}
+
+priv fn parse_bool(s: str) -> bool fails { Failure } {
+    if s == "true" || s == "1" { return true }
+    if s == "false" || s == "0" { return false }
+    let small = std.text.lower(s)
+    if small == "true" || small == "false" { fail Failure.Contents("a bool is required; to convert from string, use lowercase \"$small\"") }
+    fail Failure.Contents("a bool is required")
+}
+
+/// Converts null or unknown contents.
+priv fn convert_unknown(mut r: Rules, from: u64, to: u64, move data: Data) -> (u64, Data) {
+    let plain = plain_type(mut r, to)
+    let ty = match solve(mut r, .Fill { from, to: plain }) { .Yes(filled) => filled, _ => plain }
+    let .Unknown(known) = data else { return (ty, .Null) }
+    let target = node_of(r, ty)
+    // Only the kind of the type matters for the limits.
+    let kind: Type = match target { .List(_) => .List(Type.Dynamic), .Map(_) => .Map(Type.Dynamic), .Set(_) => .Set(Type.Dynamic), _ => .Dynamic }
+    let limits = converted_length(node_of(r, from), target, known)
+    if !known.not_null { return (ty, unknown_with(move kind, false, move limits).data) }
+    match move limits {
+        .Some(l) => { let Value { data: contents, .. } = settle(move kind, move l); (ty, move contents) },
+        .None => (ty, .Unknown(Refinement { not_null: true, limits: [] })),
+    }
+}
+
+/// What the type and the limits of an unknown value say about the length of the
+/// converted value.
+priv fn converted_length(source: Node, target: Node, known: Refinement) -> Option<Limits> {
+    let to_set = target is .Set(_)
+    if !to_set && !(target is .List(_) | .Map(_)) { return .None }
+    let fits = if target is .Map(_) { source is .Object { .. } } else { source is .Tuple(_) }
+    // Elements of a set can become equal, but one of them stays.
+    if parts_of(source) is .Some(parts) {
+        if !fits { return .None }
+        return .Some(.Length { min: if to_set { std.num.min(parts.len(), 1) } else { parts.len() }, max: .Some(parts.len()) })
+    }
+    if known.limits.len() == 0 { return .None }
+    let .Length { min, max } = known.limits[0] else { return .None }
+    .Some(.Length { min: if to_set { std.num.min(min, 1) } else { min }, max })
+}
+
+/// Makes the value from its converted parts.
+priv fn finish(mut r: Rules, move v: OpenValue) -> (u64, Data) fails { Failure } {
+    if node_of(r, v.target) is .Tuple(_) {
+        let ty = type_id(mut r.table, .Tuple(v.types.clone()))
+        return (ty, join_marks(move v.marks, .Items(move v.items)))
+    }
+    if node_of(r, v.target) is .Object { .. } { return finish_object(mut r, move v)? }
+    let element = common_type(mut r, v)?
+    let OpenValue { marks, names, items, target, .. } = move v
+    let ty = with_element(mut r, target, element)
+    let contents: Data = if node_of(r, target) is .Map(_) {
+        .Entries { keys: move names, items: move items }
+    } else if node_of(r, target) is .Set(_) {
+        make_set_data(mut r, element, move items, mut marks)
+    } else { .Items(move items) }
+    (ty, join_marks(move marks, move contents))
+}
+
+/// The type of the elements of a new collection.
+priv fn common_type(mut r: Rules, v: OpenValue) -> u64 fails { Failure } {
+    if v.types.len() == 0 {
+        // A type that is not dynamic is better, if there is one.
+        if node_of(r, v.element) is .Dynamic { return element_of(node_of(r, v.source)) ?? v.element }
+        return plain_type(mut r, v.element)
+    }
+    let common = v.types[0]
+    for t in v.types {
+        if node_of(r, common) is .Dynamic { common = t }
+        if t != common && !(node_of(r, t) is .Dynamic) {
+            let part = if node_of(r, v.source) is .Object { .. } { "attribute" } else { "element" }
+            let kind = match node_of(r, v.target) { .List(_) => "list", .Set(_) => "set", _ => "map" }
+            fail Failure.Contents("$part types must all match for conversion to $kind")
+        }
+    }
+    common
+}
+
+/// The contents of a set. The marks in the elements go to `marks`.
+priv fn make_set_data(mut r: Rules, element: u64, move items: Vec<Data>, mut marks: Marks) -> Data {
+    let plain = Vec.with_capacity<Data>(items.len())
+    for item in move items { plain.push(without_marks(move item, mut marks)) }
+    let ty = type_with_id(mut r.table, element)
+    let (members, slots) = make_members(ty, move plain)
+    keep_type(mut r.table, element, move ty)
+    members_data(move members, move slots)
+}
+
+/// The contents without marks at any depth. The marks go to `marks`.
+priv fn without_marks(move data: Data, mut marks: Marks) -> Data {
+    let v = ValueView { ty: .None, data: .Stored(data) }
+    if !v.contains_marks() { return data }
+    collect_marks(v, mut marks)
+    let (_, inner) = split_marks(move data)
+    let frames: Vec<Frame> = [open_frame(Marks.new(), move inner)]
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let i = frames[last].next
+        if i < frames[last].items.len() {
+            let (_, contents) = split_marks(take_item(mut frames, last, i))
+            frames.push(open_frame(Marks.new(), move contents))
+            continue
+        }
+        let done = close_frame(frames.pop() ?? { break })
+        if frames.len() == 0 { return done }
+        put_item(mut frames, last - 1, move done)
+    }
+    .Null
+}
+
+/// Makes an object, with null for the optional attributes that are missing.
+priv fn finish_object(mut r: Rules, move v: OpenValue) -> (u64, Data) fails { Failure } {
+    let .Object { names: all_names, types: all_types, optional: all_optional } = node_of(r, v.target) else { fail Failure.NoConversion }
+    let names = all_names.clone()
+    let wanted = all_types.clone()
+    let optional = all_optional.clone()
+    let from_map = node_of(r, v.source) is .Map(_)
+    let OpenValue { marks, names: given, items, types: given_types, .. } = move v
+    let types = Vec.with_capacity<u64>(names.len())
+    let all = Vec.with_capacity<Data>(names.len())
+    // Both lists of names have the same order.
+    items.reverse()
+    let next: u64 = 0
+    for i in 0..names.len() {
+        if next < given.len() && given[next] == names[i] {
+            types.push(given_types[next])
+            all.push(items.pop() ?? Data.Null)
+            next = next + 1
+            continue
+        }
+        if find_normal_name(optional, names[i]).is_none() {
+            fail Failure.Contents("map has no element for required attribute ${quoted(names[i])}")
+        }
+        // As in Go, a map keeps the optional attributes in the type of the null.
+        types.push(if from_map { wanted[i] } else { plain_type(mut r, wanted[i]) })
+        all.push(Data.Null)
+    }
+    let ty = type_id(mut r.table, .Object { names: move names, types: move types, optional: [] })
+    (ty, join_marks(move marks, .Items(move all)))
+}

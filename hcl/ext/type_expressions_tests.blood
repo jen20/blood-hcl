@@ -1,0 +1,122 @@
+namespace hcl.ext
+
+/// Reads `line:column:byte`.
+priv fn read_pos(text: str) -> hcl.Pos fails { std.Malformed, std.Overflow } {
+    let f = text.split(":")
+    hcl.Pos { line: std.num.parse_u64(f[0])?, column: std.num.parse_u64(f[1])?, byte: std.num.parse_u64(f[2])? }
+}
+
+priv fn show_range(r: Option<hcl.Range>) -> str {
+    let .Some(x) = r else { return "none" }
+    "${x.start.line}:${x.start.column}:${x.start.byte}-${x.end.line}:${x.end.column}:${x.end.byte}"
+}
+
+/// The form of the function `diagnostics` in tools/fixtures/hcl_parse.go.
+priv fn show_problems(d: hcl.Diagnostics) -> str {
+    if d.items.len() == 0 { return "none" }
+    std.text.join(["${x.summary}@${show_range(x.subject)}@${show_range(x.context)}" for x in d.items], ";")
+}
+
+/// Whether the two trees have the same default values at the same paths. The rows
+/// have a path and a program for each value.
+priv fn defaults_are(root: Option<cty.Defaults>, text: str) -> bool fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+    let .Some(d) = root else { return text == "none" }
+    let total: u64 = 0
+    let work: Vec<cty.DefaultsView> = [d.as_view()]
+    while (try work.pop()) is .Ok(at) {
+        total = total + at.names().len()
+        for name in at.nested_names() { if at.attribute(name) is .Some(x) { work.push(x) } }
+        for place in at.nested_places() { if at.at(place) is .Some(x) { work.push(x) } }
+        if at.element() is .Some(x) { work.push(x) }
+    }
+    let rows = text.split(";")
+    if total != rows.len() { return false }
+    for row in rows {
+        let cut = row.find("=") ?? { return false }
+        let path = row[..cut].clone()
+        let program = row[cut + 1..].clone()
+        let steps = path.split(".")
+        let at = d.as_view()
+        for i in 0..steps.len() - 1 {
+            let place: Option<u64> = try std.num.parse_u64(steps[i])
+            let next = if steps[i] == "*" { at.element() } else if place is .Some(n) { at.at(n) } else { at.attribute(steps[i]) }
+            let .Some(x) = next else { return false }
+            at = x
+        }
+        if at.value(steps[steps.len() - 1]) != .Some(value_of_program(program)?) { return false }
+    }
+    true
+}
+
+test "type expressions agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/ext/testdata/type_expressions.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] == "apply" { continue }
+            let src = std.text.from_hex(f[2])?
+            let e = hcl.parse_expression(src, "f", read_pos(f[1])?).value
+            let hcl.Outcome { value, diagnostics } = if f[0] == "defaults" { type_constraint_with_defaults(e.as_view()) } else {
+                let hcl.Outcome { value: ty, diagnostics } = if f[0] == "type" { exact_type(e.as_view()) } else { type_constraint(e.as_view()) }
+                hcl.Outcome { value: cty.BuiltType { ty: move ty, defaults: .None }, diagnostics: move diagnostics }
+            }
+            rows = rows + 1
+            let problems = show_problems(diagnostics)
+            if problems == f[3] && value.ty == type_of_program(f[4])? && defaults_are(value.defaults, f[5])? && type_text(value.ty) == f[6] { continue }
+            wrong = wrong + 1
+            if wrong <= 10 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want ${f[3]} ${f[5]} ${f[6]}\n  got  $problems ${type_text(value.ty)}") }
+        }
+        assert wrong == 0
+        assert rows > 2700
+    }
+}
+
+test "values with defaults agree with Go" {
+    provide { std.sys.Host } {
+        let rows: u64 = 0
+        let wrong: u64 = 0
+        for line in std.sys.Fs.read_text("hcl/ext/testdata/type_expressions.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] != "apply" { continue }
+            let src = std.text.from_hex(f[1])?
+            let e = hcl.parse_expression(src, "f", .initial()).value
+            let cty.BuiltType { ty, defaults } = type_constraint_with_defaults(e.as_view()).get()?
+            let .Some(d) = defaults else { fail cty.Error.Null }
+            let applied = d.apply(value_of_program(f[2])?)
+            rows = rows + 1
+            let same = applied == value_of_program(f[3])?
+            let after = try applied.clone().convert(ty)
+            let fits = match after { .Ok(v) => f[4] != "error" && v == value_of_program(f[4])?, .Err(_) => f[4] == "error" }
+            if same && fits { continue }
+            wrong = wrong + 1
+            if wrong <= 10 { let _ = dbg("$same $fits ${std.text.from_utf8_lossy(src)}\n  from ${f[2]}\n  want ${f[3]}\n  then ${f[4]}") }
+        }
+        assert wrong == 0
+        assert rows > 1500
+    }
+}
+
+test "a type as text has names in quotes only if necessary" {
+    let object = cty.Type.object_with_optional([("a-b", .String), ("c d", .List(.Dynamic)), ("\u{e9}", .Capsule("door"))], ["a-b"])?
+    assert type_text(.Tuple([move object, .Set(.Bool)])) == "tuple([object({a-b=string,\"c d\"=list(any),\u{e9}=door}),set(bool)])"
+}
+
+test "a value stands for a type" {
+    let all = TypeValues.new()
+    let a = cty.Type.object_with_optional([("a", .String)], ["a"])?
+    let b = cty.Type.object([("a", .String)])
+    let one = all.value(a)
+    let two = all.value(b)
+    assert one != two
+    assert all.value(a) == one
+    assert one.type_of() == type_constraint_type()
+    assert all.type_of(one) == .Some(a)
+    assert all.type_of(two) == .Some(b)
+    assert all.type_of(cty.Value.string("x")).is_none()
+    assert all.type_of(one.with_mark("m")).is_none()
+    assert all.type_of(cty.Value.null(type_constraint_type())).is_none()
+    // Names cannot make two different types look the same.
+    let parts: [cty.Type; 4] = [.Capsule("s"), .String, .Tuple([.Capsule("cs1:s")]), .Tuple([.Capsule("c"), .String])]
+    for i in 0..4 { for j in 0..4 { assert (all.value(parts[i]) == all.value(parts[j])) == (i == j) } }
+}

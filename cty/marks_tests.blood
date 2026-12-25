@@ -1,0 +1,193 @@
+namespace cty
+
+/// Reads the paths of marks.tsv. tools/fixtures/marks.go describes them.
+priv fn path_marks_named(text: str) -> Vec<PathMarks> fails { std.Malformed, std.Overflow, NotANumber, Error, ElementsError } {
+    let all: Vec<PathMarks> = []
+    for part in text.split("|") {
+        let i = part.find("=") ?? 0
+        let steps = part[..i].clone()
+        let path = Path.new()
+        if steps != "" {
+            for step in steps.split(";") {
+                if step.starts_with(".") {
+                    path = path.attribute(step[1..].clone())
+                } else {
+                    path = path.index(value_of_program(step)?)
+                }
+            }
+        }
+        all.push(PathMarks { path: move path, marks: Marks.of(names_in(part[i + 1..].clone())) })
+    }
+    all
+}
+
+priv fn path_marks_text(all: [PathMarks]) -> str fails { TooManyDigits, Error } {
+    if all.len() == 0 { return "none" }
+    let parts: Vec<str> = []
+    for p in all {
+        let steps: Vec<str> = []
+        for step in p.path.steps() {
+            steps.push(match step { .Attribute(name) => ".$name", .Index(key) => program_for(key.as_view())? })
+        }
+        parts.push("${std.text.join(steps, ";")}=${marks_text(p.marks)}")
+    }
+    std.text.join(parts, "|")
+}
+
+priv fn marks_text(marks: Marks) -> str { std.text.join(marks.names().to_vec(), ",") }
+
+/// What the rules in marks.tsv do with a mark. tools/fixtures/marks.go
+/// describes them.
+priv fn action_for(rules: str, mark: str, path: Path) -> MarkAction {
+    for rule in rules.split(",") {
+        if rule == "top" {
+            if path.steps().len() == 0 { return .Keep }
+            continue
+        }
+        let i = rule.find("-") ?? 0
+        if rule[..i] != mark { continue }
+        let action = rule[i + 1..].clone()
+        if action == "drop" { return .Drop }
+        if action == "keep" { return .Keep }
+        if action == "expand" { return .Expand }
+        return .Replace(move action)
+    }
+    .Keep
+}
+
+/// Compares every row of one kind with the result from go-cty.
+priv fn compare_marks(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/marks.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        rows = rows + 1
+        let v = value_of_program(f[1])?
+        let got = f[1].clone()
+        if kind == "marked" {
+            got.push("\t${v.is_marked()}\t${v.contains_marks()}")
+        } else if kind == "has" {
+            got.push("\t${f[2]}\t${v.has_mark(f[2])}\t${v.has_mark_deep(f[2])}")
+        } else if kind == "unmark" {
+            let (shallow, own) = v.clone().unmark()
+            let (_, paths) = v.clone().unmark_with_paths()
+            let (deep, all) = v.unmark_deep()
+            got.push("\t${program_for(shallow.as_view())?}\t${marks_text(own)}\t${program_for(deep.as_view())?}\t${marks_text(all)}")
+            got.push("\t${path_marks_text(paths)?}")
+        } else if kind == "restore" {
+            let (plain, paths) = v.clone().unmark_with_paths()
+            got.push("\t${plain.with_marks_at(paths) == v}")
+        } else if kind == "mark" {
+            got.push("\t${f[2]}\t${program_for(v.with_marks_at(path_marks_named(f[2])?).as_view())?}")
+        } else if kind == "rewrite" {
+            let result = v.rewrite_marks { mark, path => action_for(f[2], mark, path) }
+            got.push("\t${f[2]}\t${program_for(result.as_view())?}")
+        }
+        if got != line[kind.len() + 1..] {
+            wrong = wrong + 1
+            if wrong <= 10 { dbg("got $got, want $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "marks match go-cty: which marks a value has" { provide { std.sys.Host } { compare_marks("marked", 340)?; compare_marks("has", 690)? } }
+test "marks match go-cty: remove marks" { provide { std.sys.Host } { compare_marks("unmark", 340)? } }
+test "marks match go-cty: remove marks and put them back" { provide { std.sys.Host } { compare_marks("restore", 340)? } }
+test "marks match go-cty: add marks at paths" { provide { std.sys.Host } { compare_marks("mark", 200)? } }
+test "marks match go-cty: rewrite marks" { provide { std.sys.Host } { compare_marks("rewrite", 3000)? } }
+
+test "a marked value does not give its contents" {
+    let text = Value.string("a").with_mark("sensitive")
+    assert (try text.as_str()) is .Err(.Marked)
+    assert (try text.as_bool()) is .Err(.WrongType)
+    assert (try Value.bool(true).with_mark("a").as_bool()) is .Err(.Marked)
+    assert (try Value.number(Number.from_i64(1)).with_mark("a").as_number()) is .Err(.Marked)
+    let list = Value.list([text.clone()])?.with_mark("a")
+    assert (try list.count()) is .Err(.Marked)
+    assert (try list.key_at(0)) is .Err(.Marked)
+    assert (try list.value_at(0)) is .Err(.Marked)
+    let (plain, marks) = text.unmark()
+    assert plain.as_str()? == "a"
+    assert marks == Marks.of(["sensitive"])
+}
+
+test "a chain of reads collects the marks on its way" {
+    let inner = Value.object([("name", Value.string("x").with_mark("leaf")), ("other", Value.bool(true).with_mark("other"))])
+    let v = Value.object([("list", Value.list([inner.with_mark("element")])?.with_mark("list"))]).with_mark("top")
+    let marks = Marks.new()
+    let at = v.attribute("list", mut marks)?
+    at = at.index(Value.number(Number.from_i64(0)).with_mark("key"), mut marks)?
+    at = at.attribute("name", mut marks)?
+    assert marks == Marks.of(["element", "key", "list", "top"])
+    assert at.to_value().with_marks(marks.clone()).marks() == Marks.of(["element", "key", "leaf", "list", "top"])
+    assert at.unmark(mut marks).as_str()? == "x"
+    assert marks.contains("leaf") && !marks.contains("other")
+}
+
+test "a set of marks has each mark once, in order" {
+    let marks = Marks.of(["b", "a", "b"])
+    assert marks == Marks.of(["a", "b"])
+    assert marks.names().len() == 2 && marks.names()[0] == "a"
+    marks.add(Marks.of(["c", "a"]))
+    assert marks.names().len() == 3 && marks.contains("c") && !marks.contains("d")
+    assert Marks.new().is_empty() && !marks.is_empty()
+    assert !Value.bool(true).with_marks(Marks.new()).is_marked()
+}
+
+// Go visits the marks in a random order here, so the result comes from the
+// rule in the README.
+test "a mark that replaces another one is not rewritten again" {
+    let v = Value.bool(true).with_marks(Marks.of(["a", "b"]))
+    let result = v.rewrite_marks { mark, _ => if mark == "a" { MarkAction.Replace("b") } else { MarkAction.Drop } }
+    assert result.marks() == Marks.of(["b"])
+}
+
+test "a path has its names in NFC" {
+    let path = Path.new().attribute("e\u{301}")
+    assert path == Path.new().attribute("\u{E9}")
+    let v = Value.object([("\u{E9}", Value.bool(true))]).with_marks_at([PathMarks { path: move path, marks: Marks.of(["a"]) }])
+    assert v == Value.object([("\u{E9}", Value.bool(true).with_mark("a"))])
+}
+
+/// The budget fails the test if a read copies the 1000 strings of the list, or
+/// makes the set of marks again at each step.
+@budget(max_heap_allocs: 20)
+priv fn read_marked(v: Value, key: Value, mut marks: Marks) -> bool fails { Error } {
+    let at = v.as_view()
+    for _ in 0..3 { at = at.attribute("next", mut marks)? }
+    let leaf = at.index(key, mut marks)?
+    leaf.as_str()? == "a string that is too long to store without the heap"
+}
+
+test "a read of one element of a marked value copies nothing" {
+    let texts: Vec<Value> = []
+    for _ in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap")) }
+    let v = Value.list(move texts)?.with_mark("list")
+    for _ in 0..3 { v = Value.object([("next", move v)]).with_mark("object") }
+    let marks = Marks.new()
+    assert read_marked(v, Value.number(Number.from_i64(999)), mut marks)?
+    assert marks == Marks.of(["list", "object"])
+}
+
+/// The budget fails the test if a step copies the 1000 strings.
+@budget(max_heap_allocs: 40)
+priv fn change_marks(move v: Value, paths: [PathMarks]) -> Value {
+    let (plain, marks) = v.with_mark("a").with_mark("b").unmark()
+    plain.with_marks(move marks).with_marks_at(paths)
+}
+
+test "a change to the marks of one element does not copy the others" {
+    let texts: Vec<Value> = []
+    for _ in 0..1000 { texts.push(Value.string("a string that is too long to store without the heap")) }
+    let v = Value.object([("list", Value.list(move texts)?)])
+    let index = Value.number(Number.from_i64(999))
+    let paths = [PathMarks { path: Path.new().attribute("list").index(index.clone()), marks: Marks.of(["c"]) }]
+    let changed = change_marks(move v, paths)
+    let marks = Marks.new()
+    assert changed.attribute("list", mut marks)?.index(index, mut marks)?.marks() == Marks.of(["c"])
+    assert marks == Marks.of(["a", "b"])
+}

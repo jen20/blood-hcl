@@ -1,0 +1,35 @@
+/// Paths to values in other values.
+namespace cty
+
+/// One step of a [[Path]].
+@derive(Eq)
+pub enum PathStep {
+    /// To the element of a list, map or tuple with this key.
+    Index(Value),
+    /// To the attribute of an object with this name. [[Path.attribute]] puts
+    /// the name in NFC.
+    Attribute(str),
+}
+
+/// The way from a value to a value in it. The empty path is the value itself.
+/// `==` compares the keys exactly, as `==` of [[Value]] does.
+@derive(Eq)
+pub struct Path { priv steps: Vec<PathStep> }
+
+/// The empty path.
+pub fn Path.new() -> Path { Path { steps: [] } }
+
+/// The path with one more step, to an element.
+pub fn Path.index(move p: Path, move key: Value) -> Path {
+    p.steps.push(PathStep.Index(move key))
+    p
+}
+
+/// The path with one more step, to an attribute.
+pub fn Path.attribute(move p: Path, name: str) -> Path {
+    p.steps.push(PathStep.Attribute(normalize(name)))
+    p
+}
+
+/// Lends the steps.
+pub fn Path.steps(p: Path) -> [PathStep] from { p } { p.steps }

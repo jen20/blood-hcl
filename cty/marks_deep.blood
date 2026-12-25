@@ -1,0 +1,239 @@
+/// Changes to the marks at any depth of a value.
+namespace cty
+
+/// Marks and the path of the value that has them.
+@derive(Eq)
+pub struct PathMarks { path: Path, marks: Marks }
+
+/// What [[Value.rewrite_marks]] does with one mark.
+pub enum MarkAction {
+    Keep,
+    Drop,
+    /// Keeps the mark, and also puts it on the value around all others.
+    Expand,
+    /// Puts another mark in its place.
+    Replace(str),
+}
+
+/// A value that a loop has opened to change the values in it.
+priv struct Frame {
+    marks: Marks,
+    /// The contents, if they hold no other values.
+    leaf: Option<Data>,
+    /// The keys of a map.
+    keys: Option<Vec<str>>,
+    /// The values in the value. A value that the loop works on is `Null`.
+    items: Vec<Data>,
+    /// The number of the values in it that are done.
+    next: u64,
+}
+
+/// Opens contents that have no marks.
+priv fn open_frame(move marks: Marks, move d: Data) -> Frame {
+    // An arm such as `other => move other` would copy the contents.
+    if !(d is .Items(_) | .Entries { .. }) { return Frame { marks: move marks, leaf: .Some(move d), keys: .None, items: [], next: 0 } }
+    match move d {
+        .Items(items) => Frame { marks: move marks, leaf: .None, keys: .None, items: move items, next: 0 },
+        .Entries { keys, items } => Frame { marks: move marks, leaf: .None, keys: .Some(move keys), items: move items, next: 0 },
+        _ => Frame { marks: move marks, leaf: .None, keys: .None, items: [], next: 0 },
+    }
+}
+
+priv fn close_frame(move f: Frame) -> Data {
+    let Frame { marks, leaf, keys, items, .. } = move f
+    if leaf is .Some(d) { return join_marks(move marks, move d) }
+    let inner: Data = match move keys {
+        .Some(names) => .Entries { keys: move names, items: move items },
+        .None => .Items(move items),
+    }
+    join_marks(move marks, move inner)
+}
+
+/// The step from a value to the value at the place `i` in it.
+priv fn step_at(ty: Type, f: Frame, i: u64) -> PathStep {
+    if ty is .Object { names, .. } { return .Attribute(names[i].clone()) }
+    if f.keys is .Some(keys) { return .Index(normal_string(keys[i])) }
+    .Index(Value.number(Number.from_u64(i)))
+}
+
+/// Applies `rule` to the marks of one value.
+priv fn rewrite_own(own: Marks, path: Path, mut top: Marks, rule: |str, Path| -> MarkAction) -> Marks {
+    let out = Marks.new()
+    for mark in own.names {
+        match rule(mark, path) {
+            .Keep => out.insert(mark),
+            .Drop => (),
+            .Expand => {
+                out.insert(mark)
+                top.insert(mark)
+            },
+            .Replace(other) => out.insert(other),
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct OpenType { ty: Option<view Type> }
+
+/// Calls `rule` for each mark of the value and of the values in it, with the
+/// path of the value that has the mark, and does what the rule says. A value
+/// comes before the values in it, and the marks of one value come in the order
+/// of their bytes. The rule does not see the marks that this function adds.
+pub fn Value.rewrite_marks(move v: Value, rule: |str, Path| -> MarkAction) -> Value {
+    if !v.contains_marks() { return v }
+    let Value { ty, data } = move v
+    let top = Marks.new()
+    let path = Path.new()
+    let (own, inner) = split_marks(move data)
+    let frames: Vec<Frame> = [open_frame(rewrite_own(own, path, mut top, rule), move inner)]
+    let types: Vec<OpenType> = [OpenType { ty: view_type(ty) }]
+    let result: Data = .Null
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let i = frames[last].next
+        if i < frames[last].items.len() {
+            let .Some(open) = types[last].ty else { break }
+            path.steps.push(step_at(open, frames[last], i))
+            types.push(OpenType { ty: type_at(open, i) })
+            let (marks, contents) = split_marks(take_item(mut frames, last, i))
+            frames.push(open_frame(rewrite_own(marks, path, mut top, rule), move contents))
+            continue
+        }
+        let frame = frames.pop() ?? { break }
+        let _ = types.pop() ?? { break }
+        let done = close_frame(move frame)
+        if frames.len() == 0 { result = move done; break }
+        let _ = path.steps.pop() ?? { break }
+        put_item(mut frames, last - 1, move done)
+    }
+    Value { ty: move ty, data: move result }.with_marks(move top)
+}
+
+/// Takes a value out of an open value.
+priv fn take_item(mut frames: Vec<Frame>, at: u64, i: u64) -> Data {
+    let item: Data = .Null
+    std.mem.swap(mut frames[at].items[i], mut item)
+    item
+}
+
+/// Puts back the value that [[take_item]] took last, and goes to the next one.
+priv fn put_item(mut frames: Vec<Frame>, at: u64, move item: Data) {
+    let i = frames[at].next
+    frames[at].items[i] = move item
+    frames[at].next = i + 1
+}
+
+/// Splits the value into the value without any marks at any depth, and all of
+/// those marks.
+pub fn Value.unmark_deep(move v: Value) -> (Value, Marks) {
+    let all = Marks.new()
+    let plain = v.rewrite_marks { mark, _ =>
+        all.insert(mark)
+        MarkAction.Drop
+    }
+    (move plain, move all)
+}
+
+/// Splits the value into the value without any marks at any depth, and the
+/// marks with the paths of the values that had them. A value comes before the
+/// values in it. [[Value.with_marks_at]] puts the marks back.
+pub fn Value.unmark_with_paths(move v: Value) -> (Value, Vec<PathMarks>) {
+    let all: Vec<PathMarks> = []
+    let plain = v.rewrite_marks { mark, path =>
+        // The marks of one value come one after the other.
+        if all.len() == 0 || all[all.len() - 1].path != path { all.push(PathMarks { path: path.clone(), marks: Marks.new() }) }
+        all[all.len() - 1].marks.insert(mark)
+        MarkAction.Drop
+    }
+    (move plain, move all)
+}
+
+/// A path that goes on through the value at the place `child`.
+@derive(Copy)
+priv struct Want { child: u64, path: u64 }
+
+/// Finds the values in an open value that the paths go through. `paths` has
+/// the places in `all` of the paths that go to or through the open value,
+/// which is `depth` steps from the root. Adds the marks for the value itself.
+priv fn follow_paths(mut f: Frame, ty: Option<view Type>, all: [PathMarks], paths: Vec<u64>, depth: u64) -> Vec<Want> {
+    let wants: Vec<Want> = []
+    let found = false
+    for p in paths {
+        let steps = all[p].path.steps()
+        if steps.len() == depth {
+            if !found { f.marks.add(all[p].marks) }
+            found = true
+            continue
+        }
+        let .Some(open) = ty else { continue }
+        if place_in(open, f, steps[depth]) is .Some(child) { wants.push(Want { child, path: p }) }
+    }
+    // The last one goes first, so that `pop` gives the first one.
+    wants.sort_by { a, b => if a.child == b.child { b.path.cmp(a.path) } else { b.child.cmp(a.child) } }
+    wants
+}
+
+/// The place of the value in an open value that a step goes to.
+priv fn place_in(ty: Type, f: Frame, step: PathStep) -> Option<u64> {
+    match step {
+        .Attribute(name) => {
+            let .Object { names, .. } = ty else { return .None }
+            // A null or unknown object has no items.
+            let i = find_name(names, name) ?? { return .None }
+            if i < f.items.len() { .Some(i) } else { .None }
+        },
+        .Index(key) => {
+            if f.keys is .Some(keys) {
+                let name = key.as_str() ?? { return .None }
+                return find_normal_name(keys, name)
+            }
+            if !(ty is .List(_) | .Tuple(_)) || key.is_marked() || !key.is_known() { return .None }
+            let i = key_index(key.as_view()) ?? { return .None }
+            if i < f.items.len() { .Some(i) } else { .None }
+        },
+    }
+}
+
+/// The value with marks added at paths. If a path is in the list more than
+/// once, only the first one counts, as in Go. A path that does not go to a
+/// value in this value adds nothing.
+pub fn Value.with_marks_at(move v: Value, all: [PathMarks]) -> Value {
+    if all.len() == 0 { return v }
+    let Value { ty, data } = move v
+    let (own, inner) = split_marks(move data)
+    let types: Vec<OpenType> = [OpenType { ty: view_type(ty) }]
+    let frames: Vec<Frame> = []
+    let wants: Vec<Vec<Want>> = []
+    let first = open_frame(move own, move inner)
+    let every: Vec<u64> = []
+    for p in 0..all.len() { every.push(p) }
+    wants.push(follow_paths(mut first, types[0].ty, all, every, 0))
+    frames.push(move first)
+    let result: Data = .Null
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        if wants[last].try_pop() is .Some(want) {
+            let paths: Vec<u64> = [want.path]
+            while wants[last].len() > 0 && wants[last][wants[last].len() - 1].child == want.child {
+                let other = wants[last].pop() ?? { break }
+                paths.push(other.path)
+            }
+            let child_type: Option<view Type> = match types[last].ty { .Some(open) => type_at(open, want.child), .None => .None }
+            types.push(OpenType { ty: child_type })
+            frames[last].next = want.child
+            let (marks, contents) = split_marks(take_item(mut frames, last, want.child))
+            let frame = open_frame(move marks, move contents)
+            wants.push(follow_paths(mut frame, child_type, all, paths, frames.len()))
+            frames.push(move frame)
+            continue
+        }
+        let frame = frames.pop() ?? { break }
+        let _ = types.pop() ?? { break }
+        let _ = wants.pop() ?? { break }
+        let done = close_frame(move frame)
+        if frames.len() == 0 { result = move done; break }
+        put_item(mut frames, last - 1, move done)
+    }
+    Value { ty: move ty, data: move result }
+}

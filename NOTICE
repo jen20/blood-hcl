@@ -84,7 +84,8 @@ Go text packages (golang.org/x/text, unicode/norm)
   Location: cty/nfc.blood, cty/nfc_tables.blood
   License:  BSD-3-Clause (the notice for Go, above, with "Google Inc." in
             place of "Google LLC")
-  Source:   https://pkg.go.dev/golang.org/x/text (v0.11.0)
+  Source:   https://pkg.go.dev/golang.org/x/text (v0.31.0; v0.11.0, the
+            first source of the tables, gives the same ones)
 
 Unicode Character Database
   Location: cty/nfc_tables.blood, cty/testdata/nfc_conformance.txt,

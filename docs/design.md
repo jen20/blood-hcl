@@ -25,6 +25,8 @@ The repository is a workspace. The compiler is pinned to 0.0.22.
 | `hcl.ext`     | Type expressions, dynamic blocks, `try`, `userfunc`  | `cty`, `hcl`              |
 | `hclfmt`      | The formatting command                               | `hcl`, `hcl.write`        |
 
+These packages are only for tests: `depth` for deep input, `cycles` for functions that call themselves, `fuzz` for changed copies of real files, and `examples` for the code in the README.
+
 Only `hcl.file` and `hclfmt` use the file system. The other packages declare `caps: []` and take bytes. No package uses foreign code. Tests can use `verify`.
 
 ## Decisions
@@ -264,13 +266,13 @@ The license is MPL-2.0, as in `swift-hcl`. A `NOTICE` file carries the notices o
 1. The HCL specsuite.
 2. Tests ported from Swift and Go.
 3. Result files that a small Go program generates. The files are in the repository, so only a new generation needs Go.
-4. Property tests of the parsers.
+4. Property tests of the parsers. The package `fuzz` changes real files at random and gives them to each parser and decoder. A wrong result is, for example, a value that does not come back from its JSON, or an edited file with a syntax error. `blood test` runs some hundred cases of each, and `fuzz/run.sh` runs as many as you want.
 
 Tests run locally for now. GitHub Actions comes later. The README lists each difference from Go when the code for it arrives.
 
 ## Stages
 
-0. A prototype of the function trait and value ownership.
+0. A prototype of the function trait and value ownership. It is no longer in the repository.
 1. The `cty` core with JSON.
 2. `hcl` native syntax, evaluation, and diagnostics.
 3. Typed decoding, `hcl.file`, and HCL JSON syntax.
@@ -280,18 +282,7 @@ Tests run locally for now. GitHub Actions comes later. The README lists each dif
 
 The work happens on `main`, in small commits. The tickets are in `.scratch/blood-hcl/issues`. A ticket can start when all the tickets that block it are done.
 
-## Results of stage 0
-
-The code is in `prototype/stage0`. It is not part of the library, and stage 2 replaces it.
-
-- A caller wrapped a function set and added a function to it.
-- A function with a body written as an HCL expression used the same trait. It called another such function and a wrapped function.
-- A child context borrowed its parent.
-- A read of one field made 16 memory allocations at most, for a variable that holds a list of 100,000 strings.
-- A function that calls itself gave an error.
-- Parsing, evaluation, copy, comparison, and release worked on 1,000,000 levels with a 128 KiB stack. So did the release of a partial tree after a syntax error. `prototype/stage0/depth.sh` repeats this test.
-
-An earlier version of the prototype was recursive. Its parser overflowed a 512 KiB stack at about 53 levels of brackets.
+## Limits of the compiler
 
 Blood 0.0.22 has two limits that affect this design:
 

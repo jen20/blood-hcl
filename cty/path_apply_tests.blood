@@ -1,0 +1,86 @@
+namespace cty
+
+/// The kind of error that a message of go-cty stands for.
+priv fn error_named(message: str) -> Option<Error> {
+    if message.contains(" null value") { return .Some(.Null) }
+    if message.contains("does not") || message.contains("no attribute") { return .Some(.NoSuchElement) }
+    if message.contains("not a") || message.contains("not number") { return .Some(.WrongType) }
+    .None
+}
+
+/// Whether the error is the one of go-cty, which panics only for a null key.
+priv fn is_go_error(e: StepError, want: str) -> bool {
+    if want == "panic" { return e.error == .Null }
+    let step = e.step
+    want.starts_with("at step $step: ") && error_named(want) == .Some(e.error)
+}
+
+/// The value with the marks that the steps to it collect.
+priv fn end_text(v: ValueView, move marks: Marks) -> str fails { TooManyDigits, Error } { program_for(v.to_value().with_marks(move marks).as_view())? }
+
+/// Compares every row of one kind in walk.tsv with the result from go-cty.
+/// tools/fixtures/walk.go describes them.
+priv fn compare_applied(kind: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, NotANumber, Error, ElementsError, TooManyDigits } {
+    let text = std.sys.Fs.read_text("cty/testdata/walk.tsv")?
+    let rows: u64 = 0
+    let wrong: u64 = 0
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f[0] != kind { continue }
+        // Go panics, because a tuple does not have one type for its elements.
+        if f[3] == "panic" && f[2].contains("unknown") { continue }
+        rows = rows + 1
+        let v = value_of_program(f[1])?
+        let p = path_named(f[2].clone())?
+        let marks = Marks.new()
+        let good = if kind == "apply" {
+            try { end_text(p.apply(v.as_view(), mut marks)?, marks.clone())? == f[3] } catch { StepError { step, error } => is_go_error(StepError { step, error }, f[3]), _ => ? }
+        } else {
+            let last = match p.last_step() { .Some(step) => path_text(Path { steps: [step.to_owned()] })?, .None => "none" }
+            try { "${end_text(p.apply_before_last(v.as_view(), mut marks)?, marks.clone())?}|$last" == f[3] } catch { StepError { step, error } => is_go_error(StepError { step, error }, f[3]), _ => ? }
+        }
+        if !good {
+            wrong = wrong + 1
+            if wrong <= 5 { dbg("wrong: $line") }
+        }
+    }
+    assert wrong == 0
+    assert rows >= least
+}
+
+test "paths match go-cty: apply" { provide { std.sys.Host } { compare_applied("apply", 2000)? } }
+test "paths match go-cty: apply all steps but the last" { provide { std.sys.Host } { compare_applied("last", 2000)? } }
+
+// Go panics here.
+test "an unknown index into a tuple gives an unknown value of any type" {
+    let v = Value.tuple([Value.bool(true), Value.string("a")]).with_mark("a")
+    let marks = Marks.new()
+    let p = Path.new().index(Value.unknown(.Number).with_mark("b"))
+    let got = p.apply(v.as_view(), mut marks)?
+    assert got.to_value() == Value.unknown(.Dynamic)
+    assert marks == Marks.of(["a", "b"])
+}
+
+test "a failed step adds no marks" {
+    let v = Value.list([Value.bool(true)])?.with_mark("a")
+    let marks = Marks.of(["before"])
+    let p = Path.new().index(Value.number(Number.from_i64(0))).attribute("x")
+    assert (try p.apply(v.as_view(), mut marks)) is .Err(_)
+    assert marks == Marks.of(["before"])
+}
+
+test "one step applies to a value" {
+    let v = Value.object([("x", Value.string("a").with_mark("inner"))]).with_mark("outer")
+    let marks = Marks.new()
+    let p = Path.new().attribute("x")
+    let got = p.steps()[0].apply(v.as_view(), mut marks)?
+    assert got.to_value() == Value.string("a").with_mark("inner")
+    assert marks == Marks.of(["outer"])
+}
+
+test "a path has the prefixes that it starts with" {
+    let one = Path.new().attribute("a")
+    let two = one.clone().index(Value.string("b"))
+    assert two.has_prefix(Path.new()) && two.has_prefix(one) && two.has_prefix(two)
+    assert !one.has_prefix(two) && !two.has_prefix(Path.new().attribute("b")) && !two.has_prefix(Path.new().index(Value.string("a")))
+}

@@ -135,13 +135,19 @@ A function in a configuration does not call the evaluator. It gives back a value
 
 A struct that contains itself is a special case for `@derive(hcl.Decode)`. Stage 3 must find a way to decode it without recursion. If there is none, the derive refuses such a type at compile time.
 
-The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. Stage 4 must make sure that `regex` accepts deeply nested patterns safely.
+The rule also covers dependencies. The tree decoder of `msgpack` is recursive, so `cty.msgpack` uses its streaming reader. The parser of `regex` is recursive too, but it refuses groups that nest more than about 30 deep. `cty.stdlib` reads each pattern itself without recursion, and gives `regex` a pattern without the groups that change nothing.
 
 Each stage adds a test that runs its operations on input with 1,000,000 levels and a 512 KiB stack. The compiler itself needs more stack than that, so these tests are not `test` blocks. They are the programs in `depth`, and `depth/run.sh` builds and runs them. Each area has its own file.
 
 ### Text
 
 `cty` contains generated tables for NFC (the standard composed form of Unicode text). The tables have the Unicode version of the Go package that `go-cty` uses, which is 15.0.0. As in that package, a sequence of more than 30 combining characters gets a `U+034F` after each 30. `cty` also has tables of Unicode 17.0.0 for grapheme clusters, the characters that a reader sees. `hcl` uses them to count the characters in a column, and has the identifier tables of Go HCL. The text of a string in a set uses a table of the characters that Go prints without an escape, also from Unicode 17.0.0. `cty.stdlib` has tables for upper, lower and title case, from Unicode 17.0.0 too. The standard library of Blood has a different version of Unicode from Go. Invalid UTF-8 in a string becomes `U+FFFD`, because a Blood `str` holds valid UTF-8. Go keeps the raw bytes.
+
+### Regular expressions
+
+The syntax of `regex` is not that of Go. For example, `\d` matches all digits of Unicode, and `[a&&b]` is the intersection of two sets. Other patterns are valid in only one of the two. A wrong match without an error is the worst result, so `cty.stdlib` does not pass a pattern on. It parses the pattern as Go does, with the flags, the classes and the errors of Go. Then it writes a new pattern from a few simple parts: characters, sets as ranges, groups, `|`, repeats and tests for a place. The classes come from tables of Unicode 17.0.0.
+
+The two packages also treat one kind of repeat in different ways: `x*`, if `x` can match without a character. [pattern.blood](../cty/stdlib/pattern.blood) explains how the new pattern gives the result of Go.
 
 ### Editing
 

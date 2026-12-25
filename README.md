@@ -2,7 +2,7 @@
 
 `blood-hcl` is an implementation in Blood of the [HashiCorp Configuration Language](https://github.com/hashicorp/hcl) (HCL) and of [cty](https://github.com/zclconf/go-cty), the type system that HCL uses.
 
-The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV and JSON, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for` and splats. It cannot read strings and function calls in expressions yet. See [the design](docs/design.md) for the plan.
+The work is at an early stage. Only the strings, numbers, bools, lists, maps, sets, objects, tuples, marks, refinements, operations, conversions, walks, functions, capsules, JSON and MessagePack encoding of `cty` exist. The package `cty.stdlib` has the functions on strings, numbers, bools, bytes, collections and sets, the functions for formats, dates, CSV, JSON and regular expressions, and the conversions. The `hcl` package reads attributes and blocks, and evaluates expressions with variables, attributes, indexes, operators, conditionals, tuples, objects, `for` and splats. It cannot read strings and function calls in expressions yet. See [the design](docs/design.md) for the plan.
 
 `blood-hcl` is an independent project, not affiliated with or endorsed by HashiCorp or IBM.
 
@@ -157,6 +157,15 @@ The work is at an early stage. Only the strings, numbers, bools, lists, maps, se
 - A null, unknown or empty value of an object type with optional attributes has the type without them. In Go, the type of the value still has them.
 - The type of an empty tuple in a dynamic value is always `["tuple",[]]`. Go writes `["tuple",null]` if the Go slice of the types is `nil`. Both forms can be read.
 - In the path of an error of `encode`, the key of a step into a set is an unknown value of the dynamic type. In Go, it is the element.
+
+### Regular expressions
+
+- The functions `regex`, `regexall` and `regexreplace` of `cty.stdlib` accept the syntax of the Go package `regexp`, and find the same matches. The Blood package `regex` does the search, but it has a different syntax. So `cty.stdlib` first translates each pattern.
+- Groups can nest only about 30 deep, and Go accepts 1000 levels. A deeper pattern gives an error. Only these groups count: a group that captures, a group with a `|` in it, and a group of several items before a repeat. A repeat without an end, such as `*`, can count twice if the item before it can match an empty string.
+- A pattern has limits for its size, and a larger pattern gives an error. The translated pattern can have 1,048,576 bytes, 16,384 groups that capture and 16,384 different sets of characters. It can be longer than the original, because `\d` becomes `[0-9]`, and `\pL` becomes a list of about 700 ranges.
+- Go also refuses some patterns that are very large or deep, although the search itself does not need this limit. An example is `a` with 1,000 repeats of `(?i){1}` after it. Some of these patterns work here.
+- Classes such as `\p{Greek}`, and letters without case, always follow Unicode 17.0.0. Go does the same if the compiler is Go 1.27 or later. An older compiler has an older version of Unicode, and does not know names such as `\p{Letter}`.
+- One search takes a time in proportion to the length of the text. As in Go, a search for all matches can take longer for a pattern such as `.*x|a`, because each match can read the rest of the text again.
 
 ### Native syntax
 

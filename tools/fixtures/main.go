@@ -49,6 +49,9 @@ func main() {
 		if err := printTables(filepath.Join(dir, "..", "print_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
+		if err := regexTables(filepath.Join(dir, "..", "stdlib", "regex_tables.blood")); err != nil {
+			log.Fatal(err)
+		}
 		if err := caseTables(filepath.Join(dir, "..", "stdlib", "case_tables.blood")); err != nil {
 			log.Fatal(err)
 		}
@@ -72,10 +75,12 @@ func main() {
 		"sets.tsv":           sets,
 		"walk.tsv":           walks,
 
+		// The areas of the standard library have a directory of their own.
 		"../stdlib/testdata/collections.tsv": collections,
 		"../stdlib/testdata/dates.tsv":       dates,
 		"../stdlib/testdata/encodings.tsv":   encodings,
 		"../stdlib/testdata/format.tsv":      textFormats,
+		"../stdlib/testdata/regex.tsv":       regexes,
 		"../stdlib/testdata/scalar.tsv":      stdlibScalar,
 	} {
 		if *only != "" && *only != filepath.Base(name) {

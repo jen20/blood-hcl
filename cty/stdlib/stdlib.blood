@@ -18,5 +18,6 @@ impl cty.FunctionSet for Stdlib {
         FormatFunctions.list(FormatFunctions {}, mut l)
         DateFunctions.list(DateFunctions {}, mut l)
         EncodingFunctions.list(EncodingFunctions {}, mut l)
+        RegexFunctions.list(RegexFunctions {}, mut l)
     }
 }

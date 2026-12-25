@@ -57,10 +57,11 @@ priv fn apply_object(mut ev: Evaluator, e: Expression, scope: Scope, items: [u64
         match move name_from(move key, false, mut marks) {
             .Name(name) => attributes.push((move name, move value)),
             .Unknown => known = false,
-            .Bad { problem, is_null } => {
+            bad => {
                 known = false
                 // As in Go, the subject for a null key is the value.
-                let subject = e.nodes[items[if is_null { 2 * i + 1 } else { 2 * i }]].span
+                let subject = e.nodes[items[if bad is .Null { 2 * i + 1 } else { 2 * i }]].span
+                let problem = key_problem(mut ev, e, scope, items[2 * i], bad)
                 let own = problem_about(mut ev, e, scope, items[2 * i], move problem, subject, .None)
                 problems = join_problems(mut ev.problems, problems, own)
             },
@@ -71,16 +72,23 @@ priv fn apply_object(mut ev: Evaluator, e: Expression, scope: Scope, items: [u64
 }
 
 /// What the value of a key gives.
-priv enum KeyName { Name(str), Unknown, Bad { problem: Problem, is_null: bool } }
+priv enum KeyName { Name(str), Unknown, Null, WrongType(cty.PathError) }
+
+/// What is wrong with the key at a node.
+priv fn key_problem(mut ev: Evaluator, e: Expression, scope: Scope, node: u64, bad: KeyName) -> Problem {
+    let .WrongType(err) = bad else { return Problem { summary: "Null value as key", detail: "The key of an attribute cannot be null." } }
+    let reason = shown_reason(reveal(mut ev, e, scope, [node]), err, .String)
+    Problem { summary: "Incorrect key type", detail: "This value cannot be the key of an attribute: $reason." }
+}
 
 /// Converts the value of a key to a name, and adds its marks to `marks`.
 /// As in Go, an unknown value of a wrong type is not an error if `lenient`.
 priv fn name_from(move key: cty.Value, lenient: bool, mut marks: cty.Marks) -> KeyName from {} {
-    if key.is_null() { return .Bad { problem: Problem { summary: "Null value as key", detail: "The key of an attribute cannot be null." }, is_null: true } }
+    if key.is_null() { return .Null }
     let (bare, own) = key.unmark()
     marks.add(own)
     if lenient && !bare.is_known() { return .Unknown }
-    let name = bare.convert(.String) catch { err => { return .Bad { problem: Problem { summary: "Incorrect key type", detail: "This value cannot be the key of an attribute: $err." }, is_null: false } } }
+    let name = bare.convert(.String) catch { err => { return .WrongType(err) } }
     if !name.is_known() { return .Unknown }
     .Name((name.as_str() ?? "").to_owned())
 }

@@ -194,3 +194,16 @@ test "a change to the marks of one element does not copy the others" {
     assert changed.attribute("list", mut marks)?.index(index, mut marks)?.marks() == Marks.of(["c"])
     assert marks == Marks.of(["a", "b"])
 }
+
+test "a search for marks ends with its budget" {
+    let v = Value.tuple([Value.bool(true), Value.list([Value.bool(true).with_mark("a")])?])
+    let budget: u64 = 10
+    assert v.as_view().contains_marks_within(mut budget) && budget < 10
+    let plain = Value.tuple([Value.bool(true), Value.bool(false)])
+    budget = 3
+    assert !plain.as_view().contains_marks_within(mut budget) && budget == 0
+    // Nothing is known after the end of the budget.
+    assert plain.as_view().contains_marks_within(mut budget)
+    budget = 2
+    assert plain.as_view().contains_marks_within(mut budget)
+}

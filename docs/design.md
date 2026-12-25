@@ -115,6 +115,8 @@ A `for` expression does not make a child context for each element, because a con
 
 A mark can mean that a value is a secret. A loop and a function take the marks off the collection or the arguments, so the variables that they add no longer have them. The `Scope` therefore knows which variables are hidden, and a diagnostic says only that they are marked. All variables that are added in a hidden loop or body are hidden too, because an expression such as `[x]` gives the element again. A search for the variables that a collection uses would miss such cases or need much time.
 
+The text of an error can have contents of a value too: a name from a marked key, or an argument that a function quotes. The type of a value can keep such a name after the marks are gone. Only `hcl/secrets.blood` makes text of such errors and names. It looks at the variables that the expression uses, and not at the values, which can be gone. A new diagnostic about a value must use these functions, and a test looks for text of errors in the other files.
+
 In Go, the element of a splat is in the syntax tree, and the evaluation changes it. Here, the syntax tree has a node that stands for the element, and the evaluator keeps the value.
 
 ### Bodies

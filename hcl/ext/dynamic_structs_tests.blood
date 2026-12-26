@@ -90,3 +90,169 @@ test "kept bodies and expressions decode with the same reading" {
     }
     assert found == ["81 n:80 s:x n:85 (2) [1] <port,rule>", "444 n:443 s:x n:448 (2) [1] <port,rule>"]
 }
+
+@derive(hcl.Decode)
+priv struct LateRule { @hcl.Decode(label) name: str, @hcl.Decode(remain) rest: hcl.KeptBody }
+
+@derive(hcl.Decode)
+priv struct LateRules { @hcl.Decode(block, name: "rule") all: Vec<LateRule> }
+
+@derive(hcl.Decode, Copy)
+priv struct Ports { from: u16, to: u16 }
+
+// This is the example in the documentation of [[hcl.decode_in]].
+test "a kept body decodes later to another struct" {
+    let ctx = context_with([("ports", "n:80 n:443 [2]")])?
+    let body = expand(parsed(rule_of("ports", "  from = rule.value\n  to = rule.value + 1"))?)
+    let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+    let hcl.DecodedStruct { value, kept, .. } = hcl.decode_in<LateRules, Expanded<hcl.Body, AnyCollection>, hcl.NoFunctions>(move body, mut reading)
+    let rules = value ?? { assert false; return }
+    let found: Vec<str> = []
+    for rule in rules.all {
+        let rest = kept.take(rule.rest) ?? { continue }
+        let ports: Ports = hcl.decode_in<Ports, Expanded<hcl.Body, AnyCollection>, hcl.NoFunctions>(move rest, mut reading).get()?
+        found.push("${rule.name} ${ports.from} ${ports.to}")
+    }
+    assert found == ["r-0 80 81", "r-1 443 444"]
+}
+
+priv fn dynamic_tuple(c: str) -> str { "dynamic \"t\" {\n for_each = $c\n content {\n  x = t.value\n }\n}\n" }
+
+/// Keeps `x` of the first block from one reading, and evaluates it in another.
+priv fn in_other_reading(a: hcl.EvalContext, b: hcl.EvalContext) -> Vec<str> from {} fails { hcl.Diagnostics } {
+    let schema = hcl.BodySchema { attributes: [hcl.AttributeSchema { name: "x", required: false }], blocks: [hcl.BlockSchema { type_name: "t", label_names: [] }] }
+    let first = hcl.Reading.new(a, hcl.NoFunctions {})
+    let second = hcl.Reading.new(b, hcl.NoFunctions {})
+    let kept: Vec<hcl.Attribute> = []
+    let hcl.Content { blocks, .. } = first.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(expand(parsed(dynamic_tuple("c"))?), schema).get()?
+    for block in move blocks {
+        let hcl.Block { body, .. } = move block
+        let hcl.Content { attributes, .. } = first.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(move body, schema).get()?
+        for x in move attributes { kept.push(x) }
+    }
+    let _ = second.content<hcl.NoFunctions, Expanded<hcl.Body, AnyCollection>>(expand(parsed(dynamic_tuple("c"))?), schema)
+    if kept[0].value(first.context()).diagnostics.has_errors() { return ["an error with the own reading"] }
+    [d.summary.clone() for d in kept[0].value(second.context()).diagnostics.items]
+}
+
+priv fn door(id: u64) -> hcl.EvalContext from {} {
+    let variables: Map<str, cty.Value> = .new()
+    variables.insert("c", cty.Value.tuple([cty.Value.capsule("door", id)]))
+    hcl.EvalContext.of(move variables)
+}
+
+test "a kept expression never gets the iterator of another reading" {
+    for (a, b) in [
+        ("n:1 [1]", "n:2 [1]"), ("n:0.12345678901 [1]", "n:0.12345678902 [1]"), ("n:1 mark/secret [1]", "n:1 [1]"), ("n:1 mark/a [1]", "n:1 mark/b [1]"), ("string null [1]", "number null [1]"),
+        ("string unknown [1]", "number unknown [1]"), ("n:1 <a>", "n:1 {a}"), ("s:q <k> [1]", "s:q {k} [1]"), ("s:q s:w [2]", "s:q s:v [2]"),
+    ] {
+        let found = in_other_reading(context_with([("c", a.clone())])?, context_with([("c", b.clone())])?)?
+        // The key of an attribute and of an element of a map are the same.
+        assert "$a $b $found" == (if a == "n:1 <a>" { "$a $b []" } else if a == "s:q s:w [2]" { "$a $b []" } else { "$a $b [Missing iterators]" })
+    }
+    assert in_other_reading(door(1), door(2))? == ["Missing iterators"]
+    assert in_other_reading(door(1), door(1))? == []
+}
+
+test "an expansion of an expansion is the same as one" {
+    let ctx = context_with([("open", "s:zebra s:zebra [2]"), ("secret", "s:zebra s:zebra [2] mark/m"), ("unknown", "string list unknown mark/m")])?
+    let maps = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))
+    let lists = hcl.Spec.block_list("m", hcl.BlockCount {}, hcl.Spec.attribute("n", .String))
+    for c in ["open", "secret", "unknown", "[1]"] {
+        let labeled = "dynamic \"m\" {\n for_each = $c\n labels = [m.value]\n content {\n }\n}\n"
+        let plain = "dynamic \"m\" {\n for_each = $c\n content {\n  n = m.value\n }\n}\n"
+        for (spec, text) in [(maps.clone(), labeled), (lists.clone(), plain)] {
+            let once = spec.decode(expand(parsed(text)?), ctx)
+            let twice = spec.decode(expand(expand(parsed(text)?)), ctx)
+            let parts: Vec<Expanded<hcl.Body, AnyCollection>> = [expand(parsed(text)?)]
+            let merged = spec.decode(expand(hcl.Merged.new(move parts)), ctx)
+            assert program_for(twice.value.as_view())? == program_for(once.value.as_view())? && all_messages(twice.diagnostics) == all_messages(once.diagnostics)
+            assert program_for(merged.value.as_view())? == program_for(once.value.as_view())? && all_messages(merged.diagnostics) == all_messages(once.diagnostics)
+            if c != "open" { assert !std.text.join(all_messages(twice.diagnostics), " ").contains("zebra") }
+        }
+    }
+    // A struct finds the marks and the unknown contents of the inner body.
+    for c in ["secret", "unknown"] {
+        let text = "dynamic \"rule\" {\n for_each = $c\n labels = [\"a\"]\n content {\n }\n}\n"
+        assert all_messages(hcl.decode<Rules, Expanded<Expanded<hcl.Body, AnyCollection>, AnyCollection>>(expand(expand(parsed(text)?)), ctx).diagnostics)[0].contains("Unsuitable body")
+    }
+}
+
+test "a dynamic block can make dynamic blocks for the next expansion" {
+    let ctx = context_with([("open", "s:zebra s:zebra [2]"), ("secret", "s:zebra s:zebra [2] mark/m")])?
+    let list = hcl.Spec.block_list("t", hcl.BlockCount {}, hcl.Spec.attribute("x", .Dynamic))
+    let text = "dynamic \"dynamic\" {\n for_each = [\"t\"]\n iterator = outer\n labels = [outer.value]\n content {\n  for_each = [outer.key, 5]\n  content {\n   x = \"$${outer.value} $${t.key} $${t.value}\"\n  }\n }\n}\n"
+    let found = list.decode(expand(expand(parsed(text)?)), ctx)
+    assert "${program_for(found.value.as_view())?} ${all_messages(found.diagnostics)}" == "x:7420302030 x:7420312035 [2] []"
+    // The content of the inner expansion had marks, so no message has it.
+    let hidden = "dynamic \"dynamic\" {\n for_each = secret\n iterator = outer\n labels = [\"m\"]\n content {\n  for_each = [1]\n  labels = [outer.value]\n  content {\n  }\n }\n}\n"
+    let maps = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))
+    let d = maps.decode(expand(expand(parsed(hidden)?)), ctx).diagnostics
+    assert d.has_errors() && !std.text.join(all_messages(d), " ").contains("zebra")
+    let through = hidden.replace("[1]", "[outer.value]").replace("[outer.value]\n  content", "[m.value]\n  content")
+    let e = maps.decode(expand(expand(parsed(through)?)), ctx).diagnostics
+    assert e.has_errors() && !std.text.join(all_messages(e), " ").contains("zebra")
+    // Here the label has no marks, because they are only on the block around it.
+    let deep = "dynamic \"w\" {\n for_each = secret\n iterator = outer\n content {\n  dynamic \"dynamic\" {\n   for_each = [\"m\"]\n   labels = [\"m\"]\n   content {\n    for_each = [1, 2]\n    labels = [outer.value]\n    content {\n    }\n   }\n  }\n }\n}\n"
+    let around = hcl.Spec.block_list("w", hcl.BlockCount {}, maps.clone())
+    for text in [deep.clone(), deep.replace("[1, 2]", "[outer.value, outer.value]").replace("labels = [outer.value]", "labels = [m.value]")] {
+        let f = around.decode(expand(expand(parsed(text)?)), ctx).diagnostics
+        assert all_messages(f)[0].contains("Duplicate m block") && !std.text.join(all_messages(f), " ").contains("zebra")
+    }
+}
+
+/// A body of an application that has marks and hides its labels.
+priv struct SecretBody { inner: hcl.Body }
+
+priv fn secret_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<SecretBody> from {} {
+    let hcl.Content { attributes, blocks } = move c
+    let out: Vec<hcl.Block<SecretBody>> = []
+    for block in move blocks {
+        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+        out.push(hcl.Block { type_name, labels, body: SecretBody { inner: body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+    }
+    hcl.Content { attributes, blocks: out }
+}
+
+impl hcl.AnyBody for SecretBody {
+    fn content(move b: SecretBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Content<SecretBody>> {
+        let hcl.Outcome { value, diagnostics } = hcl.AnyBody.content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: secret_content(move value), diagnostics }
+    }
+    fn partial_content(move b: SecretBody, schema: hcl.BodySchema) -> hcl.Outcome<hcl.Partial<SecretBody>> {
+        let hcl.Outcome { value: hcl.Partial { content, rest }, diagnostics } = hcl.AnyBody.partial_content<hcl.Body>(move b.inner, schema)
+        hcl.Outcome { value: hcl.Partial { content: secret_content(move content), rest: SecretBody { inner: move rest } }, diagnostics }
+    }
+    fn just_attributes(move b: SecretBody) -> hcl.Outcome<Vec<hcl.Attribute>> { hcl.AnyBody.just_attributes<hcl.Body>(move b.inner) }
+    fn missing_item_range(b: SecretBody) -> Option<hcl.Range> { b.inner.missing_item_range() }
+    fn is_unknown(_b: SecretBody) -> bool { true }
+    fn value_marks(_b: SecretBody) -> cty.Marks { cty.Marks.of(["told"]) }
+    fn hides_labels(_b: SecretBody) -> bool { true }
+}
+
+/// What a body tells about itself.
+priv fn told_by<B: hcl.AnyBody>(b: B) -> str from {} { "${hcl.AnyBody.is_unknown<B>(b)} ${hcl.AnyBody.hides_labels<B>(b)} ${std.text.join(hcl.AnyBody.value_marks<B>(b).names().to_vec(), ",")} ${hcl.AnyBody.missing_item_range<B>(b).is_some()}" }
+
+test "each body around another one tells what that one tells" {
+    let text = "m \"zebra\" {\n}\nm \"zebra\" {\n}\n"
+    let body = SecretBody { inner: parsed(text)? }
+    let told = told_by<SecretBody>(body)
+    assert told == "true true told true"
+    assert told_by<Expanded<SecretBody, AnyCollection>>(expand(body.clone())) == told
+    assert told_by<Reported<SecretBody>>(Reported.new(body.clone())) == told
+    assert told_by<Transformed<SecretBody, Unchanged>>(transform_bodies(body.clone(), Unchanged {})) == told
+    let parts: Vec<SecretBody> = [body.clone()]
+    assert told_by<hcl.Merged<SecretBody>>(hcl.Merged.new(move parts)) == told
+    // The rest of a partial read tells it too.
+    let none = hcl.BodySchema { attributes: [], blocks: [] }
+    let hcl.Outcome { value: hcl.Partial { rest, .. }, .. } = hcl.AnyBody.partial_content<Expanded<SecretBody, AnyCollection>>(expand(body.clone()), none)
+    assert told_by<Expanded<SecretBody, AnyCollection>>(rest) == told
+    let maps = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))
+    let d = maps.decode(expand(move body), hcl.EvalContext.new()).diagnostics
+    assert !std.text.join(all_messages(d), " ").contains("zebra")
+}
+
+@derive(Copy)
+priv struct Unchanged { unused: u8 = 0 }
+
+impl BodyTransformer<SecretBody> for Unchanged { fn transform(_t: Unchanged, move body: SecretBody) -> SecretBody { body } }

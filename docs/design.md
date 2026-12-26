@@ -135,7 +135,9 @@ A dynamic block needs the value of its collection before the body can give its b
 
 The iterators of dynamic blocks are in one table, `Iterators`, which the `Reading` owns. Each one knows the one around it. When a body gives an attribute, the table finds the iterators that the expression uses, and puts only their places into the expression. So a body with 1,000,000 levels has no copies of the scopes, and the evaluator finds an iterator without a search. The table remembers the place of the last search. The decoder reads a body and all the bodies in it before the next one, so the way from one place to the next is short.
 
-A caller can keep a body or an expression, and use it after the read. It is of use only with the table that gave it. So each scope has a number from the contents of its iterators, and a table finds out if a scope is from another one. An evaluation with the wrong table gives an error, and does not use the wrong iterator. `decode_in` and `Spec.decode_in` take the `Reading` of the caller, so that a later decode has the table.
+A caller can keep a body or an expression, and use it after the read. It is of use only with the table that gave it. So each scope has a digest of its iterators and of those around it, and a table finds out if a scope is from another one. `Value.digest` covers the type, the marks and all of the contents with 256 bits of BLAKE3. An evaluation with the wrong table gives an error, and does not use the wrong iterator.
+
+The table cannot compare the contents themselves. A kept body needs all iterators around it, and a copy of them in each body takes a time that is quadratic in the depth. A number for each `Reading` is not possible either: Blood 0.0.22 has no global counter and no hidden reference counts, a memory address can come again, and random bytes need the service `std.sys.Random` in each decode. `decode_in` and `Spec.decode_in` take the `Reading` of the caller, so that a later decode has the table.
 
 ### JSON syntax
 

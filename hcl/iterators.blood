@@ -26,9 +26,10 @@ priv struct IteratorEntry {
     /// The variable with the same name that this one hides, or 0.
     before: u64,
     secrecy: IteratorSecrecy,
-    /// A number from the contents of this entry and of those around it. A scope has
-    /// it too, so the table finds out if a scope is from another table.
-    check: u64,
+    /// A digest of this entry and of those around it: their names, rules and
+    /// values. A scope has it too, so the table finds out if a scope is from another
+    /// table with other contents.
+    check: [u8; 32],
     /// Whether the scope around it was from another table.
     lost: bool,
 }
@@ -50,10 +51,10 @@ pub enum IteratorSecrecy {
 /// It is of use only with the table that gave it. With another one, expressions in
 /// it give an error.
 @derive(Copy, Eq)
-pub struct IteratorScope { priv id: u64, priv check: u64 }
+pub struct IteratorScope { priv id: u64, priv check: [u8; 32] }
 
 /// The place without such variables.
-pub fn IteratorScope.none() -> IteratorScope { IteratorScope { id: 0, check: 0 } }
+pub fn IteratorScope.none() -> IteratorScope { IteratorScope { id: 0, check: [0u8; 32] } }
 
 pub fn IteratorScope.is_none(s: IteratorScope) -> bool { s.id == 0 }
 
@@ -70,7 +71,7 @@ priv struct Placement {
     lost: bool,
 }
 
-priv struct IteratorUse { name: str, id: u64, check: u64 }
+priv struct IteratorUse { name: str, id: u64, check: [u8; 32] }
 
 /// A table without variables. A [[Reading]] makes its own.
 pub fn Iterators.new() -> Iterators { Iterators { entries: [], current: 0, latest: .new() } }
@@ -112,9 +113,13 @@ pub fn Iterators.add(mut t: Iterators, around: IteratorScope, name: str, move va
     go_to(mut t, around)
     let depth = depth_of(t, t.current) + 1
     let before = t.latest.lookup_str(name) ?? 0
-    let above: u64 = if t.current == 0 { 0 } else { t.entries[t.current - 1].check }
-    let kind: u64 = match secrecy { .Open => 0, .Names => 1, .Hidden => 2 }
-    let check = (std.hash.crc32("$above:$kind:$name").to_u64() << 32) ^ value.fingerprint()
+    let h = std.hash.Blake3.new()
+    // All parts before the name have a fixed length.
+    h.update(if t.current == 0 { [0u8; 32] } else { t.entries[t.current - 1].check })
+    h.update([match secrecy { .Open => 0u8, .Names => 1u8, .Hidden => 2u8 }])
+    h.update(value.digest())
+    h.update(name)
+    let check = h.finish()
     let lost = is_lost_scope(t, around)
     t.entries.push(IteratorEntry { around: t.current, depth, name: name.clone(), value, before, secrecy, check, lost })
     IteratorScope { id: t.entries.len(), check }
@@ -139,7 +144,8 @@ pub fn Iterators.secrecy(t: Iterators, scope: IteratorScope) -> IteratorSecrecy 
 /// Puts an expression into a scope. An evaluation then finds the variables
 /// there, if its context comes from the same [[Reading]], and adds the marks to
 /// the value. [[Expression.variables]] no longer gives the variables of the
-/// scope.
+/// scope. If the expression is in a scope already, it keeps the variables and marks
+/// from there, and they hide those of this scope.
 pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expression, marks: cty.Marks) -> Expression {
     if scope.id == 0 && marks.is_empty() { return e }
     go_to(mut t, scope)
@@ -151,6 +157,20 @@ pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expressio
     }
     let uses: Vec<IteratorUse> = []
     let secrecy: IteratorSecrecy = .Open
+    let own = t.current
+    let is_lost = false
+    let all_marks = marks.clone()
+    for p in e.placement {
+        for u in p.uses {
+            let _ = names.remove(u.name)
+            uses.push(u.clone())
+        }
+        secrecy = p.secrecy
+        is_lost = p.lost
+        all_marks.add(p.marks)
+        if p.scope > 0 { own = p.scope }
+    }
+    let is_first = uses.len() == 0
     let all = names.keys_view().to_vec()
     all.sort()
     let misses = false
@@ -162,7 +182,8 @@ pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expressio
         secrecy = stricter(secrecy, t.entries[id - 1].secrecy)
         push_exact(mut uses, IteratorUse { name, id, check: t.entries[id - 1].check })
     }
-    e.placement = [Placement { scope: t.current, uses, marks: marks.clone(), secrecy, lost: lost && misses }]
+    if !is_first { uses.sort_by { a, b => a.name.cmp(b.name) } }
+    e.placement = [Placement { scope: own, uses, marks: all_marks, secrecy, lost: is_lost || lost && misses }]
     e
 }
 

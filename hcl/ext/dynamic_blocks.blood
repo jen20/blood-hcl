@@ -92,13 +92,31 @@ priv struct Expansion<B> {
     attributes: Vec<hcl.Attribute>,
     diagnostics: hcl.Diagnostics,
     items: Vec<BlockItem<B>>,
+    unread: Vec<UnreadBlock<B>>,
     rest: Option<B>,
     waiting: Vec<hcl.Block<B>>,
-    /// Whether the values are those of the labels, and not the collections.
-    has_collections: bool,
+    /// What the values are for.
+    step: ExpansionStep,
 }
 
-priv enum BlockItem<B> { Static(hcl.Block<B>), Dynamic(DynamicBlock<B>), Problem(hcl.Diagnostic) }
+@derive(Copy, Eq)
+priv enum ExpansionStep {
+    /// The bodies of the dynamic blocks, which can also ask for values.
+    Arguments,
+    Collections,
+    Labels,
+}
+
+/// A dynamic block whose arguments wait for a read.
+priv struct UnreadBlock<B> { block: hcl.Block<B>, label_count: u64, is_new: bool, asked: u64 }
+
+priv enum BlockItem<B> {
+    Static(hcl.Block<B>),
+    /// The place of the next item of [[Expansion.unread]].
+    Unread,
+    Dynamic(DynamicBlock<B>),
+    Problem(hcl.Diagnostic),
+}
 
 /// A dynamic block of a type that the caller wants.
 priv struct DynamicBlock<B> {
@@ -157,9 +175,14 @@ impl<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone> hcl.AnyBody for Ex
     }
 
     fn missing_item_range(b: Expanded<B, C>) -> Option<hcl.Range> { b.missing_item.clone() }
-    fn is_unknown(b: Expanded<B, C>) -> bool { b.place.unknown.is_some() }
-    fn value_marks(b: Expanded<B, C>) -> cty.Marks { b.place.marks.clone() }
-    fn hides_labels(b: Expanded<B, C>) -> bool { b.place.hides_labels }
+    fn is_unknown(b: Expanded<B, C>) -> bool { if b.original is .Some(inner) { b.place.unknown.is_some() || inner.is_unknown() } else { b.place.unknown.is_some() } }
+    fn hides_labels(b: Expanded<B, C>) -> bool { if b.original is .Some(inner) { b.place.hides_labels || inner.hides_labels() } else { b.place.hides_labels } }
+
+    fn value_marks(b: Expanded<B, C>) -> cty.Marks {
+        let marks = b.place.marks.clone()
+        if b.original is .Some(inner) { marks.add(inner.value_marks()) }
+        marks
+    }
 
     fn prepare(mut b: Expanded<B, C>, schema: hcl.BodySchema, partial: bool, move answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> {
         let questions: Vec<hcl.Question> = []
@@ -167,8 +190,14 @@ impl<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone> hcl.AnyBody for Ex
         b.work = .None
         if move waits is .Some(work) {
             questions = go_on(mut b, move work, move answers, mut iterators)
-        } else if b.original.is_some() {
-            questions = start(mut b, schema, partial, mut iterators)
+        } else {
+            let original = move b.original
+            b.original = .None
+            let .Some(body) = original else { return [] }
+            // The body can have dynamic blocks of its own, for example if a caller
+            // expands it twice.
+            questions = hcl.AnyBody.prepare<B>(mut body, with_dynamic(schema), partial, move answers, mut iterators)
+            if questions.len() > 0 { b.original = .Some(move body) } else { questions = start(mut b, move body, schema, partial, mut iterators) }
         }
         questions
     }
@@ -194,15 +223,12 @@ priv fn take_ready<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(move
     hcl.Outcome { value: hcl.Partial { content: hcl.Content { attributes, blocks }, rest: left }, diagnostics }
 }
 
-/// Reads the original body, and asks for the collections.
-priv fn start<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Expanded<B, C>, schema: hcl.BodySchema, partial: bool, mut iterators: hcl.Iterators) -> Vec<hcl.Question> from {} {
-    let original = move b.original
-    b.original = .None
-    let .Some(body) = original else { return [] }
+/// Reads the original body, and asks for what the dynamic blocks need.
+priv fn start<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Expanded<B, C>, move body: B, schema: hcl.BodySchema, partial: bool, mut iterators: hcl.Iterators) -> Vec<hcl.Question> from {} {
     let waiting = move b.waiting
     b.waiting = []
     let extended = with_dynamic(schema)
-    let work: Expansion<B> = Expansion { attributes: [], diagnostics: .new(), items: [], rest: .None, waiting: [], has_collections: false }
+    let work: Expansion<B> = Expansion { attributes: [], diagnostics: .new(), items: [], unread: [], rest: .None, waiting: [], step: .Arguments }
     let raw: Vec<hcl.Block<B>> = []
     if partial {
         let hcl.Outcome { value: hcl.Partial { content: hcl.Content { attributes, blocks }, rest }, diagnostics } = hcl.AnyBody.partial_content<B>(move body, extended)
@@ -218,7 +244,6 @@ priv fn start<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Ex
     }
     let label_counts: Map<str, u64> = .new()
     for s in schema.blocks { label_counts.insert(s.type_name.clone(), s.label_names.len()) }
-    let questions: Vec<hcl.Question> = []
     let all = in_order(move raw, move waiting)
     for block in move all {
         if block.type_name != "dynamic" { work.items.push(BlockItem.Static(move block)); continue }
@@ -227,15 +252,47 @@ priv fn start<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Ex
             if partial { work.waiting.push(move block) } else { work.items.push(BlockItem.Problem(schema.unsupported_block(block.labels[0].text, block.labels[0].span.in_file(block.filename)))) }
             continue
         }
-        let (read, collection) = read_dynamic(move block, count)
+        work.items.push(BlockItem.Unread)
+        work.unread.push(UnreadBlock { block, label_count: count, is_new: true, asked: 0 })
+    }
+    go_on(mut b, move work, [], mut iterators)
+}
+
+/// Lets the bodies of the dynamic blocks ask for values. The answers come from the
+/// end of the list.
+priv fn prepare_arguments<B: hcl.AnyBody>(mut work: Expansion<B>, mut answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> {
+    let questions: Vec<hcl.Question> = []
+    for i in 0..work.unread.len() {
+        // A body without questions is ready.
+        if !work.unread[i].is_new && work.unread[i].asked == 0 { continue }
+        let own: Vec<hcl.QuestionAnswer> = []
+        for _ in 0..work.unread[i].asked { if answers.try_pop() is .Some(a) { own.push(a) } }
+        let more = hcl.AnyBody.prepare<B>(mut work.unread[i].block.body, dynamic_arguments(work.unread[i].label_count), false, move own, mut iterators)
+        work.unread[i].is_new = false
+        work.unread[i].asked = more.len()
+        questions.append_move(move more)
+    }
+    questions
+}
+
+/// Reads the arguments of the dynamic blocks, and asks for the collections.
+priv fn read_arguments<B: hcl.AnyBody>(move work: Expansion<B>, place: PlaceOfBody, mut iterators: hcl.Iterators) -> (Expansion<B>, Vec<hcl.Question>) from { work } {
+    let Expansion { attributes, diagnostics, items, unread, rest, waiting, .. } = move work
+    let questions: Vec<hcl.Question> = []
+    let done: Vec<BlockItem<B>> = Vec.with_capacity(items.len())
+    unread.reverse()
+    for item in move items {
+        if !(item is .Unread) { done.push(move item); continue }
+        let next = unread.try_pop() ?? { break }
+        let UnreadBlock { block, label_count, .. } = move next
+        let (read, collection) = read_dynamic(move block, label_count)
         if move collection is .Some(e) {
             read.asked = 1
-            questions.push(hcl.Question { expression: iterators.place(b.place.scope, move e, .new()), always_describes: true, has_templates: b.place.is_inner })
+            questions.push(hcl.Question { expression: iterators.place(place.scope, move e, .new()), always_describes: true, has_templates: place.is_inner })
         }
-        work.items.push(BlockItem.Dynamic(move read))
+        done.push(BlockItem.Dynamic(move read))
     }
-    if questions.len() == 0 { finish(mut b, move work, mut iterators) } else { b.work = .Some(move work) }
-    questions
+    (Expansion { attributes, diagnostics, items: done, unread: [], rest, waiting, step: .Collections }, questions)
 }
 
 priv fn with_dynamic(schema: hcl.BodySchema) -> hcl.BodySchema from {} {
@@ -272,18 +329,23 @@ priv fn dynamic_problem(summary: str, move detail: str, move subject: Option<hcl
     hcl.Diagnostic { severity: .Error, summary: summary.clone(), detail, subject, context: .None, evaluated }
 }
 
-/// Reads the arguments of a dynamic block. The collection is none if there is an
-/// error.
-priv fn read_dynamic<B: hcl.AnyBody>(move block: hcl.Block<B>, label_count: u64) -> (DynamicBlock<B>, Option<hcl.Expression>) from { block } {
-    let hcl.Block { labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span, .. } = move block
-    let type_name = labels[0].text.clone()
+/// What a dynamic block has, if its blocks have this many labels.
+priv fn dynamic_arguments(label_count: u64) -> hcl.BodySchema from {} {
     let schema = hcl.BodySchema {
         attributes: [hcl.AttributeSchema { name: "for_each", required: true }, hcl.AttributeSchema { name: "iterator", required: false }],
         blocks: [hcl.BlockSchema { type_name: "content", label_names: [] }],
     }
     if label_count > 0 { schema.attributes.push(hcl.AttributeSchema { name: "labels", required: true }) }
+    schema
+}
+
+/// Reads the arguments of a dynamic block. The collection is none if there is an
+/// error.
+priv fn read_dynamic<B: hcl.AnyBody>(move block: hcl.Block<B>, label_count: u64) -> (DynamicBlock<B>, Option<hcl.Expression>) from { block } {
+    let hcl.Block { labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span, .. } = move block
+    let type_name = labels[0].text.clone()
     let missing_content = hcl.AnyBody.missing_item_range<B>(body)
-    let hcl.Outcome { value: hcl.Content { attributes, blocks }, diagnostics } = hcl.AnyBody.content<B>(move body, schema)
+    let hcl.Outcome { value: hcl.Content { attributes, blocks }, diagnostics } = hcl.AnyBody.content<B>(move body, dynamic_arguments(label_count))
     let header = BlockHeader { labels, filename, definition_span, type_span, open_brace_span, close_brace_span }
     let out: DynamicBlock<B> = DynamicBlock {
         header, iterator: type_name.clone(), type_name, label_list: .None, label_count, labels: [], contents: move blocks, missing_content, diagnostics,
@@ -314,15 +376,25 @@ priv fn iterator_name(e: hcl.Expression) -> str from {} fails { hcl.Diagnostics 
 
 /// Uses the values, and asks for those of the labels.
 priv fn go_on<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Expanded<B, C>, move work: Expansion<B>, move answers: Vec<hcl.QuestionAnswer>, mut iterators: hcl.Iterators) -> Vec<hcl.Question> from {} {
-    let questions: Vec<hcl.Question> = []
     answers.reverse()
-    let Expansion { attributes, diagnostics, items, rest, waiting, has_collections } = move work
+    if work.step == .Arguments {
+        let asked = prepare_arguments(mut work, mut answers, mut iterators)
+        if asked.len() == 0 {
+            let (read, collections) = read_arguments(move work, b.place, mut iterators)
+            if collections.len() == 0 { finish(mut b, move read, mut iterators) } else { b.work = .Some(move read) }
+            return collections
+        }
+        b.work = .Some(move work)
+        return asked
+    }
+    let questions: Vec<hcl.Question> = []
+    let Expansion { attributes, diagnostics, items, rest, waiting, step, .. } = move work
     let done: Vec<BlockItem<B>> = Vec.with_capacity(items.len())
     for item in move items {
         if !(item is .Dynamic(_)) { done.push(move item); continue }
         let .Dynamic(d) = move item else { continue }
         if d.asked > 0 {
-            if has_collections { take_labels(mut d, mut answers) } else if answers.try_pop() is .Some(a) {
+            if step == .Labels { take_labels(mut d, mut answers) } else if answers.try_pop() is .Some(a) {
                 take_collection<B, C>(mut d, b.check, b.place.scope, move a, mut iterators)
                 d.asked = 0
                 for scope in d.elements {
@@ -335,14 +407,14 @@ priv fn go_on<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: Ex
         }
         done.push(BlockItem.Dynamic(move d))
     }
-    let next: Expansion<B> = Expansion { attributes, diagnostics, items: done, rest, waiting, has_collections: true }
+    let next: Expansion<B> = Expansion { attributes, diagnostics, items: done, unread: [], rest, waiting, step: .Labels }
     if questions.len() == 0 { finish(mut b, move next, mut iterators) } else { b.work = .Some(move next) }
     questions
 }
 
 /// Checks the collection, and adds the iterator for each element.
 priv fn take_collection<B, C: ForEachCheck>(mut d: DynamicBlock<B>, check: C, around: hcl.IteratorScope, move given: hcl.QuestionAnswer, mut iterators: hcl.Iterators) {
-    let hcl.QuestionAnswer { expression, result: hcl.Outcome { value, diagnostics }, evaluated, shares_marks } = move given
+    let hcl.QuestionAnswer { expression, result: hcl.Outcome { value, diagnostics }, evaluated, shares_marks, is_hidden } = move given
     d.diagnostics.items.append_move(move diagnostics.items)
     if d.diagnostics.has_errors() { return }
     let hcl.Diagnostics { items: found } = C.check(check, value, expression)
@@ -368,7 +440,7 @@ priv fn take_collection<B, C: ForEachCheck>(mut d: DynamicBlock<B>, check: C, ar
     if !check_arguments(mut d) { return }
     // An element of a hidden collection has no mark, but it is still secret.
     let outer = iterators.secrecy(around)
-    let secrecy: hcl.IteratorSecrecy = if !marks.is_empty() || outer == .Hidden { .Hidden } else if shares_marks || outer == .Names { .Names } else { .Open }
+    let secrecy: hcl.IteratorSecrecy = if !marks.is_empty() || is_hidden || outer == .Hidden { .Hidden } else if shares_marks || outer == .Names { .Names } else { .Open }
     d.hides_labels = secrecy == .Hidden
     d.marks = move marks
     if !bare.is_known() {
@@ -429,6 +501,7 @@ priv fn take_labels<B>(mut d: DynamicBlock<B>, mut answers: Vec<hcl.QuestionAnsw
         let failed = false
         for _ in 0..d.labels.len() {
             let a = answers.try_pop() ?? { break }
+            if a.is_hidden { d.hides_labels = true }
             // As in Go, the labels after an error do not count.
             if failed { continue }
             if label_from(move a, mut diagnostics) is .Some(l) { labels.push(l) } else { failed = true }
@@ -476,6 +549,8 @@ priv fn finish<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(mut b: E
             .Problem(d) => out.diagnostics.items.push(d),
             // As in Go, a block in the content does not have the marks itself.
             .Static(block) => out.blocks.push(ReadyBlock { block, place: PlaceOfBody { scope: place.scope, marks: .new(), hides_labels: false, unknown: place.unknown.clone(), is_inner: true } }),
+            // [[read_arguments]] leaves none of these.
+            .Unread => (),
             .Dynamic(d) => add_blocks(move d, place, mut out),
         }
     }

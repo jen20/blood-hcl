@@ -101,6 +101,29 @@ pub fn decode_with<T: Decode + std.Storable, B: AnyBody + std.Clone, F: Function
 /// A struct can keep bodies and expressions for later. In a dynamic block, these
 /// can use its iterators, which only this reading has. So decode the kept bodies
 /// with the same reading, and evaluate the expressions with [[Reading.context]].
+/// Another reading gives the error "Missing iterators", if its iterators have other
+/// values.
+///
+/// ```blood
+/// @derive(hcl.Decode)
+/// struct Rule { @hcl.Decode(label) name: str, @hcl.Decode(remain) rest: hcl.KeptBody }
+///
+/// @derive(hcl.Decode)
+/// struct Rules { @hcl.Decode(block, name: "rule") all: Vec<Rule> }
+///
+/// @derive(hcl.Decode, Copy)
+/// struct Ports { from: u16, to: u16 }
+///
+/// // Each block "rule" comes from a dynamic block, and has `from = rule.value`.
+/// let body = hcl.ext.expand(hcl.parse(src, "rules.hcl").get()?)
+/// let reading = hcl.Reading.new(ctx, hcl.NoFunctions {})
+/// let hcl.DecodedStruct { value, kept, diagnostics } = hcl.decode_in<Rules, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>, hcl.NoFunctions>(move body, mut reading)
+/// let rules = value ?? { return diagnostics }
+/// for rule in rules.all {
+///     let rest = kept.take(rule.rest) ?? { continue }
+///     let ports: Ports = hcl.decode_in<Ports, hcl.ext.Expanded<hcl.Body, hcl.ext.AnyCollection>, hcl.NoFunctions>(move rest, mut reading).get()?
+/// }
+/// ```
 pub fn decode_in<T: Decode + std.Storable, B: AnyBody + std.Clone, F: Functions>(move body: B, mut reading: Reading<F>) -> DecodedStruct<T, B> from { body } {
     let (d, kept) = open_decoder<B, F>(plans_for<T>(), move body, mut reading)
     let roots: Vec<u64> = [0]

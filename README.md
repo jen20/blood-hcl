@@ -459,6 +459,7 @@ These are the differences from the package `gocty`.
 - `upper`, `lower` and `title` always use Unicode 17.0.0, and so do the functions that count characters. Go does the same if the compiler is Go 1.27 or later.
 - `join` and `indent` give an error if the separators or the spaces need more than 256 MiB. Go tries to make the text.
 - `indent` accepts any whole number of spaces that fits in 64 bits for a text of one line. Go makes the spaces first, and can run out of memory.
+- For a negative number of spaces, `indent` gives an error about that argument, with its source range. Go panics inside of the function, and the error is about the whole call.
 - `parseint` gives an error for more than 10,000,000 digits. Go tries to parse them, which can take a very long time.
 - The names in `Stdlib` are those of Terraform where it has the same function. go-cty gives no names. `tolist`, `toset`, `tomap`, `tostring`, `tonumber` and `tobool` are uses of `ConvertTo`, which is `MakeToFunc` in Go.
 
@@ -525,7 +526,7 @@ These are the differences from the package `gocty`.
 - There is no `IsJSONBody`, because the type of the body shows its syntax. `Expression.is_json` is `IsJSONExpression`.
 - In Go, an evaluation without a context gives the text of a string and not the result of its template. Here, only `EvalContext.literal` does this. With `EvalContext.new`, a string is a template that has no variables.
 - If the contents of a file are not an object or an array, its body is empty and has no place for a missing item. The error for a missing required attribute thus has no source range. Go gives a range at line 0.
-- If a key of an object has marks, the object has them too. Go panics. This is a fix of `swift-hcl`.
+- If a key of an object has marks, the object has them too, also if the key is unknown or has an error. Go panics for a known string with marks. It loses the marks of an unknown string and of a value that cannot be a key, such as a list. This is a fix of `swift-hcl`.
 - Columns count characters by the rules of Unicode 17.0.0. The JSON scanner of Go always uses Unicode 15.0.0.
 - A quote, a backslash or a control character is always a character of its own. In Go, it can be a part of the character before it, for example after `U+0600` or after an invalid byte, and then it has no effect. The part about the quote and the backslash is a fix of `swift-hcl`.
 - An error in a string has the offset that Go 1.27 gives. An older compiler can give another one.

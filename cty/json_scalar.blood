@@ -22,7 +22,7 @@ pub fn read_json_string(src: [u8]) -> str fails { JsonStringError } {
 /// The value of a JSON number, which has a stricter form than the text for
 /// [[Number.parse]].
 pub fn Number.parse_json(src: [u8]) -> Number fails { NotANumber } {
-    if src.len() == 0 || !(src[0] == '-' || is_digit(src[0])) { fail NotANumber { at: 0 } }
+    if src.len() == 0 || !(src[0] == '-' || std.text.is_ascii_digit(src[0])) { fail NotANumber { at: 0 } }
     let to = number_end(src, 0) ?? { fail NotANumber { at: src.len() } }
     if to != src.len() { fail NotANumber { at: to } }
     Number.parse(std.text.from_utf8_lossy(src))?

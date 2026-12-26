@@ -92,12 +92,12 @@ priv fn date_text(format: str, time: ZonedTime) -> str fails { cty.CallError } {
         let from = at
         if c == 39 {
             push_quoted(mut out, format, mut at)?
-        } else if is_letter(c) {
+        } else if std.text.is_ascii_alpha(c) {
             while at < format.len() && format.byte(at) == c { at = at + 1 }
             let part = date_part(c, at - from, time, now) catch { reason => fail bad_date_verb(format[from..at], "$reason") }
             out.push(part)
         } else {
-            while at < format.len() && format.byte(at) != 39 && !is_letter(format.byte(at)) { at = at + 1 }
+            while at < format.len() && format.byte(at) != 39 && !std.text.is_ascii_alpha(format.byte(at)) { at = at + 1 }
             out.push(format[from..at])
         }
     }

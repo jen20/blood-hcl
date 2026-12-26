@@ -75,7 +75,7 @@ priv fn next_part(mut s: FormatScanner, format: str) -> Option<FormatPart> fails
         s.at = s.at + 1
     }
     // The flag 0 comes first, so a width never starts with it.
-    if is_digit(src[s.at]) {
+    if std.text.is_ascii_digit(src[s.at]) {
         let (width, large) = format_number(src, mut s.at)
         verb.width = .Some(width)
         verb.too_large = large
@@ -89,14 +89,14 @@ priv fn next_part(mut s: FormatScanner, format: str) -> Option<FormatPart> fails
     if format_byte(src, s.at)? == '[' {
         s.at = s.at + 1
         let first = format_byte(src, s.at)?
-        if !is_digit(first) || first == '0' { fail unrecognized(format, s.at) }
+        if !std.text.is_ascii_digit(first) || first == '0' { fail unrecognized(format, s.at) }
         let (argument, _) = format_number(src, mut s.at)
         if format_byte(src, s.at)? != ']' { fail unrecognized(format, s.at) }
         s.at = s.at + 1
         verb.argument = argument
     }
     verb.letter = format_byte(src, s.at)?
-    if !is_letter(verb.letter) { fail unrecognized(format, s.at) }
+    if !std.text.is_ascii_alpha(verb.letter) { fail unrecognized(format, s.at) }
     s.at = s.at + 1
     verb.to = s.at
     s.argument = argument_after(verb.argument)
@@ -113,17 +113,13 @@ priv fn unrecognized(format: str, at: u64) -> cty.CallError {
     cty.CallError.failed("unrecognized format character ${quoted_char(std.text.scalar_at(format, at))} at offset $at")
 }
 
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
-
-priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
-
 /// Reads digits, of which there can be none. A number that is too large wraps
 /// around, as in Go. The bool says if the number is too large to format a number.
 @overflow(wrap)
 priv fn format_number(src: [u8], mut at: u64) -> (i64, bool) {
     let n: i64 = 0
     let large = false
-    while at < src.len() && is_digit(src[at]) {
+    while at < src.len() && std.text.is_ascii_digit(src[at]) {
         if n > 1000000 { large = true }
         n = n * 10 + (src[at] - '0').to_i64()
         at = at + 1

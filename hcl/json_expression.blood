@@ -116,7 +116,7 @@ priv fn has_sequence(text: [u8]) -> bool {
 priv fn can_be_call(text: [u8]) -> bool {
     let at: u64 = 0
     while at < text.len() && text[at] is ' ' | '\t' | '\r' | '\n' { at = at + 1 }
-    if at == text.len() || !(is_letter(text[at]) || text[at] >= 0x80 || text[at] is '_' | '/' | '#') { return false }
+    if at == text.len() || !(std.text.is_ascii_alpha(text[at]) || text[at] >= 0x80 || text[at] is '_' | '/' | '#') { return false }
     for c in text { if c == '(' { return true } }
     false
 }

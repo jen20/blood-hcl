@@ -46,7 +46,7 @@ priv fn scan_json_token(mut s: JsonScanner) -> JsonToken {
             end = s.at
         },
         .Number => while end < s.src.len() && (is_number_start(s.src[end]) || s.src[end] is 'e' | 'E') { end = end + 1 },
-        .Keyword => while end < s.src.len() && (is_letter(s.src[end]) || s.src[end] == '_') { end = end + 1 },
+        .Keyword => while end < s.src.len() && (std.text.is_ascii_alpha(s.src[end]) || s.src[end] == '_') { end = end + 1 },
         _ => (),
     }
     if kind != .Text {
@@ -63,11 +63,9 @@ priv fn json_token_kind(first: u8) -> JsonTokenKind {
         '{' => .OBrace, '}' => .CBrace,
         '[' => .OBrack, ']' => .CBrack,
         ',' => .Comma, ':' => .Colon, '=' => .Equals, '"' => .Text,
-        _ => if is_number_start(first) { .Number } else if is_letter(first) { .Keyword } else { .Invalid },
+        _ => if is_number_start(first) { .Number } else if std.text.is_ascii_alpha(first) { .Keyword } else { .Invalid },
     }
 }
-
-priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 priv fn is_number_start(c: u8) -> bool { c >= '0' && c <= '9' || c is '-' | '+' | '.' }
 

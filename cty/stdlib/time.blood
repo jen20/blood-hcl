@@ -126,10 +126,10 @@ priv fn skip_byte(text: str, mut at: u64, c: u8) -> bool {
 /// Reads a number with exactly this many digits.
 priv fn time_field(text: str, mut at: u64, name: str, digits: u64, least: i64, most: i64) -> i64 fails { cty.CallError } {
     if at >= text.len() { fail bad_time("end of string before $name") }
-    if !is_digit(text.byte(at)) { fail bad_time("cannot use ${cty.quoted(text[at..])} as $name") }
+    if !std.text.is_ascii_digit(text.byte(at)) { fail bad_time("cannot use ${cty.quoted(text[at..])} as $name") }
     let n: i64 = 0
     for i in at..at + digits {
-        if i >= text.len() || !is_digit(text.byte(i)) { fail bad_time("$name must have exactly ${if digits == 4 { "four" } else { "two" }} digits") }
+        if i >= text.len() || !std.text.is_ascii_digit(text.byte(i)) { fail bad_time("$name must have exactly ${if digits == 4 { "four" } else { "two" }} digits") }
         n = n * 10 + (text.byte(i) - '0').to_i64()
     }
     if n < least || n > most { fail bad_time("$name must be between $least and $most inclusive") }
@@ -146,13 +146,13 @@ priv fn time_separator(text: str, mut at: u64, separator: str) fails { cty.CallE
 /// Reads the fraction of a second in nanoseconds, if there is one. The digits after
 /// the ninth have no effect.
 priv fn time_fraction(text: str, mut at: u64) -> i64 fails { cty.CallError } {
-    if at + 1 >= text.len() || !is_digit(text.byte(at + 1)) { return 0 }
+    if at + 1 >= text.len() || !std.text.is_ascii_digit(text.byte(at + 1)) { return 0 }
     if text.byte(at) == ',' { fail bad_time("the fraction of a second must start with a period") }
     if text.byte(at) != '.' { return 0 }
     at = at + 1
     let n: i64 = 0
     let unit: i64 = 100000000
-    while at < text.len() && is_digit(text.byte(at)) {
+    while at < text.len() && std.text.is_ascii_digit(text.byte(at)) {
         n = n + (text.byte(at) - '0').to_i64() * unit
         unit = unit / 10
         at = at + 1
@@ -205,7 +205,7 @@ priv fn bad_duration(text: str) -> cty.CallError { cty.CallError.failed("invalid
 priv fn duration_part(text: str, mut at: u64) -> u64 fails { cty.CallError } {
     let from = at
     let whole: u64 = 0
-    while at < text.len() && is_digit(text.byte(at)) {
+    while at < text.len() && std.text.is_ascii_digit(text.byte(at)) {
         if whole > MAX_DURATION / 10 { fail bad_duration(text) }
         whole = whole * 10 + (text.byte(at) - '0').to_u64()
         if whole > MAX_DURATION { fail bad_duration(text) }
@@ -216,7 +216,7 @@ priv fn duration_part(text: str, mut at: u64) -> u64 fails { cty.CallError } {
     let scale: f64 = 1.0
     if skip_byte(text, mut at, '.') {
         let full = false
-        while at < text.len() && is_digit(text.byte(at)) {
+        while at < text.len() && std.text.is_ascii_digit(text.byte(at)) {
             // Digits that do not fit in 63 bits have no effect.
             let next: u64 = if fraction > (MAX_DURATION - 1) / 10 { MAX_DURATION + 1 } else { fraction * 10 + (text.byte(at) - '0').to_u64() }
             if next > MAX_DURATION { full = true }
@@ -237,7 +237,7 @@ priv fn duration_part(text: str, mut at: u64) -> u64 fails { cty.CallError } {
 /// Reads a unit as its number of nanoseconds.
 priv fn duration_unit(text: str, mut at: u64) -> u64 fails { cty.CallError } {
     let from = at
-    while at < text.len() && !is_digit(text.byte(at)) && text.byte(at) != '.' { at = at + 1 }
+    while at < text.len() && !std.text.is_ascii_digit(text.byte(at)) && text.byte(at) != '.' { at = at + 1 }
     let name: view str = text[from..at]
     if name == "" { fail cty.CallError.failed("missing unit in duration ${cty.quoted(text)}") }
     if name == "ns" { return 1 }

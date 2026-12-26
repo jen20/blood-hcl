@@ -105,25 +105,48 @@ pub struct DecodeAttributes {
 
 priv fn refuse(field: str, move reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason } }
 
-/// The kinds that `@hcl.Decode(..)` can give. The first six are flags.
-priv fn field_kinds() -> Vec<str> { ["label", "block", "remain", "body", "skip", "definition_range", "type_range", "label_range", "attribute_range", "name_range", "value_range"] }
+/// What a field is for. All but the first one are keys of [[DecodeAttributes]].
+@derive(Copy, Eq)
+priv enum FieldKind { Attribute, Label, Block, Remain, Body, Skip, DefinitionRange, TypeRange, LabelRange, AttributeRange, NameRange, ValueRange }
 
-/// The kind of a field, which is `attribute` if it has none.
-priv fn kind_of_field(f: std.meta.Field) -> str fails { std.meta.Refused } {
-    let kind = "attribute"
-    for k in field_kinds() {
-        let set = if is_named_range(k) { std.meta.has_attr(f.attrs, k)? } else { std.meta.attr_bool(f.attrs, k)? }
+priv const FIELD_KINDS: [FieldKind; 11] = [.Label, .Block, .Remain, .Body, .Skip, .DefinitionRange, .TypeRange, .LabelRange, .AttributeRange, .NameRange, .ValueRange]
+
+/// The key of the kind in `@hcl.Decode(..)`.
+priv fn key_of_kind(kind: FieldKind) -> str {
+    match kind {
+        .Attribute => "attribute",
+        .Label => "label",
+        .Block => "block",
+        .Remain => "remain",
+        .Body => "body",
+        .Skip => "skip",
+        .DefinitionRange => "definition_range",
+        .TypeRange => "type_range",
+        .LabelRange => "label_range",
+        .AttributeRange => "attribute_range",
+        .NameRange => "name_range",
+        .ValueRange => "value_range",
+    }
+}
+
+/// The kind of a field, which is an attribute if it has none.
+priv fn kind_of_field(f: std.meta.Field) -> FieldKind fails { std.meta.Refused } {
+    let kind = FieldKind.Attribute
+    for k in FIELD_KINDS {
+        let key = key_of_kind(k)
+        let set = if is_named_range(k) { std.meta.has_attr(f.attrs, key)? } else { std.meta.attr_bool(f.attrs, key)? }
         if !set { continue }
-        if kind != "attribute" { fail refuse(f.name, "a field can have only one kind, but this one has `$kind` and `$k`") }
-        kind = k.clone()
+        if kind != .Attribute { fail refuse(f.name, "a field can have only one kind, but this one has `${key_of_kind(kind)}` and `$key`") }
+        kind = k
     }
     kind
 }
 
-priv fn is_named_range(kind: str) -> bool { kind == "label_range" || kind == "attribute_range" || kind == "name_range" || kind == "value_range" }
+/// Whether the kind is a range about the label or attribute with a name.
+priv fn is_named_range(kind: FieldKind) -> bool { kind is .LabelRange | .AttributeRange | .NameRange | .ValueRange }
 
 /// The kinds for which a name has a meaning.
-priv fn takes_name(kind: str) -> bool { kind == "attribute" || kind == "label" || kind == "block" }
+priv fn takes_name(kind: FieldKind) -> bool { kind is .Attribute | .Label | .Block }
 
 /// Whether the type is the one with the path.
 priv fn is_type(s: std.meta.Schema, t: std.meta.Ty, path: str) -> bool { if std.meta.ty_node(s, t) is .Named { def, .. } { std.meta.def_info(s, def).path == path } else { false } }
@@ -176,19 +199,19 @@ priv fn block_shape(s: std.meta.Schema, f: std.meta.Field) -> BlockShape {
 }
 
 /// The number for a kind of range, which [[optional_range_field]] reads.
-priv fn range_number(kind: str) -> u64 {
+priv fn range_number(kind: FieldKind) -> u64 {
     match kind {
-        "definition_range" => DEFINITION_RANGE,
-        "type_range" => TYPE_RANGE,
-        "label_range" => LABEL_RANGE,
-        "attribute_range" => ATTRIBUTE_RANGE,
-        "name_range" => NAME_RANGE,
+        .DefinitionRange => DEFINITION_RANGE,
+        .TypeRange => TYPE_RANGE,
+        .LabelRange => LABEL_RANGE,
+        .AttributeRange => ATTRIBUTE_RANGE,
+        .NameRange => NAME_RANGE,
         _ => VALUE_RANGE,
     }
 }
 
 /// The names that the fields of one kind have.
-priv fn names_of(s: std.meta.Schema, kind: str) -> Vec<str> fails { std.meta.Refused } {
+priv fn names_of(s: std.meta.Schema, kind: FieldKind) -> Vec<str> fails { std.meta.Refused } {
     let out: Vec<str> = []
     for f in s.fields() { if kind_of_field(f)? == kind { out.push(std.meta.attr_str(f.attrs, "name", f.name)?) } }
     out
@@ -212,14 +235,15 @@ priv fn check_names(s: std.meta.Schema) fails { std.meta.Refused } {
     let seen: Vec<str> = []
     for f in s.fields() {
         let kind = kind_of_field(f)?
-        if std.meta.has_attr(f.attrs, "name")? && !takes_name(kind) { fail refuse(f.name, "a field of the kind `$kind` has no name") }
-        if kind == "skip" { continue }
-        let name = if takes_name(kind) { std.meta.attr_str(f.attrs, "name", f.name)? } else if is_named_range(kind) { std.meta.attr_str(f.attrs, kind, "")? } else { "" }
+        let kind_key = key_of_kind(kind)
+        if std.meta.has_attr(f.attrs, "name")? && !takes_name(kind) { fail refuse(f.name, "a field of the kind `$kind_key` has no name") }
+        if kind == .Skip { continue }
+        let name = if takes_name(kind) { std.meta.attr_str(f.attrs, "name", f.name)? } else if is_named_range(kind) { std.meta.attr_str(f.attrs, kind_key, "")? } else { "" }
         if takes_name(kind) && name == "" { fail refuse(f.name, "the name must not be empty") }
-        let key = "$kind $name"
+        let key = "$kind_key $name"
         if seen.contains(key) {
-            if name == "" { fail refuse(f.name, "only one field can have the kind `$kind`") }
-            fail refuse(f.name, "another field has the kind `$kind` and the name `$name` already")
+            if name == "" { fail refuse(f.name, "only one field can have the kind `$kind_key`") }
+            fail refuse(f.name, "another field has the kind `$kind_key` and the name `$name` already")
         }
         seen.push(key)
     }
@@ -236,14 +260,14 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
         // instances of a generic struct have the same name.
         for f in s.fields() { if has_type_parameter(s, f.ty) { fail refuse(f.name, "the type of a field cannot have a type parameter of the struct") } }
         check_names(s)?
-        let labels = names_of(s, "label")?
-        let attributes = names_of(s, "attribute")?
+        let labels = names_of(s, .Label)?
+        let attributes = names_of(s, .Attribute)?
         let b = std.meta.builder(s)
         let option = std.meta.declared_use(s, "std.Option")?
         let finish = std.meta.declared_use(s, "hcl.finish_struct")?
         let field_value = std.meta.declared_use(s, "hcl.field_value")?
         let set_field = std.meta.declared_use(s, "hcl.set_field")?
-        let types = names_of(s, "block")?
+        let types = names_of(s, .Block)?
         let first = std.meta.param(mut b, 0)
         let second = std.meta.param(mut b, 1)
         let third = std.meta.param(mut b, 2)
@@ -273,9 +297,10 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
         let n: u64 = 0
         for f in s.fields() {
             let kind = kind_of_field(f)?
+            let kind_key = key_of_kind(kind)
             let ty = f.ty
             let is_required = f.default is .Required
-            if kind == "skip" {
+            if kind == .Skip {
                 if is_required { fail refuse(f.name, "a field that the decoder skips must have a default") }
                 continue
             }
@@ -283,10 +308,10 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
             let key = std.meta.str_lit(mut b, name)
             let has_default = std.meta.bool_lit(mut b, !is_required)
             let inner = std.meta.instance_item(s, ty, "std.Option")
-            let shape: Option<BlockShape> = if kind == "block" { .Some(block_shape(s, f)) } else { .None }
+            let shape: Option<BlockShape> = if kind == .Block { .Some(block_shape(s, f)) } else { .None }
             let own = if shape is .Some(b) { b.own } else { false }
             if !own && cty.holds_target(s, ty) { fail refuse(f.name, "the field contains `${target.name}` again. A struct can contain itself only as blocks of the type `Vec<${target.name}>` or `Option<Box<${target.name}>>`") }
-            let read = if kind == "attribute" {
+            let read = if kind == .Attribute {
                 let at = std.meta.u64_lit(mut b, slot)
                 slot = slot + 1
                 let item = inner ?? ty
@@ -308,7 +333,7 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     writes.push(if inner.is_none() { quote { $(write)<$(ty)>(mut $second, $key, $first.$(f.name))? } } else { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name), $has_default)? } })
                     quote { $(get)<$(ty)>(mut $first, $at, $has_default) }
                 }
-            } else if kind == "label" {
+            } else if kind == .Label {
                 if !std.meta.is_str(s, ty) { fail refuse(f.name, "a label must have the type `str`") }
                 let at = std.meta.u64_lit(mut b, label)
                 label = label + 1
@@ -336,9 +361,9 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                 writes.push(if blocks.own { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name)) } } else { quote { $(write)<$(item)>(mut $second, $key, $first.$(f.name))? } })
                 let get = std.meta.declared_use(s, blocks.read)?
                 if blocks.own { quote { $(get)<$(item)>(mut $first, mut $second, $at, $has_default) } } else { quote { $(get)<$(item)>(mut $first, $at, $has_default) } }
-            } else if kind == "remain" || kind == "body" {
-                if !is_required { fail refuse(f.name, "a field of the kind `$kind` cannot have a default") }
-                let whole = std.meta.bool_lit(mut b, kind == "body")
+            } else if kind == .Remain || kind == .Body {
+                if !is_required { fail refuse(f.name, "a field of the kind `$kind_key` cannot have a default") }
+                let whole = std.meta.bool_lit(mut b, kind == .Body)
                 let value = map_value(s, ty)
                 if is_type(s, ty, "hcl.KeptBody") {
                     let plan = std.meta.declared_use(s, "hcl.plan_kept_body")?
@@ -346,10 +371,10 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     let get = std.meta.declared_use(s, "hcl.kept_body_field")?
                     quote { $(get)($first, $whole) }
                 } else if std.meta.has_impl(s, ty) {
-                    if label_in(s, ty)? is .Some(name) { fail refuse(f.name, "the struct of a field of the kind `$kind` cannot have the label `$name`, because only a block has labels") }
+                    if label_in(s, ty)? is .Some(name) { fail refuse(f.name, "the struct of a field of the kind `$kind_key` cannot have the label `$name`, because only a block has labels") }
                     let plan = std.meta.declared_use(s, "hcl.plan_body")?
                     plans.push(quote { $(plan)<$(ty)>(mut $first, $second, $whole) })
-                    if kind == "remain" {
+                    if kind == .Remain {
                         let write = std.meta.declared_use(s, "hcl.encode_rest")?
                         writes.push(quote { $(write)<$(ty)>(mut $second, $first.$(f.name), [..$taken_attributes], [..$taken_types])? })
                     }
@@ -367,7 +392,7 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     } else {
                         let plan = std.meta.declared_use(s, "hcl.plan_body_values")?
                         plans.push(quote { $(plan)<$(item)>(mut $first, $second, $whole) })
-                        if kind == "remain" {
+                        if kind == .Remain {
                             let write = std.meta.declared_use(s, "hcl.encode_rest_values")?
                             writes.push(quote { $(write)<$(item)>(mut $second, $first.$(f.name), [..$taken_attributes], [..$taken_types])? })
                         }
@@ -376,13 +401,13 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
                     }
                 }
             } else {
-                if !is_type(s, inner ?? ty, "hcl.Range") { fail refuse(f.name, "a field of the kind `$kind` must have the type `hcl.Range` or `Option<hcl.Range>`") }
-                if !is_required { fail refuse(f.name, "a field of the kind `$kind` cannot have a default") }
+                if !is_type(s, inner ?? ty, "hcl.Range") { fail refuse(f.name, "a field of the kind `$kind_key` must have the type `hcl.Range` or `Option<hcl.Range>`") }
+                if !is_required { fail refuse(f.name, "a field of the kind `$kind_key` cannot have a default") }
                 let place: u64 = 0
                 if is_named_range(kind) {
-                    let about = std.meta.attr_str(f.attrs, kind, "")?
-                    let what = if kind == "label_range" { "label" } else { "attribute" }
-                    place = place_of(if kind == "label_range" { labels } else { attributes }, about) ?? { fail refuse(f.name, "no field is the $what `$about`") }
+                    let about = std.meta.attr_str(f.attrs, kind_key, "")?
+                    let what = if kind == .LabelRange { "label" } else { "attribute" }
+                    place = place_of(if kind == .LabelRange { labels } else { attributes }, about) ?? { fail refuse(f.name, "no field is the $what `$about`") }
                 }
                 let at = std.meta.u64_lit(mut b, place)
                 let number = std.meta.u64_lit(mut b, range_number(kind))
@@ -394,11 +419,11 @@ pub fn derive_decode(s: std.meta.Schema) -> std.meta.DerivePlan {
             let found = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: option, args: [ty] })
             let step = std.meta.Step.Let { name: local.clone(), ty: found, value: read }
             match kind {
-                "attribute" => values.push(move step),
-                "block" => blocks.push(move step),
-                "remain" => bodies.push(move step),
+                .Attribute => values.push(move step),
+                .Block => blocks.push(move step),
+                .Remain => bodies.push(move step),
                 // The whole body comes first, as in Go.
-                "body" => whole_body.push(move step),
+                .Body => whole_body.push(move step),
                 _ => ranges.push(move step),
             }
             let there = std.meta.local(mut b, local)

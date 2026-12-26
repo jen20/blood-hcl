@@ -2696,3 +2696,141 @@ decode	tree	value = 26|child {|value = u|}|next {|value = ms|}|	Unsuitable value
 decode	tree	next {|value = s|}|	Unsuitable value type@2:9:15-2:10:16@2:9:15-2:10:16	none
 decode	tree	value = 67|child {|child {|value = 87|}|next {|}|}|child {|value = { a = s, b = 2 }|child {|}|child {|value = 24|}|next {|value = 98|}|}|next {|value = 66|child {|value = secret|}|}|	Unsuitable value type@10:9:67-10:10:68@10:9:67-10:25:83;Unsuitable value type@23:9:171-23:15:177@23:9:171-23:15:177	none
 decode	tree	value = 78|child {|child {|value = 93|}|next {|value = 45|}|e = 1|}|next {|value = secret|child {|value = 53|}|child {|value = 87|}|next {|value = 95|}|next {|value = []|}|}|next {|value = "5"|child {|value = 81|}|}|	Duplicate next block@26:1:174-26:5:178@none;Unsupported argument@9:1:60-9:2:61@none	none
+decode	without_defaults	ages = { x = 1, y = s }|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:24:23	none
+decode	without_defaults	names = ["x", s, 3]|	Missing required argument@1:1:0-1:1:0@none	none
+decode	without_defaults	ages = o.a|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:11:10@1:8:7-1:11:10	none
+decode	without_defaults	ages = o|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = ["x", s, 3]|ages = "5"|	Unsuitable value type@2:9:28-2:10:29@2:8:27-2:11:30	none
+decode	without_defaults	names = ms|ages = { x = 1, y = s }|	error	error
+decode	without_defaults	names = ["x", s, 3]|ages = 1.5|	Unsuitable value type@2:8:27-2:11:30@2:8:27-2:11:30	none
+decode	without_defaults	names = 1 + s|ages = { x = 1, y = s }|	Invalid operand@1:13:12-1:14:13@1:9:8-1:14:13;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:14:13;Unsuitable value type@2:8:21-2:9:22@2:8:21-2:24:37	none
+decode	without_defaults	names = 80|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10	none
+decode	without_defaults	names = ["x", s, 3]|ages = { x = 1, y = s }|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43	none
+decode	without_defaults	names = nuls|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:13:12@1:9:8-1:13:12;Unsuitable value type@2:8:20-2:9:21@2:8:20-2:24:36	none
+decode	without_defaults	names = [1, s]|ages = { x = 1, y = s }|	Unsuitable value type@2:8:22-2:9:23@2:8:22-2:24:38	none
+decode	without_defaults	names = null|ages = "t"|f {}|	Unsuitable value type@2:9:21-2:10:22@2:8:20-2:11:23;Unsupported block type@3:1:24-3:2:25@none	none
+decode	without_defaults	names = ["x", s, 3]|ages = { x = 1, y = s }|f {}|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43;Unsupported block type@3:1:44-3:2:45@none	none
+decode	without_defaults	names = o.a|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	names = l|ages = { x = 1, y = s }|	Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = 70000|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:14:13@1:9:8-1:14:13;Unsuitable value type@2:8:21-2:9:22@2:8:21-2:24:37	none
+decode	without_defaults	names = 70000|ages = 70000|	Unsuitable value type@1:9:8-1:14:13@1:9:8-1:14:13;Unsuitable value type@2:8:21-2:13:26@2:8:21-2:13:26	none
+decode	without_defaults	names = ["x", s, 3]|ages = un|	Unsuitable value type@2:8:27-2:10:29@2:8:27-2:10:29	none
+decode	without_defaults	names = yes|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	names = o.a|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11	none
+decode	without_defaults	names = ["x", s, 3]|ages = { a = s, b = 2 }|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43	none
+decode	without_defaults	names = o|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9	none
+decode	without_defaults	names = null|ages = nul|	none	[]{}
+decode	without_defaults	names = [1, s]|ages = -3|	Unsuitable value type@2:8:22-2:9:23@2:8:22-2:10:24	none
+decode	without_defaults	names = ["x", s, 3]|ages = 2|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	names = o|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = ["x", s, 3]|ages = nul|	none	[x text 3]{}
+decode	without_defaults	names = true|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:13:12@1:9:8-1:13:12;Unsuitable value type@2:8:20-2:9:21@2:8:20-2:24:36	none
+decode	without_defaults	ages = { x = 1, y = s }|f {}|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:24:23;Unsupported block type@2:1:24-2:2:25@none	none
+decode	without_defaults	names = ["x", s, 3]|ages = yes|	Unsuitable value type@2:8:27-2:11:30@2:8:27-2:11:30	none
+decode	without_defaults	names = 2|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = 1 + s|ages = 1 + s|	Invalid operand@1:13:12-1:14:13@1:9:8-1:14:13;Invalid operand@2:12:25-2:13:26@2:8:21-2:13:26;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:14:13;Unsuitable value type@2:8:21-2:9:22@2:8:21-2:13:26	none
+decode	without_defaults	names = ["x", s, 3]|ages = 1 + s|	Invalid operand@2:12:31-2:13:32@2:8:27-2:13:32;Unsuitable value type@2:8:27-2:9:28@2:8:27-2:13:32	none
+decode	without_defaults	names = ["x", s, 3]|ages = true|	Unsuitable value type@2:8:27-2:12:31@2:8:27-2:12:31	none
+decode	without_defaults	names = ["x", s, 3]|ages = "t"|	Unsuitable value type@2:9:28-2:10:29@2:8:27-2:11:30	none
+decode	without_defaults	names = l|ages = { a = 1 }|	none	[1 2]{a=1}
+decode	without_defaults	names = secret|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:15:14@1:9:8-1:15:14;Unsuitable value type@2:8:22-2:9:23@2:8:22-2:24:38	none
+decode	without_defaults	names = 2|ages = nuls|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:12:21@2:8:17-2:12:21	none
+decode	without_defaults	ages = 2|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = u|ages = { a = s, b = 2 }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = null|ages = secret|	Unsuitable value type@2:8:20-2:14:26@2:8:20-2:14:26	none
+decode	without_defaults		Missing required argument@1:1:0-1:1:0@none;Missing required argument@1:1:0-1:1:0@none	none
+decode	without_defaults	names = ["x", s, 3]|ages = ms|	Unsuitable value type@2:8:27-2:10:29@2:8:27-2:10:29	none
+decode	without_defaults	names = s|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = ["x", s, 3]|ages = n|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	names = u|ages = -3|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:10:19	none
+decode	without_defaults	names = ["x", s, 3]|ages = { x = 1, y = s }|child = 2|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43;Unsupported argument@3:1:44-3:6:49@none	none
+decode	without_defaults	names = [null]|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:15:14	none
+decode	without_defaults	names = ["x", s, 3]|ages = u|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	ages = { a = 1 }|	Missing required argument@1:1:0-1:1:0@none	none
+decode	without_defaults	names = []|ages = { x = 1, y = s }|	Unsuitable value type@2:8:18-2:9:19@2:8:18-2:24:34	none
+decode	without_defaults	names = [null]|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:15:14;Unsuitable value type@2:8:22-2:9:23@2:8:22-2:24:38	none
+decode	without_defaults	names = -3|ages = 1 + s|e = 1|	Invalid operand@2:12:22-2:13:23@2:8:18-2:13:23;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:13:23;Unsupported argument@3:1:24-3:2:25@none	none
+decode	without_defaults	names = 1|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9	none
+decode	without_defaults	names = ["x", s, 3]|e = 1|	Missing required argument@1:1:0-1:1:0@none;Unsupported argument@2:1:20-2:2:21@none	none
+decode	without_defaults	names = yes|ages = missing|	Unknown variable@2:8:19-2:15:26@none;Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:15:26@2:8:19-2:15:26	none
+decode	without_defaults	names = ["x", s, 3]|child = 2|	Missing required argument@1:1:0-1:1:0@none;Unsupported argument@2:1:20-2:6:25@none	none
+decode	without_defaults	names = ["x", s, 3]|ages = o|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	names = ["x", s, 3]|ages = s|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	ages = nul|	Missing required argument@1:1:0-1:1:0@none	none
+decode	without_defaults	names = [1, s]|ages = 2|	Unsuitable value type@2:8:22-2:9:23@2:8:22-2:9:23	none
+decode	without_defaults	names = 2|ages = -3|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:10:19	none
+decode	without_defaults	names = 80|ages = { x = 1, y = s }|e = 1|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:24:34;Unsupported argument@3:1:35-3:2:36@none	none
+decode	without_defaults	names = 80|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:24:34	none
+decode	without_defaults	ages = 1|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = u|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9	none
+decode	without_defaults	ages = "5"|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:8:7-1:11:10	none
+decode	without_defaults	names = nuls|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:13:12@1:9:8-1:13:12	none
+decode	without_defaults	names = un|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:24:34	none
+decode	without_defaults	names = { a = s, b = 2 }|ages = -3|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:25:24;Unsuitable value type@2:8:32-2:9:33@2:8:32-2:10:34	none
+decode	without_defaults	names = 1.5|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	names = ["x", s, 3]|ages = { a = 1 }|	none	[x text 3]{a=1}
+decode	without_defaults	names = ["x", s, 3]|ages = -3|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:10:29	none
+decode	without_defaults	ages = "t"|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:8:7-1:11:10	none
+decode	without_defaults	names = 80|ages = [1, s]|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:14:24	none
+decode	without_defaults	names = u|ages = { x = 1, y = s }|e = 1|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33;Unsupported argument@3:1:34-3:2:35@none	none
+decode	without_defaults	names = { a = 1 }|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:18:17	none
+decode	without_defaults	names = ["x", s, 3]|ages = { x = 1, y = s }|port {}|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43;Unsupported block type@3:1:44-3:5:48@none	none
+decode	without_defaults	names = "t"|ages = { x = 1, y = s }|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	names = ["x", s, 3]|ages = o.a|check = 1|	Unsuitable value type@2:8:27-2:11:30@2:8:27-2:11:30;Unsupported argument@3:1:31-3:6:36@none	none
+decode	without_defaults	names = { a = s, b = 2 }|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:25:24;Unsuitable value type@2:8:32-2:9:33@2:8:32-2:24:48	none
+decode	without_defaults	ages = [1, s]|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:14:13	none
+decode	without_defaults	names = ["x", s, 3]|ages = l|f {}|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28;Unsupported block type@3:1:29-3:2:30@none	none
+decode	without_defaults	names = l|ages = n|	Unsuitable value type@2:8:17-2:9:18@2:8:17-2:9:18	none
+decode	without_defaults	names = ["x", s, 3]|check = 1|	Missing required argument@1:1:0-1:1:0@none;Unsupported argument@2:1:20-2:6:25@none	none
+decode	without_defaults	names = ["x", s, 3]|ages = o.a|	Unsuitable value type@2:8:27-2:11:30@2:8:27-2:11:30	none
+decode	without_defaults	names = { a = s, b = 2 }|ages = o|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:25:24;Unsuitable value type@2:8:32-2:9:33@2:8:32-2:9:33	none
+decode	without_defaults	names = "5"|ages = { x = 1, y = s }|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	names = ["x", s, 3]|ages = 1|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	names = nul|ages = { x = 1, y = s }|	Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35	none
+decode	without_defaults	check = 1|	Missing required argument@1:1:0-1:1:0@none;Missing required argument@1:1:0-1:1:0@none;Unsupported argument@1:1:0-1:6:5@none	none
+decode	without_defaults	ages = l|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = ["x", s, 3]|ages = { x = 1, y = s }|check = 1|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:24:43;Unsupported argument@3:1:44-3:6:49@none	none
+decode	without_defaults	names = s|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9	none
+decode	without_defaults	names = 80|ages = n|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:9:19	none
+decode	without_defaults	names = un|ages = [null]|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:8:18-2:9:19@2:8:18-2:14:24	none
+decode	without_defaults	names = 70000|ages = nul|	Unsuitable value type@1:9:8-1:14:13@1:9:8-1:14:13	none
+decode	without_defaults	names = ["x", s, 3]|ages = null|	none	[x text 3]{}
+decode	without_defaults	ages = n|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = u|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	names = ["x", s, 3]|ages = l|	Unsuitable value type@2:8:27-2:9:28@2:8:27-2:9:28	none
+decode	without_defaults	names = ["x", s, 3]|ages = secret|	Unsuitable value type@2:8:27-2:14:33@2:8:27-2:14:33	none
+decode	without_defaults	ages = ms|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:10:9@1:8:7-1:10:9	none
+decode	without_defaults	names = 1.5|ages = 1.5|	Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:11:22@2:8:19-2:11:22	none
+decode	without_defaults	names = ["x", s, 3]|ages = 80|	Unsuitable value type@2:8:27-2:10:29@2:8:27-2:10:29	none
+decode	without_defaults	ages = []|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:10:9	none
+decode	without_defaults	names = 70000|ages = 1 + s|	Invalid operand@2:12:25-2:13:26@2:8:21-2:13:26;Unsuitable value type@1:9:8-1:14:13@1:9:8-1:14:13;Unsuitable value type@2:8:21-2:9:22@2:8:21-2:13:26	none
+decode	without_defaults	names = n|ages = { x = 1, y = s }|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:24:33	none
+decode	without_defaults	ages = null|	Missing required argument@1:1:0-1:1:0@none	none
+decode	without_defaults	names = "t"|ages = -3|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:10:21	none
+decode	without_defaults	names = ["x", s, 3]|ages = yes|e = 1|	Unsuitable value type@2:8:27-2:11:30@2:8:27-2:11:30;Unsupported argument@3:1:31-3:2:32@none	none
+decode	without_defaults	ages = 80|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:10:9@1:8:7-1:10:9	none
+decode	without_defaults	ages = u|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:9:8	none
+decode	without_defaults	names = ["x", s, 3]|ages = nuls|	Unsuitable value type@2:8:27-2:12:31@2:8:27-2:12:31	none
+decode	without_defaults	names = ms|	error	error
+decode	without_defaults	names = "5"|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11	none
+decode	without_defaults	names = { a = s, b = 2 }|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:25:24	none
+decode	without_defaults	ages = -3|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:10:9	none
+decode	without_defaults	names = missing|ages = { x = 1, y = s }|	Unknown variable@1:9:8-1:16:15@none;Unsuitable value type@1:9:8-1:16:15@1:9:8-1:16:15;Unsuitable value type@2:8:23-2:9:24@2:8:23-2:24:39	none
+decode	without_defaults	names = o|ages = []|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9;Unsuitable value type@2:8:17-2:9:18@2:8:17-2:10:19	none
+decode	without_defaults	names = -3|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:10:9@1:9:8-1:11:10	none
+decode	without_defaults	names = "5"|ages = o|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:9:20	none
+decode	without_defaults	names = "5"|ages = { x = 1, y = s }|port {}|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35;Unsupported block type@3:1:36-3:5:40@none	none
+decode	without_defaults	ages = 70000|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:13:12@1:8:7-1:13:12	none
+decode	without_defaults	names = ["x", s, 3]|ages = 70000|	Unsuitable value type@2:8:27-2:13:32@2:8:27-2:13:32	none
+decode	without_defaults	names = "5"|ages = { x = 1, y = s }|child = 2|	Unsuitable value type@1:10:9-1:11:10@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:24:35;Unsupported argument@3:1:36-3:6:41@none	none
+decode	without_defaults	names = 1.5|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11	none
+decode	without_defaults	names = o.a|ages = u|	Unsuitable value type@1:9:8-1:12:11@1:9:8-1:12:11;Unsuitable value type@2:8:19-2:9:20@2:8:19-2:9:20	none
+decode	without_defaults	ages = secret|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:14:13@1:8:7-1:14:13	none
+decode	without_defaults	ages = [null]|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:9:8@1:8:7-1:14:13	none
+decode	without_defaults	ages = missing|	Missing required argument@1:1:0-1:1:0@none;Unknown variable@1:8:7-1:15:14@none;Unsuitable value type@1:8:7-1:15:14@1:8:7-1:15:14	none
+decode	without_defaults	ages = nuls|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:12:11@1:8:7-1:12:11	none
+decode	without_defaults	names = un|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10	none
+decode	without_defaults	ages = 1.5|	Missing required argument@1:1:0-1:1:0@none;Unsuitable value type@1:8:7-1:11:10@1:8:7-1:11:10	none
+decode	without_defaults	names = u|ages = null|	Unsuitable value type@1:9:8-1:10:9@1:9:8-1:10:9	none
+decode	without_defaults	names = l|ages = yes|	Unsuitable value type@2:8:17-2:11:20@2:8:17-2:11:20	none
+decode	without_defaults	names = un|ages = "t"|	Unsuitable value type@1:9:8-1:11:10@1:9:8-1:11:10;Unsuitable value type@2:9:19-2:10:20@2:8:18-2:11:21	none

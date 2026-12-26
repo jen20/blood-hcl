@@ -66,6 +66,10 @@ priv struct GoGroup { @hcl.Decode(label) name: str, @hcl.Decode(body) all: Map<s
 @derive(Decode)
 priv struct GoBodies { @hcl.Decode(block) group: Vec<GoGroup>, d: Map<str, str> = Map.new(), @hcl.Decode(remain) shared: GoShared }
 
+/// A list and a map that a body must give.
+@derive(Decode)
+priv struct GoWithoutDefaults { names: Vec<str>, ages: Map<str, i64> }
+
 priv fn listed(all: Vec<str>) -> str { "[${std.text.join(all, " ")}]" }
 
 priv fn optional_text(x: Option<str>) -> str { if x is .Some(t) { t.clone() } else { "none" } }
@@ -143,6 +147,11 @@ priv fn decoded_text(target: str, source: str, ctx: EvalContext) -> str fails { 
             let d = decode<GoRaw, Body>(move body, ctx)
             problems = sorted_diagnostics(d.diagnostics)
             if d.value is .Some(x) { value = show_raw(x)? }
+        },
+        "without_defaults" => {
+            let d = decode<GoWithoutDefaults, Body>(move body, ctx)
+            problems = sorted_diagnostics(d.diagnostics)
+            if d.value is .Some(x) { value = "${listed(x.names)}${mapped(["$name=${x.ages.lookup_str(name) ?? 0}" for name in x.ages.keys()])}" }
         },
         _ => {
             let DecodedStruct { value: made, kept, diagnostics } = decode<GoBodies, Body>(move body, ctx)

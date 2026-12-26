@@ -99,6 +99,12 @@ type goBodies struct {
 	Shared goShared          `hcl:",remain"`
 }
 
+// goWithoutDefaults has a list and a map that a body must give.
+type goWithoutDefaults struct {
+	Names []string         `hcl:"names"`
+	Ages  map[string]int64 `hcl:"ages"`
+}
+
 func placeText(r hcl.Range) string {
 	if r.Filename == "" {
 		return "none"
@@ -184,6 +190,10 @@ func (b goBodies) show() string {
 	return fmt.Sprintf("%s%s%d,%s", showAll(b.Group), showMap(b.D, func(s string) string { return s }), b.Shared.A, textOf(b.Shared.B))
 }
 
+func (w goWithoutDefaults) show() string {
+	return "[" + strings.Join(w.Names, " ") + "]" + showMap(w.Ages, func(n int64) string { return strconv.FormatInt(n, 10) })
+}
+
 // decodeTargets give a struct with its defaults, and its text after a decode.
 var decodeTargets = map[string]func() (target any, show func() string){
 	"services": func() (any, func() string) { var x goServices; return &x, func() string { return x.show() } },
@@ -191,6 +201,10 @@ var decodeTargets = map[string]func() (target any, show func() string){
 	"places":   func() (any, func() string) { var x goPlaces; return &x, func() string { return x.show() } },
 	"raw":      func() (any, func() string) { var x goRaw; return &x, func() string { return x.show() } },
 	"bodies":   func() (any, func() string) { var x goBodies; return &x, func() string { return x.show() } },
+	"without_defaults": func() (any, func() string) {
+		var x goWithoutDefaults
+		return &x, func() string { return x.show() }
+	},
 	"service": func() (any, func() string) {
 		x := goService{Host: "localhost"}
 		return &x, func() string { return x.show() }

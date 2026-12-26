@@ -258,7 +258,7 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
         let values: Vec<AttributeValue> = Vec.with_capacity(n)
         for slot in 0..n {
             let place = if any_names { Option.Some(slot) } else { read.found[slot] }
-            let made = AttributeValue { value: .None, problems: 0, failed: false, shows: Reveal { is_secret: false } }
+            let made = AttributeValue { value: .None, problems: 0, failed: false, shows: reveal_missing() }
             if place is .Some(i) { if types[if any_names { 0 } else { slot }] is .Some(ty) { made = evaluated_attribute<F>(read.attributes[i].expression, ty, hidden[at], ctx, f, mut marked, mut p) } }
             values.push(move made)
         }
@@ -272,7 +272,7 @@ priv fn evaluate_bodies<F: Functions>(planner: DecodePlanner, bodies: [ReadBody]
 priv fn evaluated_attribute<F: Functions>(e: Expression, ty: cty.Type, hidden: bool, ctx: EvalContext, f: F, mut marked: Map<str, bool>, mut p: Problems) -> AttributeValue from {} {
     let lost_marks = false
     let Outcome { value, diagnostics } = evaluate_noting<F>(e.as_view(), ctx, f, mut lost_marks)
-    let shows = Reveal { is_secret: hidden || lost_marks || value.contains_marks() || attribute_uses_marks(ctx, e, mut marked) }
+    let shows = reveal_attribute(ctx, e, hidden || lost_marks || value.contains_marks(), mut marked)
     let failed = diagnostics.has_errors()
     let out = AttributeValue { value: .None, problems: add_problems(mut p, 0, move diagnostics), failed, shows }
     out.value = .Some(value.convert(ty) catch {

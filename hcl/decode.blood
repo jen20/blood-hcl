@@ -73,44 +73,6 @@ priv struct DecodeState {
     any_marks: Option<bool>,
 }
 
-/// Whether an expression uses a variable with marks at any depth. The name of an
-/// attribute can come from a marked key, and an error about types can name it.
-/// The marks can be gone by then, so the value alone does not tell.
-///
-/// `known` has the answer for each variable that this looked at before.
-priv fn attribute_uses_marks(ctx: EvalContext, e: Expression, mut known: Map<str, bool>) -> bool {
-    if secrecy_of(e) != .Open { return true }
-    for t in e.variables() {
-        if known.lookup(t.root) is .Some(marked) {
-            if marked { return true }
-            continue
-        }
-        let marked = if ctx.variable(t.root) is .Some(v) { v.contains_marks() } else { false }
-        known.insert(t.root.clone(), marked)
-        if marked { return true }
-    }
-    false
-}
-
-/// Whether a mark can be anywhere in the decode.
-priv fn any_uses_marks(in: DecodeInput, mut st: DecodeState) -> bool {
-    if st.lost_marks { return true }
-    if st.any_marks is .Some(known) { return known }
-    let found = false
-    for i in 0..in.bodies.len() {
-        let b = in.bodies[i]
-        if !b.marks.is_empty() { found = true }
-        for a in b.attributes { if !found && attribute_uses_marks(in.context, a.expression, mut st.marked_variables) { found = true } }
-        if found { break }
-    }
-    for n in in.spec.nodes {
-        if found { break }
-        if n is .Expression { expression } { found = attribute_uses_marks(in.context, expression, mut st.marked_variables) }
-    }
-    st.any_marks = .Some(found)
-    found
-}
-
 /// Whether a value for a function of the caller has marks at any depth.
 priv fn note_marks(mut st: DecodeState, v: cty.Value) -> bool {
     let found = v.as_view().contains_marks_within(mut st.mark_budget)
@@ -274,7 +236,7 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
     let has_marks = value.contains_marks()
     out.value = value.convert(how.ty) catch {
         err => {
-            let shows = Reveal { is_secret: has_marks || st.lost_marks || attribute_uses_marks(in.context, e, mut st.marked_variables) }
+            let shows = reveal_attribute(in.context, e, has_marks || st.lost_marks, mut st.marked_variables)
             let summary = if how.of_block { "Invalid attribute value" } else { "Incorrect attribute value type" }
             let reason = shown_reason(shows, err, how.ty)
             let detail = if how.of_block { "Invalid value for attribute of \"${how.name}\" block: $reason." } else { "Inappropriate value for attribute \"${how.name}\": $reason." }
@@ -560,7 +522,7 @@ priv fn finish_node<A: SpecActions>(in: DecodeInput, body: u64, node: u64, mut a
             let has_marks = note_marks(mut st, inner.value)
             let value = A.call(mut a, function, move inner.value) catch {
                 err => {
-                    let shows = Reveal { is_secret: has_marks || any_uses_marks(in, mut st) }
+                    let shows = reveal_decode(in, has_marks, mut st)
                     let reason = call_error_text(shown_call_error(shows, move err))
                     let error = schema_error("Transform function failed", "Decoder transform returned an error: $reason.", range_of(in, place))
                     return failed_result<A>(in, node, add_problem(mut st.problems, problems, move error), place, mut a, mut st)

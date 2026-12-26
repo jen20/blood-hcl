@@ -52,6 +52,7 @@ func hclFixtures(dir, only string) error {
 		"json_texts.tsv":                       hclJSONTexts,
 		"../ext/testdata/user_functions.tsv":   hclUserFunctions,
 		"../ext/testdata/dynamic_blocks.tsv":   hclDynamicBlocks,
+		"../ext/testdata/dynamic_twice.tsv":    hclDynamicTwice,
 		"../ext/testdata/type_expressions.tsv": hclTypeExpressions,
 		"../ext/testdata/functions.tsv":        hclExpressionFunctions,
 		"../file/testdata/files.tsv":           hclFiles,

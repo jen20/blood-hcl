@@ -468,7 +468,9 @@ priv fn check_arguments<B>(mut d: DynamicBlock<B>) -> bool {
                 return false
             }
         }
-        for i in 0..all.len() { labels.push(owned_part(all[i])) }
+        // As in Go, a label has only the iterators of this expansion, and not those
+        // of an expansion of the body in it.
+        for i in 0..all.len() { labels.push(owned_part(all[i]).without_scope()) }
         let wanted = d.label_count
         if labels.len() != wanted {
             let is_more = labels.len() > wanted
@@ -501,7 +503,6 @@ priv fn take_labels<B>(mut d: DynamicBlock<B>, mut answers: Vec<hcl.QuestionAnsw
         let failed = false
         for _ in 0..d.labels.len() {
             let a = answers.try_pop() ?? { break }
-            if a.is_hidden { d.hides_labels = true }
             // As in Go, the labels after an error do not count.
             if failed { continue }
             if label_from(move a, mut diagnostics) is .Some(l) { labels.push(l) } else { failed = true }

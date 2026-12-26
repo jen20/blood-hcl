@@ -187,6 +187,14 @@ pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expressio
     e
 }
 
+/// Takes an expression out of its scope: it loses the variables and the marks from
+/// there. An extension needs this for an expression that belongs only to a scope
+/// of its own.
+pub fn Expression.without_scope(move e: Expression) -> Expression {
+    e.placement = []
+    e
+}
+
 /// The same as [[Iterators.place]], for the expression of an attribute.
 pub fn Iterators.place_attribute(mut t: Iterators, scope: IteratorScope, move a: Attribute, marks: cty.Marks) -> Attribute {
     let e = std.mem.replace(mut a.expression, empty_expression())

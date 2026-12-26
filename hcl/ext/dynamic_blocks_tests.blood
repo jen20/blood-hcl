@@ -186,6 +186,33 @@ test "dynamic blocks, their variables and transforms agree with Go" {
     }
 }
 
+test "two expansions of a body agree with Go" {
+    provide { std.sys.Host } {
+        let variables: Map<str, cty.Value> = .new()
+        for line in std.sys.Fs.read_text("hcl/ext/testdata/dynamic_blocks.tsv")?.lines() {
+            let f = line.split("\t")
+            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+        }
+        let ctx = hcl.EvalContext.of(move variables)
+        let spec = dynamic_spec(3)
+        let rows: u64 = 0
+        let wrong: Vec<str> = []
+        for line in std.sys.Fs.read_text("hcl/ext/testdata/dynamic_twice.tsv")?.lines() {
+            let f = line.split("\t")
+            let file: hcl.file.FileBody = if f[1].starts_with("{") { .Json(hcl.parse_json(std.bytes.of_str(f[1]), "f").get()?) } else { .Native(parsed("${f[1].replace("|", "\n")}\n")?) }
+            let want = "${f[2]}\t${f[3]}"
+            let twice = decoded(expand(expand(file.clone())), spec, ctx)?
+            let parts: Vec<Expanded<hcl.file.FileBody, AnyCollection>> = [expand(move file)]
+            let merged = decoded(expand(hcl.Merged.new(move parts)), spec, ctx)?
+            for got in [twice, merged] { if got != want { wrong.push("${f[1]}\n  got ${after_type(got)}\n want ${after_type(want)}") } }
+            rows = rows + 1
+        }
+        if wrong.len() > 0 { let _ = dbg("${wrong.len()} wrong\n${std.text.join(wrong[..std.num.min(wrong.len(), 8)].to_vec(), "\n")}") }
+        assert wrong.len() == 0
+        assert rows > 0
+    }
+}
+
 priv fn context_with(variables: [(str, str)]) -> hcl.EvalContext from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
     let all: Map<str, cty.Value> = .new()
     for (name, program) in variables { all.insert(name.clone(), value_of_program(program)?) }

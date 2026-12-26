@@ -192,13 +192,13 @@ test "a dynamic block can make dynamic blocks for the next expansion" {
     let through = hidden.replace("[1]", "[outer.value]").replace("[outer.value]\n  content", "[m.value]\n  content")
     let e = maps.decode(expand(expand(parsed(through)?)), ctx).diagnostics
     assert e.has_errors() && !std.text.join(all_messages(e), " ").contains("zebra")
-    // Here the label has no marks, because they are only on the block around it.
+    // Here the collection has no marks, because they are only on the block around it.
     let deep = "dynamic \"w\" {\n for_each = secret\n iterator = outer\n content {\n  dynamic \"dynamic\" {\n   for_each = [\"m\"]\n   labels = [\"m\"]\n   content {\n    for_each = [1, 2]\n    labels = [outer.value]\n    content {\n    }\n   }\n  }\n }\n}\n"
     let around = hcl.Spec.block_list("w", hcl.BlockCount {}, maps.clone())
-    for text in [deep.clone(), deep.replace("[1, 2]", "[outer.value, outer.value]").replace("labels = [outer.value]", "labels = [m.value]")] {
-        let f = around.decode(expand(expand(parsed(text)?)), ctx).diagnostics
-        assert all_messages(f)[0].contains("Duplicate m block") && !std.text.join(all_messages(f), " ").contains("zebra")
-    }
+    // As in Go, a label does not have the iterators of the first expansion.
+    assert [x.summary.clone() for x in around.decode(expand(expand(parsed(deep)?)), ctx).diagnostics.items][0] == "Unknown variable"
+    let f = around.decode(expand(expand(parsed(deep.replace("[1, 2]", "[outer.value, outer.value]").replace("labels = [outer.value]", "labels = [m.value]"))?)), ctx).diagnostics
+    assert all_messages(f)[0].contains("Duplicate m block") && !std.text.join(all_messages(f), " ").contains("zebra")
 }
 
 /// A body of an application that has marks and hides its labels.

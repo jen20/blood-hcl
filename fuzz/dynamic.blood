@@ -15,7 +15,7 @@ priv fn result_of<B: hcl.AnyBody + std.Clone>(spec: hcl.Spec, move body: B, ctx:
 
 /// Decodes a body with dynamic blocks in all the ways that there are. `has_dynamic`
 /// says whether the source can have such a block.
-priv fn problem_in_dynamic<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move body: B, files: hcl.DiagnosticWriter, has_dynamic: bool) -> Option<str> from {} {
+priv fn problem_in_dynamic<B: hcl.AnyBody + std.Clone + std.Storable>(mut t: std.Tape, move body: B, files: hcl.DiagnosticWriter, has_dynamic: bool) -> Option<str> from {} {
     let ctx = hcl.EvalContext.of(variables())
     let spec = some_spec(mut t)
     let which: hcl.ext.DynamicVariables = if t.bool() { .All } else { .ExpansionOnly }
@@ -35,7 +35,31 @@ priv fn problem_in_dynamic<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move bod
     if twice.0 != expanded.0 { return .Some("an expansion of an expansion gives another value") }
     let made = hcl.decode_with<Tree, hcl.ext.Expanded<B, hcl.ext.AnyCollection>, hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>>>(hcl.ext.expand(body.clone()), ctx, functions())
     if problem_in_text(made.diagnostics, files) is .Some(problem) { return .Some(problem) }
+    if problem_in_kept(body.clone(), ctx, files) is .Some(problem) { return .Some(problem) }
     problem_in_spec(mut t, hcl.ext.expand(move body), files)
+}
+
+/// Decodes the bodies that a struct kept, with their reading and with another one.
+priv fn problem_in_kept<B: hcl.AnyBody + std.Clone + std.Storable>(move body: B, ctx: hcl.EvalContext, files: hcl.DiagnosticWriter) -> Option<str> from {} {
+    let functions = functions()
+    let reading = hcl.Reading.new(ctx, functions)
+    let other = hcl.Reading.new(ctx, functions)
+    let hcl.DecodedStruct { value, kept, diagnostics } = hcl.decode_in<Tree, hcl.ext.Expanded<B, hcl.ext.AnyCollection>, hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>>>(hcl.ext.expand(move body), mut reading)
+    if problem_in_text(diagnostics, files) is .Some(problem) { return .Some(problem) }
+    let work: Vec<Tree> = []
+    if move value is .Some(tree) { work.push(move tree) }
+    while work.try_pop() is .Some(tree) {
+        let Tree { b, rest, .. } = move tree
+        for one in move b { work.push(move one) }
+        let rest_body = kept.take(rest) ?? { return .Some("a body that a struct kept is not there") }
+        let spec = hcl.Spec.object([("x", hcl.Spec.attribute("x", .Dynamic)), ("content", hcl.Spec.block_tuple("content", hcl.BlockCount {}, hcl.Spec.attribute("value", .Dynamic)))])
+        let wrong = spec.decode_in(rest_body.clone(), mut other, mut Actions {})
+        if problem_in_text(wrong.diagnostics, files) is .Some(problem) { return .Some(problem) }
+        let right = spec.decode_in(move rest_body, mut reading, mut Actions {})
+        if problem_in_text(right.diagnostics, files) is .Some(problem) { return .Some(problem) }
+        if right.diagnostics.items.any(|d| d.summary == "Missing iterators") { return .Some("a kept body does not find its iterators") }
+    }
+    .None
 }
 
 pub fn check_dynamic(mut t: std.Tape, source: [u8]) -> Option<str> from {} {

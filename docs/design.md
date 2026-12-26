@@ -294,7 +294,7 @@ Tests run locally for now. GitHub Actions comes later. The README lists each dif
 5. `hcl.write` and `hclfmt`.
 6. `hcl.ext` and `cty.msgpack`.
 
-The work happens on `main`, in small commits. The tickets are in `.scratch/blood-hcl/issues`. A ticket can start when all the tickets that block it are done.
+The work happens on `main`, in small commits.
 
 ## Limits of the compiler
 

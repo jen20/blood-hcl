@@ -1,0 +1,239 @@
+/// The nodes of a specification that make a value from blocks.
+namespace hcl
+
+/// Takes the result of the body of a block.
+priv fn take_body(mut st: DecodeState, body: u64) -> Decoded from {} {
+    match std.mem.replace(mut st.of_bodies[body], .None) { .Some(d) => d, .None => no_result(.Missing { body }) }
+}
+
+/// The errors about the only block of a type. `place` gets the place of a node
+/// without a block.
+priv fn only_block(in: DecodeInput, body: u64, node: u64, type_name: str, required: bool, mut p: Problems) -> (Option<u64>, u64) from {} {
+    let read = in.bodies[body]
+    let r = in.plans.places[node]
+    let all = read.blocks[r]
+    if all.len() == 0 {
+        if !required { return (.None, 0) }
+        return (.None, new_problem(mut p, schema_error("Missing $type_name block", "A block of type \"$type_name\" is required here.", read.missing_item.clone())))
+    }
+    if read.repeated.lookup(r) is .Some(other) {
+        let detail = "Only one block of type \"$type_name\" is allowed. Previous definition was at ${definition_of(in.bodies[all[0]])}."
+        return (.Some(all[0]), new_problem(mut p, schema_error("Duplicate $type_name block", detail, .Some(other))))
+    }
+    (.Some(all[0]), 0)
+}
+
+priv fn decode_block<A: SpecActions>(in: DecodeInput, body: u64, node: u64, type_name: str, required: bool, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let (only, problems) = only_block(in, body, node, type_name, required, mut st.problems)
+    let .Some(child) = only else {
+        return Decoded { value: cty.Value.null(plain_type<A>(in, node, mut a, mut st)), problems, failed: problems != 0, place: .Missing { body }, exact: true }
+    }
+    let found = take_body(mut st, child)
+    found.failed = found.failed || problems != 0
+    found.problems = join_problems(mut st.problems, problems, found.problems)
+    found
+}
+
+/// The parts of a [[SpecNode.Sequence]].
+@derive(Copy)
+priv struct SequenceUse { kind: BlocksKind, type_name: view str, content: u64, count: BlockCount }
+
+priv fn decode_sequence<A: SpecActions>(in: DecodeInput, body: u64, node: u64, how: SequenceUse, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let read = in.bodies[body]
+    let blocks = read.blocks[in.plans.places[node]]
+    let type_name = how.type_name
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place: .Missing { body }, exact: false }
+    let values: Vec<cty.Value> = Vec.with_capacity(blocks.len())
+    let places: Vec<Place> = Vec.with_capacity(blocks.len())
+    let exact = true
+    for child in blocks {
+        let Decoded { value, problems, failed, place, exact: same } = take_body(mut st, child)
+        if places.len() == 0 { out.place = place }
+        out.problems = join_problems(mut st.problems, out.problems, problems)
+        out.failed = out.failed || failed
+        if in.bodies[child].unknown {
+            // As in Go, the blocks after this one do not count.
+            out.value = cty.Value.unknown(plain_type<A>(in, node, mut a, mut st))
+            out.exact = true
+            return out
+        }
+        exact = exact && same
+        values.push(value.with_marks(in.bodies[child].marks.clone()))
+        places.push(place)
+    }
+    let n = values.len()
+    let least = how.count.least
+    if n < least { reject(mut out, mut st.problems, schema_error("Insufficient $type_name blocks", "At least $least \"$type_name\" blocks are required.", read.missing_item.clone())) }
+    else if how.count.most is .Some(most) {
+        if n > most { reject(mut out, mut st.problems, schema_error("Too many $type_name blocks", "No more than $most \"$type_name\" blocks are allowed.", range_of(in, places[most]))) }
+    }
+    if how.kind == .Tuple { out.value = cty.Value.tuple(move values); return out }
+    if n == 0 {
+        out.value = empty_collection(plain_type<A>(in, node, mut a, mut st))
+        out.exact = true
+        return out
+    }
+    let first = values[0].type_of()
+    let same = exact
+    if !same {
+        same = true
+        for i in 1..n { if values[i].type_of() != first { same = false; break } }
+    }
+    match try collect(how.kind, move values, same) {
+        .Ok(v) => { out.value = move v; out.exact = exact },
+        .Err(err) => {
+            let summary = "Unconsistent argument types in $type_name blocks"
+            if first_index(err.path, n) is .Some(i) {
+                // The reason can have a name from a value with marks, so it is not here.
+                reject(mut out, mut st.problems, schema_error(summary, "Block with index $i has inconsistent argument types.", range_of(in, places[i])))
+            } else {
+                reject(mut out, mut st.problems, schema_error(summary, "Corresponding attributes in all blocks of this type must be the same.", range_of(in, places[0])))
+            }
+        },
+    }
+    out
+}
+
+/// Makes a list or set. `same` is whether the values have the same type.
+priv fn collect(kind: BlocksKind, move values: Vec<cty.Value>, same: bool) -> cty.Value from {} fails { cty.PathError } {
+    if !same {
+        let u = cty.Type.unify([v.type_of().to_owned() for v in values], .Unsafe) ?? { fail no_common_type() }
+        // This unifies the types again, but the result has the type of the elements
+        // only once, unlike the results of [[cty.Unified.convert]].
+        if !(u.ty is .Dynamic) { return cty.Value.tuple(move values).convert(if kind == .Set { .Set(.Dynamic) } else { .List(.Dynamic) })? }
+        // As in Go, the elements are then unknown.
+        for i in 0..values.len() { values[i] = u.convert(i, std.mem.replace(mut values[i], cty.Value.null(.Dynamic)))? }
+    }
+    if kind == .Set { cty.Value.set(move values) catch { _ => fail no_common_type() } } else { cty.Value.list(move values) catch { _ => fail no_common_type() } }
+}
+
+priv fn no_common_type() -> cty.PathError { cty.PathError { path: .new(), message: "the values must have the same type" } }
+
+/// The empty collection of a type, or an unknown value for any other type.
+priv fn empty_collection(move ty: cty.Type) -> cty.Value from {} {
+    let made: Option<cty.Value> = match move ty {
+        .List(e) => (try cty.Value.list_of(move e, [])).ok(),
+        .Set(e) => (try cty.Value.set_of(move e, [])).ok(),
+        .Map(e) => (try cty.Value.map_of(move e, [])).ok(),
+        _ => .None,
+    }
+    made ?? cty.Value.unknown(.Dynamic)
+}
+
+/// The index in the first step of a path, if it is less than `n`.
+priv fn first_index(p: cty.Path, n: u64) -> Option<u64> {
+    let steps = p.steps()
+    if steps.len() == 0 { return .None }
+    let .Index(key) = steps[0] else { return .None }
+    let .Ok(number) = (try key.as_number()) else { return .None }
+    let i = number.to_i64() ?? { return .None }
+    if i >= 0 && i.to_u64() < n { .Some(i.to_u64()) } else { .None }
+}
+
+/// The parts of a [[SpecNode.Keyed]].
+@derive(Copy)
+priv struct KeyedUse { kind: KeyedKind, type_name: view str, content: u64, depth: u64 }
+
+/// A map or object in a [[SpecNode.Keyed]], or an element of the last one of
+/// them. It comes after the one that it is in.
+priv struct KeyNode { parent: u64, key: str, value: Option<cty.Value>, elements: Vec<(str, cty.Value)> }
+
+priv fn decode_keyed<A: SpecActions>(in: DecodeInput, body: u64, node: u64, how: KeyedUse, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let blocks = in.bodies[body].blocks[in.plans.places[node]]
+    let type_name = how.type_name
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: 0, failed: false, place: .Missing { body }, exact: false }
+    if blocks.len() > 0 { if st.of_bodies[blocks[0]] is .Some(first) { out.place = first.place } }
+    let tree: Vec<KeyNode> = [KeyNode { parent: 0, key: "", value: .None, elements: [] }]
+    let places: Map<(u64, str), u64> = .new()
+    let exact = how.kind == .Map
+    for child in blocks {
+        let block = in.bodies[child]
+        if block.unknown {
+            // As in Go, the blocks from this one on do not count.
+            out.value = cty.Value.unknown(plain_type<A>(in, node, mut a, mut st))
+            out.exact = true
+            return out
+        }
+        let Decoded { value, problems, failed, exact: same, .. } = take_body(mut st, child)
+        out.problems = join_problems(mut st.problems, out.problems, problems)
+        out.failed = out.failed || failed
+        // The body has all the labels, because the schema asks for them.
+        if block.labels.len() < how.depth { continue }
+        let at: u64 = 0
+        let is_new = false
+        for i in 0..how.depth {
+            let key = (at, block.labels[i].text.clone())
+            if places.lookup(key) is .Some(next) { at = next; is_new = false; continue }
+            places.insert(move key, tree.len())
+            tree.push(KeyNode { parent: at, key: block.labels[i].text.clone(), value: .None, elements: [] })
+            at = tree.len() - 1
+            is_new = true
+        }
+        if !is_new {
+            let hides_labels = block.hides_labels || !block.marks.is_empty()
+            // The labels can come from a value with marks.
+            let labels = if hides_labels { " with the same labels" } else { "" }
+            if !hides_labels { for l in block.labels { labels.push(" ${cty.quoted(l.text)}") } }
+            let detail = "A block for $type_name$labels was already defined. The $type_name labels must be unique."
+            reject(mut out, mut st.problems, schema_error("Duplicate $type_name block", detail, .Some(definition_of(block))))
+            continue
+        }
+        exact = exact && same
+        tree[at].value = .Some(value.with_marks(block.marks.clone()))
+    }
+    if tree.len() == 1 {
+        if how.kind == .Object { out.value = cty.Value.object([]); return out }
+        out.value = empty_collection(plain_type<A>(in, node, mut a, mut st))
+        out.exact = true
+        return out
+    }
+    while (try tree.pop()) is .Ok(next) {
+        let KeyNode { parent, key, value, elements } = move next
+        let whole = if value is .Some(v) { v } else {
+            // The labels of two blocks can differ and still be the same key,
+            // because a key is in NFC. The last block counts.
+            elements.reverse()
+            if how.kind == .Object { cty.Value.object(move elements) } else {
+                cty.Value.map(move elements) catch {
+                    cty.ElementsError.Empty | cty.ElementsError.Mixed { .. } => {
+                        let detail = "Corresponding attributes in all blocks of this type must be the same."
+                        reject(mut out, mut st.problems, schema_error("Unconsistent argument types in $type_name blocks", detail, range_of(in, out.place)))
+                        return out
+                    }
+                }
+            }
+        }
+        if tree.len() == 0 { out.value = move whole; break }
+        push_exact(mut tree[parent].elements, (key, whole))
+    }
+    out.exact = exact
+    out
+}
+
+priv fn decode_block_attributes<F: Functions, A: SpecActions>(in: DecodeInput, body: u64, node: u64, type_name: str, element: cty.Type, required: bool, f: F, mut a: A, mut st: DecodeState) -> Decoded from {} {
+    let (only, problems) = only_block(in, body, node, type_name, required, mut st.problems)
+    let whole = cty.Type.Map(element.without_optional_attributes())
+    let .Some(child) = only else { return Decoded { value: cty.Value.null(move whole), problems, failed: problems != 0, place: .Missing { body }, exact: true } }
+    let read = in.bodies[child]
+    let out = Decoded { value: cty.Value.unknown(.Dynamic), problems: join_problems(mut st.problems, problems, read.problems), failed: problems != 0 || read.failed, place: .Definition { body: child }, exact: true }
+    let n = read.attributes.len()
+    if n == 0 { out.value = empty_collection(move whole); return out }
+    let values: Vec<(str, cty.Value)> = Vec.with_capacity(n)
+    for i in 0..n {
+        let given = read.attributes[i]
+        let found = attribute_value<F, A>(in, .Attribute { body: child, index: i }, given, AttributeUse { ty: element, name: type_name, of_block: true }, f, mut a, mut st)
+        out.problems = join_problems(mut st.problems, out.problems, found.problems)
+        out.failed = out.failed || found.failed
+        out.exact = out.exact && found.exact
+        values.push((given.name.clone(), move found.value))
+    }
+    out.value = cty.Value.map(move values) catch {
+        cty.ElementsError.Empty | cty.ElementsError.Mixed { .. } => {
+            let detail = "The attributes of the \"$type_name\" block must have values of the same type."
+            reject(mut out, mut st.problems, schema_error("Invalid attribute values", detail, .Some(definition_of(read))))
+            out.exact = true
+            cty.Value.unknown(move whole)
+        }
+    }
+    out
+}

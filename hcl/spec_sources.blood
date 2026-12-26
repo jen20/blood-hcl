@@ -1,0 +1,119 @@
+/// Where the value of a specification comes from: its source, and the variables that
+/// a decode needs.
+namespace hcl
+
+/// The source of the value that the specification gives for the body, for a
+/// diagnostic about that value.
+///
+/// This helps most for a specification of one attribute or block. For an object
+/// or a tuple, it is the place where a missing attribute belongs. For several
+/// blocks, it is that of the first one. It is none for a constant, and if the
+/// specification is not valid.
+pub fn SpecView.source_range<B: AnyBody + std.Clone>(move v: SpecView, move body: B) -> Option<Range> from {} {
+    let none = EvalContext.new()
+    v.source_range_with<B, NoFunctions>(move body, none, NoFunctions {})
+}
+
+/// The same as [[SpecView.source_range]], for a body that needs variables and
+/// functions, such as one with dynamic blocks.
+pub fn SpecView.source_range_with<B: AnyBody + std.Clone, F: Functions>(move v: SpecView, move body: B, context: EvalContext, functions: F) -> Option<Range> from {} {
+    let plans = (try plan_spec(v)).ok() ?? { return .None }
+    let problems = no_problems()
+    let reading = Reading.new(context, functions)
+    let bodies = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading).0
+    let in = DecodeInput { spec: v.of, plans, bodies, context }
+    range_of(in, place_of_node(in, 0, v.node))
+}
+
+/// See [[SpecView.source_range]].
+pub fn Spec.source_range<B: AnyBody + std.Clone>(s: Spec, move body: B) -> Option<Range> from {} { s.as_view().source_range<B>(move body) }
+
+/// See [[SpecView.source_range_with]].
+pub fn Spec.source_range_with<B: AnyBody + std.Clone, F: Functions>(s: Spec, move body: B, context: EvalContext, functions: F) -> Option<Range> from {} { s.as_view().source_range_with<B, F>(move body, context, functions) }
+
+priv fn place_of_node(in: DecodeInput, first_body: u64, first_node: u64) -> Place {
+    let body = first_body
+    let node = first_node
+    while true {
+        let read = in.bodies[body]
+        match in.spec.nodes[node] {
+            .Object { .. } | .Tuple { .. } => return .Missing { body },
+            .Constant { .. } => return .Nowhere,
+            .Expression { .. } => return .Expression { node },
+            .Attribute { .. } => return if read.found[in.plans.places[node]] is .Some(index) { .Attribute { body, index } } else { .Missing { body } },
+            .Label { index, .. } => {
+                let i = in.plans.first_label[read.plan] + index
+                return if i < read.labels.len() { .Label { body, index: i } } else { .Definition { body } }
+            },
+            .Default { primary, .. } => node = primary,
+            .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => node = wrapped,
+            .BlockAttributes { .. } => {
+                let blocks = read.blocks[in.plans.places[node]]
+                return if blocks.len() > 0 { .Definition { body: blocks[0] } } else { .Missing { body } }
+            },
+            .Block { content, .. } | .Sequence { content, .. } | .Keyed { content, .. } => {
+                let blocks = read.blocks[in.plans.places[node]]
+                if blocks.len() == 0 { return .Missing { body } }
+                body = blocks[0]
+                node = content
+            },
+        }
+    }
+    .Nowhere
+}
+
+/// A node, and the body that it decodes.
+@derive(Copy)
+priv struct NodeInBody { body: u64, node: u64 }
+
+/// The variables that the specification needs for this body, with the steps
+/// after each one, in the order of the specification. A caller can use this to
+/// find what it must evaluate first. The variables of [[Spec.evaluate]] are not
+/// here.
+///
+/// If the body does not fit the specification, some of them can be missing.
+pub fn SpecView.variables<B: AnyBody + std.Clone>(move v: SpecView, move body: B) -> Vec<Traversal> from {} {
+    let none = EvalContext.new()
+    v.variables_with<B, NoFunctions>(move body, none, NoFunctions {})
+}
+
+/// The same as [[SpecView.variables]], for a body that needs variables and
+/// functions, such as one with dynamic blocks.
+pub fn SpecView.variables_with<B: AnyBody + std.Clone, F: Functions>(move v: SpecView, move body: B, context: EvalContext, functions: F) -> Vec<Traversal> from {} {
+    let plans = (try plan_spec(v)).ok() ?? { return [] }
+    let problems = no_problems()
+    let reading = Reading.new(context, functions)
+    let bodies = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading).0
+    let s = v.of
+    let out: Vec<Traversal> = []
+    let work: Vec<NodeInBody> = [NodeInBody { body: 0, node: v.node }]
+    while (try work.pop()) is .Ok(NodeInBody { body: at, node }) {
+        let read = bodies[at]
+        match s.nodes[node] {
+            .Object { parts, .. } | .Tuple { parts } => for i in 0..parts.len() { work.push(NodeInBody { body: at, node: parts[parts.len() - 1 - i] }) },
+            .Constant { .. } | .Label { .. } => (),
+            .Expression { expression } => for t in expression.variables() { out.push(t.clone()) },
+            .Attribute { .. } => if read.found[plans.places[node]] is .Some(i) { for t in move read.attributes[i].expression.variables() { out.push(move t) } },
+            .Default { primary, other } => {
+                work.push(NodeInBody { body: at, node: other })
+                work.push(NodeInBody { body: at, node: primary })
+            },
+            .Evaluate { wrapped, .. } | .Call { wrapped, .. } | .Refine { wrapped, .. } | .Validate { wrapped, .. } => work.push(NodeInBody { body: at, node: wrapped }),
+            .BlockAttributes { .. } => for child in read.blocks[plans.places[node]] {
+                // The attributes are in the order of the source.
+                if !bodies[child].failed { for one in bodies[child].attributes { for t in move one.expression.variables() { out.push(move t) } } }
+            },
+            .Block { content, .. } | .Sequence { content, .. } | .Keyed { content, .. } => {
+                let blocks = read.blocks[plans.places[node]]
+                for i in 0..blocks.len() { work.push(NodeInBody { body: blocks[blocks.len() - 1 - i], node: content }) }
+            },
+        }
+    }
+    out
+}
+
+/// See [[SpecView.variables]].
+pub fn Spec.variables<B: AnyBody + std.Clone>(s: Spec, move body: B) -> Vec<Traversal> from {} { s.as_view().variables<B>(move body) }
+
+/// See [[SpecView.variables_with]].
+pub fn Spec.variables_with<B: AnyBody + std.Clone, F: Functions>(s: Spec, move body: B, context: EvalContext, functions: F) -> Vec<Traversal> from {} { s.as_view().variables_with<B, F>(move body, context, functions) }

@@ -613,6 +613,7 @@ These are the differences from the package `gohcl`.
 - A variable with marks is never in the text. Go says that a null value with marks is null.
 - As in Go, each diagnostic shows the whole lines of its source. If many errors are on one long line, the text repeats that line for each of them, so it grows with the number of errors times the length of the line.
 - After a diagnostic, the text has its causes, each with a level that says how deep it is. Go has only the text of these errors in the detail. The causes of one diagnostic can show about 64 KiB of source. The causes after the one that reaches this limit have only their line and column in place of the source.
+- A `Diagnostic` cannot hold details that an application defines, as `Diagnostic.Extra` can in Go. Blood has no type that can hold data of any type. Keep such details in a list of your own, next to the diagnostics. For a problem with a function call, `Diagnostic.call` has the details.
 - A `RangeScanner` can start at any position. In Go, `NewRangeScannerFragment` also skips as many bytes as the byte offset of that position.
 
 ### `hcl.file`
@@ -664,6 +665,7 @@ These differences are between `Tokens.from_value` and `TokensForValue` in Go.
 
 - An unknown value, an infinity, a capsule and a value with marks give a `cty.PathError`, also inside another value. Go panics for an unknown value, a capsule and most values with marks. It writes a null value with marks as `null`.
 - A whole number that does not come back from its fewest digits has all its digits. For example, the float 1e23 becomes `99999999999999991611392`. Go writes a 1 with 23 zeros, which is another number.
+- As in Go, a string with several lines becomes a quoted string with `\n` escapes. `swift-hcl` can write a heredoc. To get one, make the tokens with `Tokens.lex`.
 - A number with more digits than a number in a source can have (512 bits) gives an error. Go writes digits that give another number.
 - The key `for` has quotes if it is the first one of an object, and so does each key that starts with a byte order mark. The result of Go does not parse, or gives another key.
 - `Tokens.call` writes a name such as `a::f` as separate tokens, and refuses a name that is not an identifier. `Tokens.call_expanding` adds `...` after the last argument. In Go, the caller must add these tokens.

@@ -21,9 +21,6 @@ pub struct BodyDescription {
     pub number: u64,
 }
 
-/// Stands for the specification of a block that has only attributes.
-priv const ONLY_ATTRIBUTES: u64 = 18446744073709551615
-
 /// The variables that a decode of the expanded body needs, with the steps after
 /// each one. Use this in place of [[hcl.Spec.variables]].
 ///
@@ -33,7 +30,9 @@ pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: Dy
     // The specifications of the bodies that the search found. They are different
     // parts of `spec`, so there are not more of them than parts.
     let specs: Vec<hcl.SpecView> = [spec.as_view()]
-    let children: Vec<Option<Map<str, u64>>> = [.None]
+    // For each one, the types of its blocks and the places of their specifications.
+    // A block that has only attributes has none.
+    let children: Vec<Option<Map<str, Option<u64>>>> = [.None]
     let schemas: Vec<hcl.BodySchema> = [spec.implied_schema()]
     let search = new_search(move body)
     let out: Vec<hcl.Traversal> = []
@@ -42,13 +41,13 @@ pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: Dy
         let place = number
         if move type_name is .Some(name) {
             if children[number].is_none() {
-                let found: Map<str, u64> = .new()
+                let found: Map<str, Option<u64>> = .new()
                 for inner in specs[number].blocks() {
                     let .Some(content) = inner.content else {
-                        found.insert(inner.type_name.to_owned(), ONLY_ATTRIBUTES)
+                        found.insert(inner.type_name.to_owned(), .None)
                         continue
                     }
-                    found.insert(inner.type_name.to_owned(), specs.len())
+                    found.insert(inner.type_name.to_owned(), .Some(specs.len()))
                     specs.push(content)
                     children.push(.None)
                     schemas.push(content.implied_schema())
@@ -56,11 +55,12 @@ pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: Dy
                 children[number] = .Some(move found)
             }
             let .Some(known) = children[number] else { continue }
-            place = known.lookup_str(name) ?? { continue }
-            if place == ONLY_ATTRIBUTES {
+            let of_block = known.lookup_str(name) ?? { continue }
+            let .Some(own) = of_block else {
                 if which == .All { for a in hcl.AnyBody.just_attributes<B>(move at).value { add_variables(mut search.iterators, scope, a.expression(), mut out) } }
                 continue
             }
+            place = own
         }
         visit(mut search.iterators, mut search.waiting, move at, scope, schemas[place], place, which, mut out)
     }

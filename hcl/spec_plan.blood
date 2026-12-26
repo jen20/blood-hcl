@@ -153,10 +153,12 @@ priv fn plan_spec(v: SpecView) -> SpecPlans from {} fails { SpecError } {
     let out = SpecPlans { plans: [], tops: [v.node], first_label: [0], places: Vec.filled(v.node + 1, 0u64) }
     let labels: Vec<Vec<LabelName>> = []
     let readers: Vec<Vec<(u64, Option<u64>)>> = []
+    // Whether each plan is for a block whose attributes can have any names.
+    let only_attributes: Vec<bool> = [false]
     let at: u64 = 0
     while at < out.tops.len() {
-        // The plan of the attributes of a block needs nothing from the nodes.
-        if s.nodes[out.tops[at]] is .BlockAttributes { .. } && at > 0 && out.first_label[at] == ATTRIBUTES_ONLY {
+        // Such a plan needs nothing from the nodes.
+        if only_attributes[at] {
             out.plans.push(BodyPlan { only_attributes: true, schema: BodySchema { attributes: [], blocks: [] }, attributes: no_names(), types: no_names(), readers_of: [], readers: [] })
             labels.push([])
             readers.push([])
@@ -178,7 +180,8 @@ priv fn plan_spec(v: SpecView) -> SpecPlans from {} fails { SpecError } {
                 if names.len() == 0 { fail SpecError.NoLabels { type_name: type_name.clone() } }
                 first = names.len()
             }
-            out.first_label.push(if content.is_none() { ATTRIBUTES_ONLY } else { first })
+            out.first_label.push(first)
+            only_attributes.push(content.is_none())
         }
         out.plans.push(move plan)
         labels.push(move found)
@@ -199,9 +202,6 @@ priv fn plan_spec(v: SpecView) -> SpecPlans from {} fails { SpecError } {
     }
     out
 }
-
-/// The value of [[SpecPlans.first_label]] for a plan of only attributes.
-priv const ATTRIBUTES_ONLY: u64 = 18446744073709551615
 
 /// The types that a function of the caller gives, by the node. Each one is found
 /// only once.

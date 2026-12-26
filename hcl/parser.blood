@@ -118,7 +118,7 @@ priv fn peek(p: Parser) -> Token {
     t
 }
 
-priv fn read(mut p: Parser) -> Token {
+priv fn read_token(mut p: Parser) -> Token {
     let (t, next) = next_token(p)
     p.next = next
     t
@@ -159,7 +159,7 @@ priv fn recover(mut p: Parser, end: TokenKind) {
     let start = opposite(end)
     let depth: u64 = 0
     while true {
-        let t = read(mut p)
+        let t = read_token(mut p)
         if t.kind == .EOF { return }
         if t.kind == end {
             if depth == 0 { return }
@@ -176,7 +176,7 @@ priv fn recover_after_item(mut p: Parser) {
     p.recovery = true
     let open: Vec<TokenKind> = []
     while true {
-        let t = read(mut p)
+        let t = read_token(mut p)
         match t.kind {
             .EOF => return,
             .Newline => if open.len() == 0 { return },

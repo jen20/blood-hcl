@@ -12,7 +12,7 @@ priv struct ItemsFrom { open: Span, first: u64 }
 
 /// Reads the opening bracket of a tuple or of a `for` expression.
 priv fn start_tuple(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
-    let open = read(mut p).span
+    let open = read_token(mut p).span
     p.newlines.push(false)
     if is_word(p, peek(p), b"for") { return start_for(mut p, mut waiting, open, .CBrack) }
     next_element(mut p, mut waiting, ItemsFrom { open, first: p.items.len() })
@@ -30,7 +30,7 @@ priv fn finish_element(mut p: Parser, mut waiting: Vec<Pending>, items: ItemsFro
     let next = peek(p)
     if next.kind == .CBrack { return close_items(mut p, items, .CBrack, false) }
     if next.kind == .Comma {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         return next_element(mut p, mut waiting, items)
     }
     if !p.recovery {
@@ -41,7 +41,7 @@ priv fn finish_element(mut p: Parser, mut waiting: Vec<Pending>, items: ItemsFro
 
 /// Reads the opening brace of an object or of a `for` expression.
 priv fn start_object(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
-    let open = read(mut p).span
+    let open = read_token(mut p).span
     // Newlines are only space before `for`, but they end the items of an
     // object.
     p.newlines.push(false)
@@ -52,7 +52,7 @@ priv fn start_object(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
 }
 
 priv fn next_key(mut p: Parser, mut waiting: Vec<Pending>, items: ItemsFrom) -> ParseState {
-    while peek(p).kind == .Newline { let _ = read(mut p) }
+    while peek(p).kind == .Newline { let _ = read_token(mut p) }
     if peek(p).kind == .CBrace { return close_items(mut p, items, .CBrace, false) }
     waiting.push(Pending.ObjectKey { items, before: p.diagnostics.items.len() })
     start_expression(p, mut waiting)
@@ -66,7 +66,7 @@ priv fn finish_object_key(mut p: Parser, mut waiting: Vec<Pending>, items: Items
         if !p.recovery { report_after_key(mut p, items.open, next) }
         return close_items(mut p, items, .CBrace, true)
     }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     let name = keyword_of(p.nodes, node)
     p.items.push(add_node(mut p, p.nodes[node].span, .ObjectKey { wrapped: node, name: move name }))
     waiting.push(Pending.ObjectValue { items, before: p.diagnostics.items.len() })
@@ -90,7 +90,7 @@ priv fn finish_object_value(mut p: Parser, mut waiting: Vec<Pending>, items: Ite
     let next = peek(p)
     if next.kind == .CBrace { return close_items(mut p, items, .CBrace, false) }
     if next.kind is .Comma | .Newline {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         return next_key(mut p, mut waiting, items)
     }
     if !p.recovery {
@@ -102,7 +102,7 @@ priv fn finish_object_value(mut p: Parser, mut waiting: Vec<Pending>, items: Ite
 /// Reads the closing bracket, after a search for it if there was an error, and
 /// makes the node for the tuple or object.
 priv fn close_items(mut p: Parser, items: ItemsFrom, close: TokenKind, lost: bool) -> ParseState {
-    if lost { recover(mut p, close) } else { let _ = read(mut p) }
+    if lost { recover(mut p, close) } else { let _ = read_token(mut p) }
     let span = items.open.to(previous_span(p))
     let _ = p.newlines.pop() ?? true
     let inside = Vec.with_capacity<u64>(p.items.len() - items.first)

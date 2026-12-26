@@ -16,7 +16,7 @@ priv fn parse_steps(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf) 
         match peek(p).kind {
             .Dot => of.node = parse_dot(mut p, of),
             .OBrack => {
-                let open = read(mut p).span
+                let open = read_token(mut p).span
                 if peek(p).kind == .Star { of = start_splat(mut p, mut waiting, of, open); continue }
                 p.newlines.push(false)
                 waiting.push(Pending.Key { of, open, before: p.diagnostics.items.len() })
@@ -30,17 +30,17 @@ priv fn parse_steps(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf) 
 
 /// Reads a dot and the name or number after it.
 priv fn parse_dot(mut p: Parser, of: StepsOf) -> u64 {
-    let dot = read(mut p).span
+    let dot = read_token(mut p).span
     let t = peek(p)
     let span = dot.to(t.span)
     match t.kind {
         .Ident => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             add_step(mut p, of.node, .Attribute { name: text_of(p, t), span })
         },
         // An old form of an index, such as `list.0`.
         .NumberLit => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             let key = legacy_key(mut p, t, t.span)
             add_step(mut p, of.node, .Index { key: move key, span })
         },
@@ -84,7 +84,7 @@ priv fn finish_key(mut p: Parser, mut waiting: Vec<Pending>, move of: StepsOf, o
         recover(mut p, .CBrack)
         close = previous_span(p)
     } else {
-        let t = read(mut p)
+        let t = read_token(mut p)
         close = t.span
         if t.kind != .CBrack && !p.recovery {
             recover(mut p, .CBrack)
@@ -123,7 +123,7 @@ priv fn traversal_with(src: [u8], filename: str, start: Pos, splats: bool) -> Ou
 }
 
 priv fn read_traversal(mut p: Parser, splats: bool) -> Option<Traversal> from {} {
-    let root = read(mut p)
+    let root = read_token(mut p)
     if root.kind != .Ident {
         report(mut p, "Variable name required", "A traversal must start with the name of a variable.", root.span)
         return .None
@@ -147,8 +147,8 @@ priv fn read_traversal(mut p: Parser, splats: bool) -> Option<Traversal> from {}
 }
 
 priv fn read_dot_step(mut p: Parser, root: Span) -> Option<TraversalStep> from {} {
-    let dot = read(mut p).span
-    let t = read(mut p)
+    let dot = read_token(mut p).span
+    let t = read_token(mut p)
     if t.kind == .Ident { return .Some(.Attribute { name: text_of(p, t), span: dot.to(t.span) }) }
     let detail = if t.kind == .Star { "A splat cannot be here." } else { "The name of an attribute must come after a dot." }
     report_in(mut p, "Attribute name required", detail, t.span, .Some(root.to(t.span)))
@@ -158,17 +158,17 @@ priv fn read_dot_step(mut p: Parser, root: Span) -> Option<TraversalStep> from {
 /// Reads an index or a splat in brackets. An index with an error is still a
 /// step.
 priv fn read_bracket_step(mut p: Parser, root: Span, splats: bool) -> Option<TraversalStep> from {} {
-    let open = read(mut p).span
+    let open = read_token(mut p).span
     let t = peek(p)
     let key: Option<cty.Value> = .None
     if t.kind == .NumberLit {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         key = .Some(number_value(mut p, t))
     } else if t.kind == .OQuote {
         let Label { text, .. } = parse_quoted_label(mut p)
         key = .Some(cty.Value.string(text))
     } else if t.kind == .Star && splats {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
     } else if t.kind == .Star {
         report_in(mut p, "Attribute name required", "A splat cannot be here.", t.span, .Some(root.to(t.span)))
         return .None
@@ -176,7 +176,7 @@ priv fn read_bracket_step(mut p: Parser, root: Span, splats: bool) -> Option<Tra
         report_in(mut p, "Index value required", "There must be a number or a string in quotes between the brackets.", t.span, .Some(root.to(t.span)))
         return .None
     }
-    let close = read(mut p)
+    let close = read_token(mut p)
     let span = open.to(close.span)
     if close.kind != .CBrack { report_in(mut p, "Unclosed index brackets", "A closing bracket must come after the key of an index.", close.span, .Some(span)) }
     if move key is .Some(k) { .Some(.Index { key: k, span }) } else { .Some(.Splat { span }) }

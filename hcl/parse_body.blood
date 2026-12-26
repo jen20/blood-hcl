@@ -20,7 +20,7 @@ priv fn parse_body(mut p: Parser) -> Body from {} {
         let next = peek(p)
         let end = next.span
         if next.kind == .Newline {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             continue
         }
         if next.kind == .Ident {
@@ -32,7 +32,7 @@ priv fn parse_body(mut p: Parser) -> Body from {} {
             continue
         }
         if next.kind == (if around.len() == 0 { TokenKind.EOF } else { TokenKind.CBrace }) {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
         } else {
             end = skip_body(mut p, current.body.span, around.len() > 0)
         }
@@ -50,7 +50,7 @@ priv fn parse_body(mut p: Parser) -> Body from {} {
 /// Skips the rest of a body, from a token that cannot start an item. Gives a
 /// place in the body, which is a good end for the diagnostics.
 priv fn skip_body(mut p: Parser, start: Span, in_block: bool) -> Span {
-    let bad = read(mut p)
+    let bad = read_token(mut p)
     if !p.recovery {
         match bad.kind {
             .OQuote => report(mut p, "Invalid argument name", "The name of an argument must not be in quotes.", bad.span),
@@ -71,7 +71,7 @@ priv const ITEM_REQUIRED: str = "This must be the definition of an argument or a
 /// this is a block with items on other lines, gives its header, and the next
 /// token is in its body.
 priv fn parse_item(mut p: Parser, mut body: Body) -> Option<Header> from {} {
-    let ident = read(mut p)
+    let ident = read_token(mut p)
     match peek(p).kind {
         .Equal => {
             let a = parse_attribute(mut p, ident, false)
@@ -108,7 +108,7 @@ priv fn add_attribute(mut p: Parser, mut body: Body, move a: Attribute) {
 /// Parses the rest of an attribute, from the equals sign up to and including
 /// the newline. In a block on one line, there is no newline to parse.
 priv fn parse_attribute(mut p: Parser, ident: Token, single_line: bool) -> Attribute from {} {
-    let equals = read(mut p)
+    let equals = read_token(mut p)
     let before = p.diagnostics.items.len()
     let expression = read_expression(mut p)
     let end = previous_span(p)
@@ -120,7 +120,7 @@ priv fn parse_attribute(mut p: Parser, ident: Token, single_line: bool) -> Attri
     } else if single_line {
         ()
     } else if after.kind is .Newline | .EOF {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
     } else {
         if !p.recovery {
             let context = Option.Some(ident.span.to(after.span))
@@ -142,7 +142,7 @@ priv fn parse_header(mut p: Parser, mut h: Header) -> bool {
         let t = peek(p)
         match t.kind {
             .OBrace => {
-                h.open = read(mut p).span
+                h.open = read_token(mut p).span
                 return true
             },
             .OQuote => {
@@ -150,7 +150,7 @@ priv fn parse_header(mut p: Parser, mut h: Header) -> bool {
                 push_exact(mut h.labels, move label)
             },
             .Ident => {
-                let _ = read(mut p)
+                let _ = read_token(mut p)
                 push_exact(mut h.labels, Label { text: text_of(p, t), span: t.span })
             },
             _ => {
@@ -190,7 +190,7 @@ priv fn finish_block(mut p: Parser, move h: Header, move body: Body) -> Block<Bo
     let close = previous_span(p)
     let after = peek(p)
     if after.kind is .Newline | .EOF {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
     } else {
         if !p.recovery { report_in(mut p, "Missing newline after block definition", "There must be a newline after the definition of a block.", after.span, .Some(h.ident.span.to(after.span))) }
         recover_after_item(mut p)
@@ -217,7 +217,7 @@ priv fn parse_single_line(mut p: Parser, move h: Header) -> Block<Body> from {} 
         // As in Go, an error of the block comes before those of the attribute.
         if (try p.diagnostics.items.pop()) is .Ok(last) { p.diagnostics.items.insert(before, move last) ?? () }
     }
-    if after.kind == .CBrace { let _ = read(mut p) } else { recover(mut p, .CBrace) }
+    if after.kind == .CBrace { let _ = read_token(mut p) } else { recover(mut p, .CBrace) }
     let close = previous_span(p)
     let body = if move attribute is .Some(a) {
         let body = empty_body(p.filename, a.span, a.span.at_end())
@@ -232,7 +232,7 @@ priv fn parse_single_line(mut p: Parser, move h: Header) -> Block<Body> from {} 
 /// Parses the attribute of a block on one line. If this gives none, there is
 /// an error.
 priv fn parse_single_attribute(mut p: Parser) -> Option<Attribute> from {} {
-    let ident = read(mut p)
+    let ident = read_token(mut p)
     let next = peek(p)
     if ident.kind != .Ident {
         recover_after_item(mut p)

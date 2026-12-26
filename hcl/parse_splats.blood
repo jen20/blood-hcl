@@ -7,8 +7,8 @@ namespace hcl
 /// Reads the rest of `[*]`. The steps after it then belong to each element, up
 /// to the end of the operand.
 priv fn start_splat(mut p: Parser, mut waiting: Vec<Pending>, of: StepsOf, open: Span) -> StepsOf {
-    let _ = read(mut p)
-    let close = read(mut p)
+    let _ = read_token(mut p)
+    let close = read_token(mut p)
     let end = close.span
     if close.kind != .CBrack && !p.recovery {
         recover(mut p, .CBrack)
@@ -37,19 +37,19 @@ priv fn finish_splats(mut p: Parser, mut waiting: Vec<Pending>, move each: u64) 
 /// Reads the star of a splat such as `list.*.name`, and the names and numbers
 /// after it. Later brackets belong to the result and not to each element.
 priv fn parse_attribute_splat(mut p: Parser, of: StepsOf, dot: Span) -> u64 {
-    let star = read(mut p).span
+    let star = read_token(mut p).span
     let marker = dot.to(star)
     let first = peek(p).span
     let last = star
     let steps: Vec<TraversalStep> = []
     while peek(p).kind == .Dot {
-        let from = read(mut p).span
+        let from = read_token(mut p).span
         let t = peek(p)
         if t.kind == .Ident {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             steps.push(TraversalStep.Attribute { name: text_of(p, t), span: from.to(t.span) })
         } else if t.kind == .NumberLit {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             let key = legacy_key(mut p, t, star)
             steps.push(TraversalStep.Index { key: move key, span: from.to(t.span) })
         } else {

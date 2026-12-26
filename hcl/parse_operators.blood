@@ -29,13 +29,13 @@ priv fn finish_operand(mut p: Parser, mut waiting: Vec<Pending>, move node: u64)
         let _ = waiting.try_pop()
     }
     if !lost && next is .Some(op) {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         waiting.push(Pending.Binary { left: node, op, before: p.diagnostics.items.len() })
         return .Start
     }
     if waiting.try_pop() is .Some(.Expression { start, .. }) {
         if !lost && after == .Question {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             waiting.push(Pending.FirstResult { condition: node, start, before: p.diagnostics.items.len() })
             return start_expression(p, mut waiting)
         }
@@ -52,7 +52,7 @@ priv fn finish_first_result(mut p: Parser, mut waiting: Vec<Pending>, condition:
         report_in(mut p, "Missing false expression in conditional", "After the result for true there must be a colon and the result for false.", colon.span, .Some(start.to(colon.span)))
         return .Whole { node: condition }
     }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     waiting.push(Pending.SecondResult { condition, yes, start, before: p.diagnostics.items.len() })
     start_expression(p, mut waiting)
 }

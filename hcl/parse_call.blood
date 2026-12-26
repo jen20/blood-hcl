@@ -24,14 +24,14 @@ priv struct OpenCall { start: Pos, node: CallNode }
 priv fn start_call(mut p: Parser, mut waiting: Vec<Pending>, first: Token) -> ParseState {
     let name = text_of(p, first)
     let end = first.span.end
-    let next = read(mut p)
+    let next = read_token(mut p)
     while next.kind == .DoubleColon {
-        let part = read(mut p)
+        let part = read_token(mut p)
         if part.kind != .Ident { return lost_call(mut p, first, part.span, "Missing function name", "The name of a function must come after \"::\".") }
         name.push("::")
         name.push(text_of(p, part))
         end = part.span.end
-        next = read(mut p)
+        next = read_token(mut p)
     }
     if next.kind != .OParen { return lost_call(mut p, first, next.span, "Missing open parenthesis", "An opening parenthesis must come after the name of a function.") }
     p.newlines.push(false)
@@ -45,7 +45,7 @@ priv fn lost_call(mut p: Parser, first: Token, at: Span, summary: str, detail: s
     let index = p.diagnostics.items.len() - p.expression_from
     report_in(mut p, summary, detail, at, .Some(span))
     p.syntax_errors = true
-    while !(read(mut p).kind is .OParen | .EOF) {}
+    while !(read_token(mut p).kind is .OParen | .EOF) {}
     recover(mut p, .CParen)
     .Term { node: add_node(mut p, span, .SyntaxError { first: index, end: index + 1 }) }
 }
@@ -53,7 +53,7 @@ priv fn lost_call(mut p: Parser, first: Token, at: Span, summary: str, detail: s
 /// Ends the call at a closing parenthesis, or starts an argument.
 priv fn next_argument(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
     if peek(p).kind == .CParen {
-        let close = read(mut p).span
+        let close = read_token(mut p).span
         return end_call(mut p, close)
     }
     waiting.push(Pending.Argument { before: p.diagnostics.items.len() })
@@ -65,7 +65,7 @@ priv fn finish_argument(mut p: Parser, mut waiting: Vec<Pending>, before: u64, a
     let call = p.calls.len() - 1
     push_exact(mut p.calls[call].node.arguments, argument)
     if is_lost(p, before) { return abandon_call(mut p) }
-    let separator = read(mut p)
+    let separator = read_token(mut p)
     let start = p.calls[call].start
     let around: Option<Span> = .Some(Span { start, end: separator.span.end })
     match separator.kind {
@@ -74,7 +74,7 @@ priv fn finish_argument(mut p: Parser, mut waiting: Vec<Pending>, before: u64, a
         .Ellipsis => {
             p.calls[call].node.expands = true
             if peek(p).kind == .CParen {
-                let close = read(mut p).span
+                let close = read_token(mut p).span
                 return end_call(mut p, close)
             }
             if !p.recovery { report_in(mut p, "Missing closing parenthesis", "Only a closing parenthesis can come after \"...\".", separator.span, around) }

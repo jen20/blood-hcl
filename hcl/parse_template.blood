@@ -52,7 +52,7 @@ priv fn template_parser(src: [u8], filename: str, start: Pos) -> Parser from { s
 
 /// Starts a template in quotes or in a heredoc.
 priv fn open_template(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
-    let open = read(mut p)
+    let open = read_token(mut p)
     let indented = open.bytes(p.src).starts_with(b"<<-")
     let end: TokenKind = if open.kind == .OQuote { .CQuote } else { .CHeredoc }
     let start = peek(p).span
@@ -64,7 +64,7 @@ priv fn open_template(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
 priv fn read_template(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
     let top = p.templates.len() - 1
     while true {
-        let t = read(mut p)
+        let t = read_token(mut p)
         if t.kind == p.templates[top].end { return close_template(mut p, t.span) }
         let trim = std.mem.replace(mut p.templates[top].trim_next, false)
         let after_text = std.mem.replace(mut p.templates[top].after_text, false)
@@ -115,7 +115,7 @@ priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
         abandon_directive(mut p, "Invalid template directive", "A sequence that starts with \"%{\" must have a keyword, such as \"if\" or \"for\".", word.span, .Some(open.span.to(word.span)))
         return .None
     }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     if is_word(p, word, b"if") { return .Some(.If) }
     if is_word(p, word, b"for") {
         let names = read_loop_names(mut p) ?? { return .None }
@@ -141,17 +141,17 @@ priv fn read_directive(mut p: Parser, open: Token) -> Option<SequenceKind> {
 priv fn read_loop_names(mut p: Parser) -> Option<LoopNames> from {} {
     let first = peek(p)
     if first.kind != .Ident { return bad_loop(mut p, "The name of a variable must come after \"for\".") }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     let names = LoopNames { key: .None, value: text_of(p, first) }
     if peek(p).kind == .Comma {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         let second = peek(p)
         if second.kind != .Ident { return bad_loop(mut p, "The name of the variable for the value must come after the comma.") }
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         names = LoopNames { key: .Some(names.value), value: text_of(p, second) }
     }
     if !is_word(p, peek(p), b"in") { return bad_loop(mut p, "The keyword \"in\" must come after the names.") }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     .Some(names)
 }
 
@@ -197,7 +197,7 @@ priv fn finish_sequence(mut p: Parser, mut waiting: Vec<Pending>, open: Span, ki
 priv fn close_sequence(mut p: Parser) -> bool {
     let t = peek(p)
     if t.kind != .TemplateSeqEnd { return false }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     let _ = p.newlines.pop() ?? true
     let top = p.templates.len() - 1
     p.templates[top].trim_next = t.bytes(p.src).len() == 2

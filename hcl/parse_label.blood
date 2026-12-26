@@ -4,11 +4,11 @@ namespace hcl
 
 /// Parses a label in quotes.
 priv fn parse_quoted_label(mut p: Parser) -> Label from {} {
-    let open = read(mut p).span
+    let open = read_token(mut p).span
     let text: Vec<u8> = []
     let end: Option<Span> = .None
     while end.is_none() {
-        let t = read(mut p)
+        let t = read_token(mut p)
         let around = Option.Some(open.to(t.span))
         match t.kind {
             .CQuote => end = .Some(t.span),

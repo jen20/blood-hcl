@@ -58,7 +58,7 @@ priv fn open_path(r: Rules, open: [OpenValue]) -> Path {
 /// contains the dynamic type or an optional attribute.
 priv fn convert_data(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data) -> (u64, Data) fails { PathError } {
     let open: Vec<OpenValue> = []
-    let done = start(mut r, from, to, loose, move data, mut open) catch { e => fail failure_at(r, open, move e) }
+    let done = start_value(mut r, from, to, loose, move data, mut open) catch { e => fail failure_at(r, open, move e) }
     finish_all(mut r, move open, move done)?
 }
 
@@ -91,7 +91,7 @@ priv fn finish_all(mut r: Rules, move open: Vec<OpenValue>, move done: Option<(u
         if move done is .Some(result) {
             if open.len() == 0 { return result }
             let (ty, contents) = move result
-            store(mut r, mut open[open.len() - 1], ty, move contents)
+            store_part(mut r, mut open[open.len() - 1], ty, move contents)
         }
         let last = open.len() - 1
         let i = open[last].types.len()
@@ -106,7 +106,7 @@ priv fn finish_all(mut r: Rules, move open: Vec<OpenValue>, move done: Option<(u
             let again = open[last].as_collection && !open[last].joining && converts(mut r, f, t, open[last].loose)
             if f == t && !always && !again { done = .Some((f, move item)); continue }
             let mode = open[last].loose
-            done = start(mut r, f, t, mode, move item, mut open) catch { e => {
+            done = start_value(mut r, f, t, mode, move item, mut open) catch { e => {
                 if e is .NoConversion && node_of(r, open[last].target) is .Object { .. } { fail no_attribute(mut r, mut open, f, t) }
                 fail failure_at(r, open, move e)
             } }
@@ -126,7 +126,7 @@ priv fn finish_all(mut r: Rules, move open: Vec<OpenValue>, move done: Option<(u
             continue
         }
         let whole = open.pop() ?? { break }
-        done = .Some(finish(mut r, move whole) catch { e => fail failure_at(r, open, move e) })
+        done = .Some(finish_value(mut r, move whole) catch { e => fail failure_at(r, open, move e) })
     }
     (0, .Null)
 }
@@ -156,7 +156,7 @@ priv fn no_attribute(mut r: Rules, mut open: Vec<OpenValue>, from: u64, to: u64)
 }
 
 /// Puts a converted part back.
-priv fn store(mut r: Rules, mut v: OpenValue, ty: u64, move item: Data) {
+priv fn store_part(mut r: Rules, mut v: OpenValue, ty: u64, move item: Data) {
     let i = v.types.len()
     // As in Go, a null value loses its marks here, and the optional attributes
     // of its type.
@@ -191,7 +191,7 @@ priv fn joins(mut r: Rules, v: OpenValue) -> bool {
 
 /// Starts to convert contents. Those with parts go to `open`, and all others
 /// give the result.
-priv fn start(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data, mut open: Vec<OpenValue>) -> Option<(u64, Data)> fails { Failure } {
+priv fn start_value(mut r: Rules, from: u64, to: u64, loose: bool, move data: Data, mut open: Vec<OpenValue>) -> Option<(u64, Data)> fails { Failure } {
     let element = match solve(mut r, .Convert { from, to, loose }) { .Yes(e) => e, _ => fail Failure.NoConversion }
     if node_of(r, to) is .Dynamic { return .Some((from, move data)) }
     let (marks, inner) = split_marks(move data)
@@ -308,7 +308,7 @@ priv fn converted_length(source: Node, target: Node, known: Refinement) -> Optio
 }
 
 /// Makes the value from its converted parts.
-priv fn finish(mut r: Rules, move v: OpenValue) -> (u64, Data) fails { Failure } {
+priv fn finish_value(mut r: Rules, move v: OpenValue) -> (u64, Data) fails { Failure } {
     if node_of(r, v.target) is .Tuple(_) {
         let ty = type_id(mut r.table, .Tuple(v.types.clone()))
         return (ty, join_marks(move v.marks, .Items(move v.items)))

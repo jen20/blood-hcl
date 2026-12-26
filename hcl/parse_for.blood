@@ -31,19 +31,19 @@ priv enum ForPart {
 /// Reads `for`, the names, and `in`. The opening bracket was read already, and
 /// newlines are only space.
 priv fn start_for(mut p: Parser, mut waiting: Vec<Pending>, open: Span, close: TokenKind) -> ParseState {
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     if peek(p).kind != .Ident { return give_up_for(mut p, open, close, .Some("The name of a variable must come after \"for\".")) }
-    let first = read(mut p)
+    let first = read_token(mut p)
     let value_name = text_of(p, first)
     let key_name: Option<str> = .None
     if peek(p).kind == .Comma {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         if peek(p).kind != .Ident { return give_up_for(mut p, open, close, .Some("The name of the variable for the value must come after the comma.")) }
-        let second = read(mut p)
+        let second = read_token(mut p)
         key_name = .Some(std.mem.replace(mut value_name, text_of(p, second)))
     }
     if !is_word(p, peek(p), b"in") { return give_up_for(mut p, open, close, .Some("The keyword \"in\" must come after the names of the variables.")) }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     p.fors.push(ForParts { open, close, key_name: move key_name, value_name: move value_name })
     start_for_part(mut p, mut waiting, .Collection)
 }
@@ -60,7 +60,7 @@ priv fn finish_for_part(mut p: Parser, mut waiting: Vec<Pending>, part: ForPart,
     // An arrow comes before the check for errors, as in Go: the parser then
     // also reads the value after a key with an error.
     if part is .KeyOrValue && peek(p).kind == .FatArrow {
-        let _ = read(mut p)
+        let _ = read_token(mut p)
         p.fors[last].key = .Some(node)
         return start_for_part(mut p, mut waiting, .Value)
     }
@@ -68,15 +68,15 @@ priv fn finish_for_part(mut p: Parser, mut waiting: Vec<Pending>, part: ForPart,
     match part {
         .Collection => {
             if peek(p).kind != .Colon { return give_up_open_for(mut p, .Some("A colon must come after the collection.")) }
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             p.fors[last].collection = node
             return start_for_part(mut p, mut waiting, .KeyOrValue)
         },
         .KeyOrValue | .Value => {
             p.fors[last].value = node
-            if peek(p).kind == .Ellipsis { p.fors[last].ellipsis = .Some(read(mut p).span) }
+            if peek(p).kind == .Ellipsis { p.fors[last].ellipsis = .Some(read_token(mut p).span) }
             if is_word(p, peek(p), b"if") {
-                let _ = read(mut p)
+                let _ = read_token(mut p)
                 return start_for_part(mut p, mut waiting, .Condition)
             }
             finish_for(mut p, .None)
@@ -90,7 +90,7 @@ priv fn finish_for(mut p: Parser, condition: Option<u64>) -> ParseState {
     let .Some(parts) = p.fors.try_pop() else { return .Start }
     let ForParts { open, close, key_name, value_name, collection, key, value, ellipsis, .. } = move parts
     let next = peek(p)
-    if next.kind == close { let _ = read(mut p) } else {
+    if next.kind == close { let _ = read_token(mut p) } else {
         if !p.recovery { report_for(mut p, "There is more after the end of the \"for\" expression.", next.span, open.to(next.span)) }
         recover(mut p, close)
     }

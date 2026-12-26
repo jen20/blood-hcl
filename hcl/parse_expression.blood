@@ -3,7 +3,7 @@
 /// It is one loop, [[parse_nodes]], over a [[ParseState]]. A construct with an
 /// expression in it adds a [[Pending]] to a `Vec` and starts that expression.
 /// Thus nested source does not use the stack. A new construct is a new case of
-/// `Pending`, which its term adds in [[parse_term]], and [[finish]] ends it.
+/// `Pending`, which its term adds in [[parse_term]], and [[finish_pending]] ends it.
 namespace hcl
 
 /// A construct that waits for something in it.
@@ -90,7 +90,7 @@ priv fn parse_nodes(mut p: Parser, first: ParseState) -> u64 {
             .Template => read_template(mut p, mut waiting),
             .Whole { node } => {
                 let .Some(pending) = waiting.try_pop() else { return node }
-                finish(mut p, mut waiting, pending, node)
+                finish_pending(mut p, mut waiting, pending, node)
             },
         }
     }
@@ -122,22 +122,22 @@ priv fn parse_term(mut p: Parser, mut waiting: Vec<Pending>) -> ParseState {
     let start = peek(p)
     match start.kind {
         .OParen => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             p.newlines.push(false)
             waiting.push(Pending.Parentheses { open: start, before: p.diagnostics.items.len() })
             return start_expression(p, mut waiting)
         },
         .Minus | .Bang => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             waiting.push(Pending.Unary { op: if start.kind == .Bang { .Not } else { .Negate }, symbol: start.span })
             return .Start
         },
         .NumberLit => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             return add_literal(mut p, start.span, number_value(mut p, start))
         },
         .Ident => {
-            let _ = read(mut p)
+            let _ = read_token(mut p)
             if !(peek(p).kind is .OParen | .DoubleColon) { return name_term(mut p, start) }
             return start_call(mut p, mut waiting, start)
         },
@@ -161,7 +161,7 @@ priv fn name_term(mut p: Parser, t: Token) -> ParseState {
 }
 
 /// Finishes a construct with the expression in it.
-priv fn finish(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner: u64) -> ParseState {
+priv fn finish_pending(mut p: Parser, mut waiting: Vec<Pending>, pending: Pending, inner: u64) -> ParseState {
     match pending {
         .Parentheses { open, before } => finish_parentheses(mut p, open, before, inner),
         .Key { of, open, before } => finish_key(mut p, mut waiting, of, open, before, inner),
@@ -194,7 +194,7 @@ priv fn finish_parentheses(mut p: Parser, open: Token, before: u64, inner: u64) 
         report_in(mut p, "Unbalanced parentheses", "A closing parenthesis must end the expression.", close.span, .Some(open.span.to(close.span)))
         p.recovery = true
     }
-    let _ = read(mut p)
+    let _ = read_token(mut p)
     let _ = p.newlines.pop() ?? true
     .Term { node: add_node(mut p, open.span.to(close.span), .Parentheses { inner }) }
 }

@@ -35,7 +35,7 @@ pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: Dy
     let specs: Vec<hcl.SpecView> = [spec.as_view()]
     let children: Vec<Option<Map<str, u64>>> = [.None]
     let schemas: Vec<hcl.BodySchema> = [spec.implied_schema()]
-    let search = new_search(move body, which)
+    let search = new_search(move body)
     let out: Vec<hcl.Traversal> = []
     while search.waiting.try_pop() is .Some(next) {
         let WaitingBody { body: at, scope, type_name, number } = move next
@@ -75,7 +75,7 @@ pub fn dynamic_variables<B: hcl.AnyBody>(move body: B, spec: hcl.Spec, which: Dy
 /// first body, these are none and 0. The search leaves out a body that has no
 /// description.
 pub fn variables_in_blocks<B: hcl.AnyBody>(move body: B, which: DynamicVariables, describe: |Option<str>, u64| -> Option<BodyDescription>) -> Vec<hcl.Traversal> from {} {
-    let search = new_search(move body, which)
+    let search = new_search(move body)
     let out: Vec<hcl.Traversal> = []
     while search.waiting.try_pop() is .Some(next) {
         let WaitingBody { body: at, scope, type_name, number } = move next
@@ -91,7 +91,7 @@ priv struct Search<B> { waiting: Vec<WaitingBody<B>>, iterators: hcl.Iterators }
 /// it.
 priv struct WaitingBody<B> { body: B, scope: hcl.IteratorScope, type_name: Option<str>, number: u64 }
 
-priv fn new_search<B: hcl.AnyBody>(move body: B, _which: DynamicVariables) -> Search<B> {
+priv fn new_search<B: hcl.AnyBody>(move body: B) -> Search<B> {
     let waiting: Vec<WaitingBody<B>> = [WaitingBody { body: move body, scope: .none(), type_name: .None, number: 0 }]
     Search { waiting, iterators: hcl.Iterators.new() }
 }

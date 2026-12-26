@@ -466,7 +466,7 @@ priv fn check_arguments<B>(mut d: DynamicBlock<B>) -> bool {
         }
         // As in Go, a label has only the iterators of this expansion, and not those
         // of an expansion of the body in it.
-        for i in 0..all.len() { labels.push(owned_part(all[i]).without_scope()) }
+        for i in 0..all.len() { labels.push(all[i].to_expression().without_scope()) }
         let wanted = d.label_count
         if labels.len() != wanted {
             let is_more = labels.len() > wanted
@@ -488,8 +488,6 @@ priv fn check_arguments<B>(mut d: DynamicBlock<B>) -> bool {
     }
     true
 }
-
-priv fn owned_part(e: hcl.ExpressionView) -> hcl.Expression from {} { e.to_expression() }
 
 /// Takes the values of the labels for each element.
 priv fn take_labels<B>(mut d: DynamicBlock<B>, mut answers: Vec<hcl.QuestionAnswer>) {

@@ -1,0 +1,2 @@
+/// Reads and writes the programs for values in the test data. Only tests use it.
+Package { name: "programs", caps: [], deps: [Dep { name: "cty" }] }

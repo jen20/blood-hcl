@@ -1,2 +1,2 @@
 /// The functions of the cty standard library.
-Package { name: "cty.stdlib", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }, Dep { name: "regex", source: .Blood }] }
+Package { name: "cty.stdlib", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }, Dep { name: "regex", source: .Blood }], test_deps: [Dep { name: "programs" }] }

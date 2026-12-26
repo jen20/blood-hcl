@@ -6,7 +6,7 @@ priv fn is_wanted_error(e: cty.CallError, want: str, skip: u64) -> bool { want =
 
 /// Calls the functions of a set with the arguments in a file of testdata, which
 /// tools/fixtures/stdlib.go describes. It leaves out the rows of the kind "empty".
-priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let text = std.sys.Fs.read_text("cty/stdlib/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0
@@ -17,9 +17,9 @@ priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs {
         let signature = cty.find_signature(set, f[1]) ?? { dbg("no function ${f[1]}"); wrong = wrong + 1; continue }
         let skip = if f[0] == "variadic" { signature.parameters.len() } else { 0 }
         let args: Vec<cty.Value> = []
-        if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
+        if f[2] != "" { for p in f[2].split(" ; ") { args.push(programs.value_of(p)?) } }
         let type_agrees = match try cty.call_type_named(set, f[1], args.clone()) {
-            .Ok(ty) => !is_error(f[3]) && ty == .Some(type_of_program(f[3])?),
+            .Ok(ty) => !is_error(f[3]) && ty == .Some(programs.type_of(f[3])?),
             .Err(e) => is_wanted_error(e, f[3], skip),
         }
         let result_agrees = match try cty.call_named(set, f[1], move args) {
@@ -27,7 +27,7 @@ priv fn compare_calls<S: cty.FunctionSet>(set: S, file: str, least: u64) needs {
                 // Go can have more than one result, because it visits the elements of a
                 // map in a random order.
                 let found = false
-                for want in f[4].split(" or ") { found = found || v == .Some(value_of_program(want)?) }
+                for want in f[4].split(" or ") { found = found || v == .Some(programs.value_of(want)?) }
                 found
             },
             .Err(e) => is_wanted_error(e, f[4], skip),
@@ -52,9 +52,9 @@ test "the product of a set that can be empty can be empty" {
             if f[0] != "empty" { continue }
             rows = rows + 1
             let args: Vec<cty.Value> = []
-            for p in f[2].split(" ; ") { args.push(value_of_program(p)?) }
+            for p in f[2].split(" ; ") { args.push(programs.value_of(p)?) }
             // Go says that the result has at least one element.
-            assert set_product(move args)? == value_of_program(std.text.replace(f[4], " len>=1", ""))?
+            assert set_product(move args)? == programs.value_of(std.text.replace(f[4], " len>=1", ""))?
         }
         assert rows >= 4
     }

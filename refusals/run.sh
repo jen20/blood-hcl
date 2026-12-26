@@ -12,13 +12,13 @@ root=$PWD
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 # The compiler does not follow a link to a package, so this copies the packages.
-# The tests are not necessary.
-for package in cty hcl; do
+# The tests are not necessary, but `hcl` names the package `programs` for them.
+for package in cty hcl programs; do
   mkdir -p "$work/$package"
   find "$package" -maxdepth 1 -name '*.blood' ! -name '*_tests.blood' -exec cp {} "$work/$package/" \;
 done
 mkdir "$work/refused"
-echo 'Workspace { members: ["cty", "hcl", "refused"], toolchain: "0.0.22" }' >"$work/workspace.blood"
+echo 'Workspace { members: ["cty", "hcl", "programs", "refused"], toolchain: "0.0.22" }' >"$work/workspace.blood"
 echo 'Package { name: "refused", deps: [Dep { name: "cty" }, Dep { name: "hcl" }] }' >"$work/refused/package.blood"
 cd "$work" || exit 1
 failed=0 passed=0
@@ -43,7 +43,7 @@ done
 # Only a package that permits it can use the package that reads files.
 mkdir hcl/file
 find "$root/hcl/file" -maxdepth 1 -name '*.blood' ! -name '*_tests.blood' -exec cp {} hcl/file/ \;
-echo 'Workspace { members: ["cty", "hcl", "hcl/file", "refused"], toolchain: "0.0.22" }' >workspace.blood
+echo 'Workspace { members: ["cty", "hcl", "hcl/file", "programs", "refused"], toolchain: "0.0.22" }' >workspace.blood
 cat >refused/refused.blood <<'END'
 namespace refused
 

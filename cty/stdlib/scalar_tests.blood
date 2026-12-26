@@ -16,18 +16,18 @@ priv fn is_same_error(e: cty.CallError, want: str, skip: u64) -> bool {
 
 priv fn is_error(want: str) -> bool { want.starts_with("error") || want.starts_with("argument ") }
 
-priv fn call_function(name: str, args: Vec<cty.Value>) -> Result<cty.Value, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
-    if name.starts_with("to ") { return try cty.call(ConvertTo { ty: type_of_program(name[3..])? }, args.clone()) }
+priv fn call_function(name: str, args: Vec<cty.Value>) -> Result<cty.Value, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    if name.starts_with("to ") { return try cty.call(ConvertTo { ty: programs.type_of(name[3..])? }, args.clone()) }
     match try cty.call_named(Stdlib {}, name, args.clone()) { .Ok(.Some(v)) => .Ok(move v), .Ok(.None) => .Err(cty.CallError.failed("no function $name")), .Err(e) => .Err(move e) }
 }
 
-priv fn type_of_call(name: str, args: Vec<cty.Value>) -> Result<cty.Type, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
-    if name.starts_with("to ") { return try cty.call_type(ConvertTo { ty: type_of_program(name[3..])? }, args.clone()) }
+priv fn type_of_call(name: str, args: Vec<cty.Value>) -> Result<cty.Type, cty.CallError> from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
+    if name.starts_with("to ") { return try cty.call_type(ConvertTo { ty: programs.type_of(name[3..])? }, args.clone()) }
     match try cty.call_type_named(Stdlib {}, name, args.clone()) { .Ok(.Some(t)) => .Ok(move t), .Ok(.None) => .Err(cty.CallError.failed("no function $name")), .Err(e) => .Err(move e) }
 }
 
 /// Compares all rows for these functions. "to" means all conversions.
-priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let text = std.sys.Fs.read_text("cty/stdlib/testdata/scalar.tsv")?
     let wanted = names.split(" ")
     let rows: u64 = 0
@@ -37,15 +37,15 @@ priv fn compare(names: str, least: u64) needs { std.sys.Fs, std.test.Asserts } f
         if !(wanted.contains(f[1]) || wanted.contains("to") && f[1].starts_with("to ")) { continue }
         rows = rows + 1
         let args: Vec<cty.Value> = []
-        if f[2] != "" { for p in f[2].split(" ; ") { args.push(value_of_program(p)?) } }
+        if f[2] != "" { for p in f[2].split(" ; ") { args.push(programs.value_of(p)?) } }
         // Of these functions, only join has other parameters than the variadic one.
         let skip: u64 = if f[0] == "variadic" && f[1] == "join" { 1 } else { 0 }
         let type_agrees = match type_of_call(f[1], args)? {
-            .Ok(ty) => !is_error(f[3]) && type_of_program(f[3])? == ty,
+            .Ok(ty) => !is_error(f[3]) && programs.type_of(f[3])? == ty,
             .Err(e) => is_same_error(e, f[3], skip),
         }
         let result_agrees = match call_function(f[1], args)? {
-            .Ok(v) => !is_error(f[4]) && value_of_program(f[4])? == v,
+            .Ok(v) => !is_error(f[4]) && programs.value_of(f[4])? == v,
             .Err(e) => is_same_error(e, f[4], skip),
         }
         if !type_agrees || !result_agrees {

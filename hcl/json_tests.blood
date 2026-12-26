@@ -104,7 +104,7 @@ test "specifications decode JSON as in Go" {
         // The expressions and variables are those of the native syntax.
         let native = std.sys.Fs.read_text("hcl/testdata/specs.tsv")?
         let variables = fixture_variables(native)?
-        let machine = SpecMachine { data: Machine { types: [], values: [] }, specs: [], expressions: [] }
+        let machine = SpecMachine { data: programs.Machine.new(), specs: [], expressions: [] }
         for line in native.lines() {
             let f = line.split("\t")
             let bytes: [u8] = f[1]
@@ -186,7 +186,7 @@ test "a string is a template, and in a literal context only text" {
     all.insert("a", cty.Value.string("name"))
     all.insert("b", cty.Value.bool(true))
     let ctx = EvalContext.of(move all)
-    assert program_for(e.value(ctx).get()?.as_view())? == program_for(cty.Value.object([("name", cty.Value.string("true and $${b}"))]).as_view())?
+    assert programs.for_value(e.value(ctx).get()?.as_view())? == programs.for_value(cty.Value.object([("name", cty.Value.string("true and $${b}"))]).as_view())?
     let text = cty.Value.object([("$${a}", cty.Value.string("$${b} and $$$${b}"))])
     assert e.value(EvalContext.literal()).get()? == text
     // The context of a function or a loop in it is not literal.

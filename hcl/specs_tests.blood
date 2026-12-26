@@ -3,7 +3,7 @@ namespace hcl
 
 /// Builds the specifications of the programs that tools/fixtures/hcl_specs.go
 /// describes.
-priv struct SpecMachine { data: Machine, specs: Vec<Spec>, expressions: Vec<Expression> }
+priv struct SpecMachine { data: programs.Machine, specs: Vec<Spec>, expressions: Vec<Expression> }
 
 priv fn SpecMachine.pop(mut m: SpecMachine) -> Spec from {} { m.specs.pop() ?? Spec.object([]) }
 
@@ -31,7 +31,7 @@ priv fn spec_refinement(word: str) -> SpecRefinement from {} fails { std.Malform
 
 priv fn SpecMachine.next(mut m: SpecMachine, word: str) -> Spec from {} fails { std.Malformed, std.Overflow, cty.NotANumber } {
     if word.starts_with("object:") {
-        let names = names_in(word[7..].clone())
+        let names = programs.names_in(word[7..].clone())
         let all: Vec<(str, Spec)> = []
         for spec in move m.pop_all(names.len()) { all.push((names[all.len()].clone(), move spec)) }
         return Spec.object(move all)
@@ -40,10 +40,10 @@ priv fn SpecMachine.next(mut m: SpecMachine, word: str) -> Spec from {} fails { 
     let parts = [p.clone() for p in word.split("/")]
     let kind = parts[0].clone()
     let name = if parts.len() > 1 { parts[1].clone() } else { "" }
-    if kind == "attr" { return Spec.attribute(name, pop_machine_type(mut m.data)) }
-    if kind == "attr!" { return Spec.required_attribute(name, pop_machine_type(mut m.data)) }
-    if kind == "attrs" { return Spec.block_attributes(name, pop_machine_type(mut m.data)) }
-    if kind == "attrs!" { return Spec.required_block_attributes(name, pop_machine_type(mut m.data)) }
+    if kind == "attr" { return Spec.attribute(name, m.data.pop_type()) }
+    if kind == "attr!" { return Spec.required_attribute(name, m.data.pop_type()) }
+    if kind == "attrs" { return Spec.block_attributes(name, m.data.pop_type()) }
+    if kind == "attrs!" { return Spec.required_block_attributes(name, m.data.pop_type()) }
     if kind == "const" { return Spec.constant(m.pop_value()) }
     if kind == "expr" { return Spec.expression(m.expressions[std.num.parse_u64(name)?].clone()) }
     if kind == "label" { return Spec.label(std.num.parse_u64(name)?, parts[2]) }
@@ -53,8 +53,8 @@ priv fn SpecMachine.next(mut m: SpecMachine, word: str) -> Spec from {} fails { 
     if kind == "list" { return Spec.block_list(name, block_count(parts[2], parts[3])?, move top) }
     if kind == "tuple" { return Spec.block_tuple(name, block_count(parts[2], parts[3])?, move top) }
     if kind == "set" { return Spec.block_set(name, block_count(parts[2], parts[3])?, move top) }
-    if kind == "map" { return Spec.block_map(name, names_in(parts[2].clone()), move top) }
-    if kind == "object" { return Spec.block_object(name, names_in(parts[2].clone()), move top) }
+    if kind == "map" { return Spec.block_map(name, programs.names_in(parts[2].clone()), move top) }
+    if kind == "object" { return Spec.block_object(name, programs.names_in(parts[2].clone()), move top) }
     if kind == "default" { return m.pop().or_default(move top) }
     if kind == "eval" { return (move top).evaluate(m.expressions[std.num.parse_u64(name)?].clone(), "v") }
     if kind == "call" { return (move top).call(name) }
@@ -155,13 +155,13 @@ priv fn sorted_diagnostics(d: Diagnostics) -> str { sorted_list([show_diagnostic
 priv fn show_spec<B: AnyBody + std.Clone, A: SpecActions>(spec: Spec, move body: B, variables: Map<str, cty.Value>, mut actions: A) -> str from {} fails { cty.TooManyDigits, cty.Error } {
     let ctx = EvalContext.of(variables.clone())
     let words: Vec<str> = []
-    push_type_words(spec.implied_type_with<A>(mut actions), mut words)
-    let cells: Vec<str> = [program_of(move words), show_schema(spec.implied_schema())]
+    programs.push_type_words(spec.implied_type_with<A>(mut actions), mut words)
+    let cells: Vec<str> = [programs.from_reversed(move words), show_schema(spec.implied_schema())]
     let whole = spec.decode_with<B, NoFunctions, A>(body.clone(), ctx, NoFunctions {}, mut actions)
-    cells.push(program_for(whole.value.as_view())?)
+    cells.push(programs.for_value(whole.value.as_view())?)
     cells.push(sorted_diagnostics(whole.diagnostics))
     let Outcome { value: PartialValue { value, rest }, diagnostics } = spec.decode_partial_with<B, NoFunctions, A>(body.clone(), ctx, NoFunctions {}, mut actions)
-    cells.push(program_for(value.as_view())?)
+    cells.push(programs.for_value(value.as_view())?)
     cells.push(sorted_diagnostics(diagnostics))
     cells.push(sorted_list([a.name().to_owned() for a in AnyBody.just_attributes<B>(move rest).value]))
     cells.push(if spec.source_range<B>(body.clone()) is .Some(r) { "${r.filename} ${show_range(r)}" } else { "none" })
@@ -180,7 +180,7 @@ priv fn show_spec<B: AnyBody + std.Clone, A: SpecActions>(spec: Spec, move body:
 /// Builds the specification of a program.
 priv fn spec_of(mut m: SpecMachine, program: str) -> Spec from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     for word in program.split(" ") {
-        if word.starts_with("=") { let spec = m.next(word[1..].clone())?; m.specs.push(move spec) } else { step_machine(mut m.data, word)? }
+        if word.starts_with("=") { let spec = m.next(word[1..].clone())?; m.specs.push(move spec) } else { m.data.step(word)? }
     }
     m.pop()
 }
@@ -189,7 +189,7 @@ test "specifications agree with Go" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("hcl/testdata/specs.tsv")?
         let variables = fixture_variables(text)?
-        let machine = SpecMachine { data: Machine { types: [], values: [] }, specs: [], expressions: [] }
+        let machine = SpecMachine { data: programs.Machine.new(), specs: [], expressions: [] }
         let rows: u64 = 0
         let wrong: Vec<str> = []
         for line in text.lines() {
@@ -233,7 +233,7 @@ priv fn body_of(source: str) -> Body from {} {
 priv fn decoded(spec: Spec, source: str) -> str from {} fails { cty.TooManyDigits, cty.Error } { show_decoded(spec.decode<Body>(body_of(source), .new()))? }
 
 priv fn show_decoded(o: Outcome<cty.Value>) -> str from {} fails { cty.TooManyDigits, cty.Error } {
-    let out = program_for(o.value.as_view())?
+    let out = programs.for_value(o.value.as_view())?
     for d in o.diagnostics.items { out.push("|${show_diagnostics(Diagnostics { items: [d.clone()] })}|${d.detail}") }
     out
 }
@@ -285,8 +285,8 @@ test "a map without blocks has the implied type" {
     let spec = Spec.block_map("b", ["k", "l"], Spec.label(0, "name"))
     assert decoded(spec, "")? == "string map emptymap"
     let words: Vec<str> = []
-    push_type_words(spec.implied_type(), mut words)
-    assert program_of(move words) == "string map map"
+    programs.push_type_words(spec.implied_type(), mut words)
+    assert programs.from_reversed(move words) == "string map map"
 }
 
 test "the source of a label in a map is that label" {
@@ -299,7 +299,7 @@ test "two parts can read the same blocks" {
     let second = Spec.block_tuple("b", BlockCount {}, Spec.attribute("c", .Number))
     let body = body_of("b {\n  a = 1\n}\n")
     let result = Spec.tuple([move first, move second]).decode<Body>(move body, .new())
-    assert program_for(result.value.as_view())? == "n:1 [1] number null (1) (2)"
+    assert programs.for_value(result.value.as_view())? == "n:1 [1] number null (1) (2)"
 }
 
 test "an application gives a wrong specification" {

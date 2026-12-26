@@ -7,13 +7,13 @@ priv fn show_type(r: Result<Option<cty.Type>, cty.CallError>) -> str { match r {
 priv fn show_value(r: Result<Option<cty.Value>, cty.CallError>) -> str { match r { .Ok(.Some(v)) => "a ${v.type_of()}: ${v.as_str() ?? "?"}", .Ok(.None) => "none", .Err(e) => error_text(e, 0) } }
 
 /// Compares the type and the result of the call in one row.
-priv fn compare_row<S: cty.FunctionSet>(set: S, f: [str]) -> Option<str> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn compare_row<S: cty.FunctionSet>(set: S, f: [str]) -> Option<str> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let args: Vec<cty.Value> = []
-    for p in f[2].split(" ; ") { args.push(value_of_program(p)?) }
+    for p in f[2].split(" ; ") { args.push(programs.value_of(p)?) }
     let ty = try cty.call_type_named(set, f[1], args.clone())
     let value = try cty.call_named(set, f[1], move args)
-    let same_type = match ty { .Ok(t) => !is_error(f[3]) && t == .Some(type_of_program(f[3])?), .Err(e) => is_go_error(e, f[3]) }
-    let same_value = match value { .Ok(v) => !is_error(f[4]) && v == .Some(value_of_program(f[4])?), .Err(e) => is_go_error(e, f[4]) }
+    let same_type = match ty { .Ok(t) => !is_error(f[3]) && t == .Some(programs.type_of(f[3])?), .Err(e) => is_go_error(e, f[3]) }
+    let same_value = match value { .Ok(v) => !is_error(f[4]) && v == .Some(programs.value_of(f[4])?), .Err(e) => is_go_error(e, f[4]) }
     if same_type && same_value { .None } else { .Some("${show_type(ty)} | ${show_value(value)}") }
 }
 
@@ -29,7 +29,7 @@ priv fn is_go_error(e: cty.CallError, want: str) -> bool {
 }
 
 /// `least` is the least number of rows, so that a test cannot pass without them.
-priv fn compare_rows<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn compare_rows<S: cty.FunctionSet>(set: S, file: str, least: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let text = std.sys.Fs.read_text("cty/stdlib/testdata/$file")?
     let rows: u64 = 0
     let wrong: u64 = 0

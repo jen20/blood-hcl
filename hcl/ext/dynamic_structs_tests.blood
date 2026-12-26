@@ -60,7 +60,7 @@ test "a specification takes the same blocks" {
         let text = rule_of(collection, "  port = rule.value").replace("r-$${rule.key}", "r")
         let hcl.Outcome { value, diagnostics } = spec.decode(expand(parsed(text)?), ctx)
         assert diagnostics.items.len() == 0
-        decoded_from.push(program_for(value.as_view())?)
+        decoded_from.push(programs.for_value(value.as_view())?)
     }
     // As in Go, a list with a block from an unknown collection is unknown.
     let unknown = "string number object/name,port list unknown"
@@ -86,7 +86,7 @@ test "kept bodies and expressions decode with the same reading" {
         let other = hcl.Reading.new(ctx, hcl.NoFunctions {})
         let _ = hcl.decode_in<Rules, Expanded<hcl.Body, AnyCollection>, hcl.NoFunctions>(expand(parsed(rule_of("[1, 2, 3]", "  port = rule.value"))?), mut other)
         assert ["${d.summary}" for d in spec.decode_in(body.clone(), mut other, mut actions).diagnostics.items].contains("Missing iterators")
-        found.push("${n ?? 0} ${program_for(spec.decode_in(move body, mut reading, mut actions).get()?.as_view())?}")
+        found.push("${n ?? 0} ${programs.for_value(spec.decode_in(move body, mut reading, mut actions).get()?.as_view())?}")
     }
     assert found == ["81 n:80 s:x n:85 (2) [1] <port,rule>", "444 n:443 s:x n:448 (2) [1] <port,rule>"]
 }
@@ -166,8 +166,8 @@ test "an expansion of an expansion is the same as one" {
             let twice = spec.decode(expand(expand(parsed(text)?)), ctx)
             let parts: Vec<Expanded<hcl.Body, AnyCollection>> = [expand(parsed(text)?)]
             let merged = spec.decode(expand(hcl.Merged.new(move parts)), ctx)
-            assert program_for(twice.value.as_view())? == program_for(once.value.as_view())? && all_messages(twice.diagnostics) == all_messages(once.diagnostics)
-            assert program_for(merged.value.as_view())? == program_for(once.value.as_view())? && all_messages(merged.diagnostics) == all_messages(once.diagnostics)
+            assert programs.for_value(twice.value.as_view())? == programs.for_value(once.value.as_view())? && all_messages(twice.diagnostics) == all_messages(once.diagnostics)
+            assert programs.for_value(merged.value.as_view())? == programs.for_value(once.value.as_view())? && all_messages(merged.diagnostics) == all_messages(once.diagnostics)
             if c != "open" { assert !std.text.join(all_messages(twice.diagnostics), " ").contains("zebra") }
         }
     }
@@ -183,7 +183,7 @@ test "a dynamic block can make dynamic blocks for the next expansion" {
     let list = hcl.Spec.block_list("t", hcl.BlockCount {}, hcl.Spec.attribute("x", .Dynamic))
     let text = "dynamic \"dynamic\" {\n for_each = [\"t\"]\n iterator = outer\n labels = [outer.value]\n content {\n  for_each = [outer.key, 5]\n  content {\n   x = \"$${outer.value} $${t.key} $${t.value}\"\n  }\n }\n}\n"
     let found = list.decode(expand(expand(parsed(text)?)), ctx)
-    assert "${program_for(found.value.as_view())?} ${all_messages(found.diagnostics)}" == "x:7420302030 x:7420312035 [2] []"
+    assert "${programs.for_value(found.value.as_view())?} ${all_messages(found.diagnostics)}" == "x:7420302030 x:7420312035 [2] []"
     // The content of the inner expansion had marks, so no message has it.
     let hidden = "dynamic \"dynamic\" {\n for_each = secret\n iterator = outer\n labels = [\"m\"]\n content {\n  for_each = [1]\n  labels = [outer.value]\n  content {\n  }\n }\n}\n"
     let maps = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))

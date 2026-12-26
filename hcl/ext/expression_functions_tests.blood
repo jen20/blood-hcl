@@ -51,11 +51,11 @@ test "try, can and convert agree with Go" {
         let variables: Map<str, cty.Value> = Map.new()
         for line in text.lines() {
             let f = line.split("\t")
-            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+            if f[0] == "variable" { variables.insert(f[1].clone(), programs.value_of(f[2])?) }
         }
         let root = hcl.EvalContext.of(move variables)
         let own: Map<str, cty.Value> = Map.new()
-        own.insert("half", value_of_program("n:0.5")?)
+        own.insert("half", programs.value_of("n:0.5")?)
         own.insert("inner", cty.Value.string("in"))
         let ctx = root.child(move own)
         let rows: u64 = 0
@@ -67,7 +67,7 @@ test "try, can and convert agree with Go" {
             let result = hcl.parse_expression(src, "f", read_pos(f[1])?).value.value_with(ctx, all_functions())
             let problems = show_problems(result.diagnostics)
             rows = rows + 1
-            if problems == f[4] && result.value == value_of_program(f[5])? { continue }
+            if problems == f[4] && result.value == programs.value_of(f[5])? { continue }
             wrong = wrong + 1
             if wrong <= 12 { let _ = dbg("${std.text.from_utf8_lossy(src)}\n  want ${f[4]} ${f[5]}\n  got  $problems ${result.value.type_of()}") }
         }
@@ -101,7 +101,7 @@ test "try, can and convert evaluate each argument once" {
     let text = "1"
     for _ in 0..200 { text = "try(nope, convert(try($text), number))" }
     let src: [u8] = text
-    assert quick_value(hcl.parse_expression(src, "f", .initial()).value) == value_of_program("n:1")?
+    assert quick_value(hcl.parse_expression(src, "f", .initial()).value) == programs.value_of("n:1")?
 }
 
 test "a function has the name that the caller gives it" {

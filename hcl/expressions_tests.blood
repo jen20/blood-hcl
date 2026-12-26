@@ -5,7 +5,7 @@ priv fn fixture_variables(text: str) -> Map<str, cty.Value> fails { std.Malforme
     let out: Map<str, cty.Value> = Map.new()
     for line in text.lines() {
         let f = line.split("\t")
-        if f[0] == "variable" { let _ = out.insert(f[1].clone(), value_of_program(f[2])?) }
+        if f[0] == "variable" { let _ = out.insert(f[1].clone(), programs.value_of(f[2])?) }
     }
     out
 }
@@ -16,7 +16,7 @@ priv fn show_traversal(t: Traversal) -> str fails { cty.TooManyDigits, cty.Error
     for s in t.steps {
         match s {
             .Attribute { name, .. } => out.push(" .$name"),
-            .Index { key, .. } => out.push(" [${program_for(key.as_view())?}]"),
+            .Index { key, .. } => out.push(" [${programs.for_value(key.as_view())?}]"),
             .Splat { .. } => out.push(" [*]"),
         }
         out.push("@${show_span(s.span())}")
@@ -29,7 +29,7 @@ priv fn show_summary(v: ValueSummary) -> str fails { cty.TooManyDigits, cty.Erro
         .Marked => "marked",
         .Null(ty) => "null $ty",
         .Unknown(ty) => "unknown $ty",
-        .Primitive(x) => program_for(x.as_view())?,
+        .Primitive(x) => programs.for_value(x.as_view())?,
         .Capsule(ty) => "capsule $ty",
         .Object { attributes, .. } => "object $attributes",
         .Collection { type_name, elements } => "$type_name $elements",
@@ -79,7 +79,7 @@ priv fn show_alone_with_values(x: Diagnostic) -> str fails { cty.TooManyDigits, 
     text
 }
 
-priv fn show_outcome(o: Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${program_for(o.value.as_view())?}\t${show_evaluation(o.diagnostics)?}" }
+priv fn show_outcome(o: Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${programs.for_value(o.value.as_view())?}\t${show_evaluation(o.diagnostics)?}" }
 
 /// The fields of a row about an expression, from the ranges to the keyword.
 priv fn show_expression(e: Expression, ctx: EvalContext) -> str fails { cty.TooManyDigits, cty.Error } { show_expression_with<NoFunctions>(e, ctx, NoFunctions {})? }
@@ -97,7 +97,7 @@ priv fn show_optional_traversal(t: Option<Traversal>) -> str fails { cty.TooMany
 /// The variables that the function evaluationContext in Go adds.
 priv fn inner_variables() -> Map<str, cty.Value> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let own: Map<str, cty.Value> = Map.new()
-    let _ = own.insert("half", value_of_program("n:0.5")?)
+    let _ = own.insert("half", programs.value_of("n:0.5")?)
     let _ = own.insert("inner", cty.Value.string("in"))
     own
 }
@@ -120,7 +120,7 @@ test "expressions, traversals and paths agree with Go" {
                 let subject = Option.Some(Range { filename: "f", start: .initial(), end: .initial() })
                 let v = root.variable(f[1]) ?? { fail cty.Error.NoSuchElement }
                 let result = apply_path(v, path_of(f[2])?, subject)
-                got = "${program_for(result.value.as_view())?}\t${show_diagnostics(result.diagnostics)}"
+                got = "${programs.for_value(result.value.as_view())?}\t${show_diagnostics(result.diagnostics)}"
             } else if f[0] == "suggestion" {
                 let only: Map<str, cty.Value> = Map.new()
                 let _ = only.insert(f[2].clone(), cty.Value.bool(true))
@@ -157,7 +157,7 @@ test "expressions, traversals and paths agree with Go" {
 /// Reads the text of a path. tools/fixtures/marks.go describes it.
 priv fn path_of(text: str) -> cty.Path fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let p = cty.Path.new()
-    for step in text.split(";") { p = if step.starts_with(".") { p.attribute(step[1..].clone()) } else { p.index(value_of_program(step)?) } }
+    for step in text.split(";") { p = if step.starts_with(".") { p.attribute(step[1..].clone()) } else { p.index(programs.value_of(step)?) } }
     p
 }
 
@@ -217,7 +217,7 @@ test "the difference between the types of a conditional names the place" {
     let all: Map<str, cty.Value> = Map.new()
     for row in [("a", "(0) s:x <b,c> (1)"), ("c", "(0) <b> (1)"), ("d", "s:x (1)"), ("e", "s:x true (2)"), ("l", "(0) [1]"), ("m", "s:x [1]")] {
         let (name, program) = row
-        let _ = all.insert(name.clone(), value_of_program(program)?)
+        let _ = all.insert(name.clone(), programs.value_of(program)?)
     }
     let ctx = EvalContext.of(move all)
     let details: Vec<str> = []

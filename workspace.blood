@@ -1,4 +1,4 @@
 Workspace {
-    members: ["cty", "cty/msgpack", "cty/stdlib", "cycles", "depth", "examples", "fuzz", "hcl", "hcl/ext", "hcl/file", "hcl/write", "hclfmt"]
+    members: ["cty", "cty/msgpack", "cty/stdlib", "cycles", "depth", "examples", "fuzz", "hcl", "hcl/ext", "hcl/file", "hcl/write", "hclfmt", "programs"]
     toolchain: "0.0.22"
 }

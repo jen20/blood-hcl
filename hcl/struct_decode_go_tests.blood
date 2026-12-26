@@ -102,7 +102,7 @@ priv fn show_attribute(a: Attribute) -> str { "${a.name}@${show_range(a.range())
 priv fn optional_attribute(x: Option<Attribute>) -> str { if x is .Some(a) { show_attribute(a) } else { "none" } }
 
 priv fn show_raw(r: GoRaw) -> str fails { cty.TooManyDigits, cty.Error } {
-    "${show_range(r.expression.range())} ${optional_attribute(r.attribute)} ${optional_attribute(r.maybe)} ${program_for(r.limit.n.as_view())?} ${mapped(["${a.name}=${show_attribute(a)}" for a in r.rest])}"
+    "${show_range(r.expression.range())} ${optional_attribute(r.attribute)} ${optional_attribute(r.maybe)} ${programs.for_value(r.limit.n.as_view())?} ${mapped(["${a.name}=${show_attribute(a)}" for a in r.rest])}"
 }
 
 priv fn show_group(g: GoGroup, mut kept: KeptBodies<Body>) -> str {

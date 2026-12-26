@@ -29,7 +29,7 @@ priv fn leaf_spec() -> hcl.Spec from {} { hcl.Spec.object([("n", hcl.Spec.attrib
 /// The function sortedDiagnostics in Go does the same.
 priv fn all_in_text_order(d: hcl.Diagnostics) -> str { declared_in_text_order(d) }
 
-priv fn show_decoded(o: hcl.Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${program_for(o.value.as_view())?}\t${all_in_text_order(o.diagnostics)}" }
+priv fn show_decoded(o: hcl.Outcome<cty.Value>) -> str fails { cty.TooManyDigits, cty.Error } { "${programs.for_value(o.value.as_view())?}\t${all_in_text_order(o.diagnostics)}" }
 
 priv fn decoded<B: hcl.AnyBody + std.Clone>(move body: B, spec: hcl.Spec, ctx: hcl.EvalContext) -> str fails { cty.TooManyDigits, cty.Error } { show_decoded(spec.decode<B>(move body, ctx))? }
 
@@ -67,7 +67,7 @@ priv fn show_walk_labels(labels: [hcl.Label]) -> str {
     let out = ""
     for l in labels {
         let bytes: [u8] = l.text
-        out.push(" \"${hex_of(bytes)}\" ${show_declared_range(.Some(l.span.in_file("f")))}")
+        out.push(" \"${programs.hex_of(bytes)}\" ${show_declared_range(.Some(l.span.in_file("f")))}")
     }
     out
 }
@@ -94,7 +94,7 @@ priv fn walk_content<B: hcl.AnyBody>(mut reading: hcl.Reading<hcl.NoFunctions>, 
     let rows: Vec<str> = []
     for a in attributes {
         let found = a.value(reading.context())
-        rows.push(" ${a.name()}@${show_declared_range(.Some(a.expression().range()))}=${program_for(found.value.as_view())?}@${all_in_text_order(found.diagnostics)}")
+        rows.push(" ${a.name()}@${show_declared_range(.Some(a.expression().range()))}=${programs.for_value(found.value.as_view())?}@${all_in_text_order(found.diagnostics)}")
     }
     rows.sort()
     for r in rows { out.push(r) }
@@ -112,7 +112,7 @@ priv fn show_used(all: Vec<hcl.Traversal>) -> str fails { cty.TooManyDigits, cty
         for s in t.steps {
             match s {
                 .Attribute { name, .. } => out.push(" .$name"),
-                .Index { key, .. } => out.push(" [${program_for(key.as_view())?}]"),
+                .Index { key, .. } => out.push(" [${programs.for_value(key.as_view())?}]"),
                 .Splat { .. } => out.push(" [*]"),
             }
             out.push("@${show_declared_range(.Some(s.span().in_file("f")))}")
@@ -157,7 +157,7 @@ test "dynamic blocks, their variables and transforms agree with Go" {
         let variables: Map<str, cty.Value> = .new()
         for line in text.lines() {
             let f = line.split("\t")
-            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+            if f[0] == "variable" { variables.insert(f[1].clone(), programs.value_of(f[2])?) }
         }
         let ctx = hcl.EvalContext.of(move variables)
         let spec = dynamic_spec(3)
@@ -191,7 +191,7 @@ test "two expansions of a body agree with Go" {
         let variables: Map<str, cty.Value> = .new()
         for line in std.sys.Fs.read_text("hcl/ext/testdata/dynamic_blocks.tsv")?.lines() {
             let f = line.split("\t")
-            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+            if f[0] == "variable" { variables.insert(f[1].clone(), programs.value_of(f[2])?) }
         }
         let ctx = hcl.EvalContext.of(move variables)
         let spec = dynamic_spec(3)
@@ -213,9 +213,9 @@ test "two expansions of a body agree with Go" {
     }
 }
 
-priv fn context_with(variables: [(str, str)]) -> hcl.EvalContext from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn context_with(variables: [(str, str)]) -> hcl.EvalContext from {} fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let all: Map<str, cty.Value> = .new()
-    for (name, program) in variables { all.insert(name.clone(), value_of_program(program)?) }
+    for (name, program) in variables { all.insert(name.clone(), programs.value_of(program)?) }
     hcl.EvalContext.of(move all)
 }
 
@@ -300,7 +300,7 @@ test "a collection and labels use the functions of the caller" {
     let spec = hcl.Spec.block_map("m", ["k"], hcl.Spec.attribute("n", .Number))
     let actions = hcl.NoActions {}
     let got = spec.decode_with(move body, ctx, base_functions(), mut actions).get()?
-    assert got == value_of_program("n:11 n:12 {k2,k3}")?
+    assert got == programs.value_of("n:11 n:12 {k2,k3}")?
 }
 
 test "a body that nothing prepared expands without variables" {

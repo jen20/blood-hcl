@@ -19,7 +19,7 @@ priv fn show_problems(d: hcl.Diagnostics) -> str {
 
 /// Whether the two trees have the same default values at the same paths. The rows
 /// have a path and a program for each value.
-priv fn defaults_are(root: Option<cty.Defaults>, text: str) -> bool fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError, cty.RefineError } {
+priv fn defaults_are(root: Option<cty.Defaults>, text: str) -> bool fails { std.Malformed, std.Overflow, cty.NotANumber, cty.Error, cty.ElementsError } {
     let .Some(d) = root else { return text == "none" }
     let total: u64 = 0
     let work: Vec<cty.DefaultsView> = [d.as_view()]
@@ -43,7 +43,7 @@ priv fn defaults_are(root: Option<cty.Defaults>, text: str) -> bool fails { std.
             let .Some(x) = next else { return false }
             at = x
         }
-        if at.value(steps[steps.len() - 1]) != .Some(value_of_program(program)?) { return false }
+        if at.value(steps[steps.len() - 1]) != .Some(programs.value_of(program)?) { return false }
     }
     true
 }
@@ -63,7 +63,7 @@ test "type expressions agree with Go" {
             }
             rows = rows + 1
             let problems = show_problems(diagnostics)
-            if problems == f[3] && value.ty == type_of_program(f[4])? && defaults_are(value.defaults, f[5])? && type_text(value.ty) == f[6] { continue }
+            if problems == f[3] && value.ty == programs.type_of(f[4])? && defaults_are(value.defaults, f[5])? && type_text(value.ty) == f[6] { continue }
             wrong = wrong + 1
             if wrong <= 10 { let _ = dbg("${f[0]} ${std.text.from_utf8_lossy(src)}\n  want ${f[3]} ${f[5]} ${f[6]}\n  got  $problems ${type_text(value.ty)}") }
         }
@@ -83,11 +83,11 @@ test "values with defaults agree with Go" {
             let e = hcl.parse_expression(src, "f", .initial()).value
             let cty.BuiltType { ty, defaults } = type_constraint_with_defaults(e.as_view()).get()?
             let .Some(d) = defaults else { fail cty.Error.Null }
-            let applied = d.apply(value_of_program(f[2])?)
+            let applied = d.apply(programs.value_of(f[2])?)
             rows = rows + 1
-            let same = applied == value_of_program(f[3])?
+            let same = applied == programs.value_of(f[3])?
             let after = try applied.clone().convert(ty)
-            let fits = match after { .Ok(v) => f[4] != "error" && v == value_of_program(f[4])?, .Err(_) => f[4] == "error" }
+            let fits = match after { .Ok(v) => f[4] != "error" && v == programs.value_of(f[4])?, .Err(_) => f[4] == "error" }
             if same && fits { continue }
             wrong = wrong + 1
             if wrong <= 10 { let _ = dbg("$same $fits ${std.text.from_utf8_lossy(src)}\n  from ${f[2]}\n  want ${f[3]}\n  then ${f[4]}") }

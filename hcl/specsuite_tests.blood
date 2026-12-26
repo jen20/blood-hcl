@@ -203,7 +203,7 @@ priv fn suite_traversal(t: Traversal) -> str from {} {
     for s in t.steps {
         match s {
             .Attribute { name, .. } => out.push(".$name"),
-            .Index { key, .. } => out.push("[${program_for(key.as_view()) ?? "?"}]"),
+            .Index { key, .. } => out.push("[${programs.for_value(key.as_view()) ?? "?"}]"),
             .Splat { .. } => out.push("[*]"),
         }
     }
@@ -281,7 +281,7 @@ priv fn check_suite_test<B: AnyBody + std.Clone>(test_file: [u8], spec_file: [u8
     let .Some(value) = result else { return out }
     for err in value.type_of().conformance_errors(want.result_type) { out.push("the type is wrong: $err") }
     if want.result is .Some(expected) {
-        if value != expected { out.push("the value is ${program_for(value.as_view())?} and not ${program_for(expected.as_view())?}") }
+        if value != expected { out.push("the value is ${programs.for_value(value.as_view())?} and not ${programs.for_value(expected.as_view())?}") }
     }
     out
 }

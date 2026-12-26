@@ -22,7 +22,7 @@ priv fn shown_scan(kind: str, src: [u8]) -> str from {} {
     while true {
         let next = if kind == "lines" { s.next(split_line) } else { s.next(split_field) }
         let .Some(part) = next else { break }
-        list.push("${show_span(part.span)}=${hex_of(part.bytes)}")
+        list.push("${show_span(part.span)}=${programs.hex_of(part.bytes)}")
     }
     if list.len() == 0 { "none" } else { std.text.join(list, ";") }
 }
@@ -240,7 +240,7 @@ test "a diagnostic can be at the largest position" {
 test "a scanner stops counting at the largest position" {
     let s = RangeScanner.new(b"ab\ncd\n\ne", Pos { line: LAST - 1, column: LAST - 1, byte: LAST - 3 })
     let parts: Vec<str> = []
-    while s.next(split_line) is .Some(part) { parts.push("${hex_of(part.bytes)} ${part.span.start.line} ${part.span.end.byte}") }
+    while s.next(split_line) is .Some(part) { parts.push("${programs.hex_of(part.bytes)} ${part.span.start.line} ${part.span.end.byte}") }
     assert std.text.join(parts, ";") == "6162 ${LAST - 1} ${LAST - 1};6364 $LAST $LAST; $LAST $LAST;65 $LAST $LAST"
     assert s.position() == Pos { line: LAST, column: 2, byte: LAST }
     let huge = RangeScanner.new(b"abc", .initial())

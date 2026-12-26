@@ -6,7 +6,7 @@ priv fn show_value(v: cty.Value) -> str fails { cty.Error, cty.TooManyDigits } {
     if !v.is_known() { return "unknown ${v.type_of()}" }
     if v.type_of() is .Bool { return "${v.as_bool()?}" }
     if v.type_of() is .Number { return v.as_number()?.to_text()? }
-    program_for(v.as_view())?
+    programs.for_value(v.as_view())?
 }
 
 test "attributes, ranges, values and diagnostics agree with Go" {

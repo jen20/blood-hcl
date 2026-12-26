@@ -56,7 +56,7 @@ priv fn same_but_hidden(got: str, want: str) -> bool {
 priv fn rows_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overflow, cty.NotANumber, cty.ElementsError, cty.TooManyDigits, cty.Error } {
     let root = EvalContext.of(fixture_variables(text)?)
     let own: Map<str, cty.Value> = Map.new()
-    let _ = own.insert("half", value_of_program("n:0.5")?)
+    let _ = own.insert("half", programs.value_of("n:0.5")?)
     let _ = own.insert("inner", cty.Value.string("in"))
     let ctx = root.child(move own)
     let empty = EvalContext.new()

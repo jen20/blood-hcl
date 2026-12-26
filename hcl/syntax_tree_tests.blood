@@ -20,7 +20,7 @@ priv fn show_expression_node(e: ExpressionView) -> str fails { cty.TooManyDigits
     match e.kind() {
         .Literal => {
             let v = e.literal() ?? cty.Value.unknown(.Dynamic)
-            "literal ${program_for(v.as_view())?}"
+            "literal ${programs.for_value(v.as_view())?}"
         },
         .Parentheses { .. } => "parentheses",
         .Variable { name, name_span, steps } => {

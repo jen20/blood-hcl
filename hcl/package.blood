@@ -1,2 +1,2 @@
 /// HCL: its native syntax, and the diagnostics for bad input.
-Package { name: "hcl", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }] }
+Package { name: "hcl", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }], test_deps: [Dep { name: "programs" }] }

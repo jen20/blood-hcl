@@ -118,12 +118,12 @@ test "functions that a configuration declares agree with Go" {
         let variables: Map<str, cty.Value> = Map.new()
         for line in text.lines() {
             let f = line.split("\t")
-            if f[0] == "variable" { variables.insert(f[1].clone(), value_of_program(f[2])?) }
+            if f[0] == "variable" { variables.insert(f[1].clone(), programs.value_of(f[2])?) }
         }
         let ctx = hcl.EvalContext.of(move variables)
         let more: Map<str, cty.Value> = Map.new()
-        more.insert("base", value_of_program("n:10")?)
-        more.insert("secret", value_of_program("true mark/s")?)
+        more.insert("base", programs.value_of("n:10")?)
+        more.insert("secret", programs.value_of("true mark/s")?)
         let base = hcl.EvalContext.of(move more)
         let (functions, _) = declare_all("", "none")?
         let declared: u64 = 0
@@ -142,7 +142,7 @@ test "functions that a configuration declares agree with Go" {
                 let result = hcl.parse_expression(source, "e", .initial()).value.value_with(ctx, functions.with(base_functions(), .Some(base)))
                 calls = calls + 1
                 let got = with_declared_causes(result.diagnostics.items)
-                if got != f[3] || result.value != value_of_program(f[2])? { wrong = wrong + 1; if wrong < 10 { let _ = dbg("${std.text.from_utf8_lossy(source)}\n want ${f[2]} ${f[3]}\n got  ${result.value.type_of()} $got") } }
+                if got != f[3] || result.value != programs.value_of(f[2])? { wrong = wrong + 1; if wrong < 10 { let _ = dbg("${std.text.from_utf8_lossy(source)}\n want ${f[2]} ${f[3]}\n got  ${result.value.type_of()} $got") } }
             }
         }
         assert wrong == 0

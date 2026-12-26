@@ -202,14 +202,14 @@ priv fn calls_like_go(text: str) -> Option<u64> fails { std.Malformed, std.Overf
     let middle = EvalContext.child(root, Map.new())
     let ctx = middle.child(inner_variables()?)
     let shared: Map<str, cty.Value> = Map.new()
-    let _ = shared.insert("base", value_of_program("n:10")?)
-    let _ = shared.insert("secret", value_of_program("true mark/s")?)
+    let _ = shared.insert("base", programs.value_of("n:10")?)
+    let _ = shared.insert("secret", programs.value_of("true mark/s")?)
     let all: Vec<Defined> = []
     for line in text.lines() {
         let f = line.split("\t")
         if f[0] != "function" { continue }
         let source: [u8] = f[5]
-        all.push(defined(f[1], names_in(f[2].clone()), if f[3] == "none" { "" } else { f[3].clone() }, source, read_pos(f[4]))?)
+        all.push(defined(f[1], programs.names_in(f[2].clone()), if f[3] == "none" { "" } else { f[3].clone() }, source, read_pos(f[4]))?)
     }
     let functions = WithBodies { inner: WithExpressions { inner: OnValues { set: TestValues {} } }, all, base: EvalContext.of(move shared) }
     let rows: u64 = 0

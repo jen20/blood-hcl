@@ -29,7 +29,7 @@ The repository is a workspace. The compiler is pinned to 0.0.22.
 | `hcl.ext`     | Type expressions, dynamic blocks, `try`, `userfunc`  | `cty`, `hcl`              |
 | `hclfmt`      | The formatting command                               | `hcl`, `hcl.write`        |
 
-These packages are only for tests: `depth` for deep input, `cycles` for functions that call themselves, `fuzz` for changed copies of real files, and `examples` for the code in the README.
+These packages are only for tests: `depth` for deep input, `cycles` for functions that call themselves, `fuzz` for changed copies of real files, `examples` for the code in the README, and `programs` for the values and types in the test data.
 
 Only `hcl.file` and `hclfmt` use the file system. The other packages declare `caps: []` and take bytes. No package uses foreign code. Tests can use `verify`.
 

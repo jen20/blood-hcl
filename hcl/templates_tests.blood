@@ -6,7 +6,7 @@ test "templates and heredocs agree with Go" {
         let root = EvalContext.of(fixture_variables(variables)?)
         let middle = EvalContext.child(root, Map.new())
         let own: Map<str, cty.Value> = Map.new()
-        let _ = own.insert("half", value_of_program("n:0.5")?)
+        let _ = own.insert("half", programs.value_of("n:0.5")?)
         let _ = own.insert("inner", cty.Value.string("in"))
         let ctx = middle.child(move own)
         let rows: u64 = 0

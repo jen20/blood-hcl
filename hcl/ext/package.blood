@@ -1,2 +1,2 @@
 /// Extensions of HCL: type expressions, `try`, `can`, functions that a configuration declares, dynamic blocks, and transforms of bodies.
-Package { name: "hcl.ext", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }, Dep { name: "hcl" }] }
+Package { name: "hcl.ext", version: "0.1.0", caps: [], test_caps: [.Fs], deps: [Dep { name: "cty" }, Dep { name: "hcl" }], test_deps: [Dep { name: "programs" }] }

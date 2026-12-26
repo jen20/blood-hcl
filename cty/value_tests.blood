@@ -92,3 +92,9 @@ test "the digest of a value covers its type, its marks and all of its contents" 
     for i in 0..all.len() { for j in 0..all.len() { assert "$i $j ${all[i].digest() == all[j].digest()}" == "$i $j ${i == j}" } }
     for v in all { assert v.clone().digest() == v.digest() }
 }
+
+test "equal numbers can have different digests" {
+    let parsed = Value.number(Number.parse("100")?)
+    let built = Value.number(Number.from_u64(100))
+    assert parsed == built && parsed.digest() != built.digest()
+}

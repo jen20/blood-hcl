@@ -190,6 +190,9 @@ pub fn Iterators.place(mut t: Iterators, scope: IteratorScope, move e: Expressio
 /// Takes an expression out of its scope: it loses the variables and the marks from
 /// there. An extension needs this for an expression that belongs only to a scope
 /// of its own.
+///
+/// The marks also hide values in diagnostics. So an extension that uses this must
+/// hide the text that comes from a marked scope itself.
 pub fn Expression.without_scope(move e: Expression) -> Expression {
     e.placement = []
     e

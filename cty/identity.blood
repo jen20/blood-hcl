@@ -9,9 +9,9 @@ namespace cty
 /// keep the digest in place of a copy of the value.
 ///
 /// The digest is only for a comparison in the same program: another version of this
-/// package can give another one. Equal values can have different digests, for
-/// example 0 and -0. A digest of a short secret can help to guess the secret, so
-/// do not show it.
+/// package can give another one. Equal values can have different digests: 0 and -0,
+/// or a number with another precision, such as 100 from a text and from an integer.
+/// A digest of a short secret can help to guess the secret, so do not show it.
 pub fn Value.digest(v: Value) -> [u8; 32] {
     let h = std.hash.Blake3.new()
     digest_type(mut h, v.ty)

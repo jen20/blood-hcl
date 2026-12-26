@@ -29,6 +29,10 @@ priv fn problem_in_dynamic<B: hcl.AnyBody + std.Clone>(mut t: std.Tape, move bod
         // Only an expanded body knows the type `dynamic`, and suggests it.
         if plain.0 != expanded.0 || plain.1 != expanded.1.replace(" Did you mean \"dynamic\"?", "") { return .Some("an expansion changes a body without dynamic blocks") }
     }
+    // The inner expansion leaves no dynamic blocks for the outer one.
+    let twice = result_of(spec, hcl.ext.expand(hcl.ext.expand(body.clone())), ctx)
+    if twice.1.contains(SECRET) { return .Some("a diagnostic about an expansion of an expansion shows the secret") }
+    if twice.0 != expanded.0 { return .Some("an expansion of an expansion gives another value") }
     let made = hcl.decode_with<Tree, hcl.ext.Expanded<B, hcl.ext.AnyCollection>, hcl.ext.WithFunctions<hcl.OnValues<cty.stdlib.Stdlib>>>(hcl.ext.expand(body.clone()), ctx, functions())
     if problem_in_text(made.diagnostics, files) is .Some(problem) { return .Some(problem) }
     problem_in_spec(mut t, hcl.ext.expand(move body), files)

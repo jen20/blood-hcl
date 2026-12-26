@@ -231,25 +231,15 @@ func hclExpressions(w *bufio.Writer) error {
 		sources = append(sources, "(mt ? "+name+" : null).a[mi]", "((t ? "+name+" : null).a).b[0]")
 	}
 	ctx := evaluationContext()
-	seen := map[string]bool{}
-	for i, source := range sources {
-		if seen[source] || hasInfinity(source) {
-			continue
-		}
-		seen[source] = true
-		start := startPos(i)
-		e, diags := hclsyntax.ParseExpression([]byte(source), "f", start)
+	eachExpression(sources, func(i int, source string, start hcl.Pos, e hclsyntax.Expression, diags hcl.Diagnostics) {
 		kind, scope := "value", ctx
 		if i%9 == 8 {
 			kind, scope = "alone", nil
 		}
-		if hasLostCall(e) {
-			continue
-		}
 		if text, ok := expressionText(e, scope); ok {
 			line(kind, position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), diagnostics(diags), text)
 		}
-	}
+	})
 	hclTraversals(line, rnd)
 	hclPaths(line, rnd, ctx.Parent().Parent())
 	hclSuggestions(line, rnd)

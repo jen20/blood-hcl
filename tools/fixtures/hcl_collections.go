@@ -180,17 +180,7 @@ func writeCollections(w *bufio.Writer, sources []string) error {
 		line("variable", name, all[name])
 	}
 	ctx := collectionContext()
-	seen := map[string]bool{}
-	for i, source := range sources {
-		if seen[source] || hasInfinity(source) {
-			continue
-		}
-		seen[source] = true
-		start := startPos(i)
-		e, diags := hclsyntax.ParseExpression([]byte(source), "f", start)
-		if hasLostCall(e) {
-			continue
-		}
+	eachExpression(sources, func(i int, source string, start hcl.Pos, e hclsyntax.Expression, diags hcl.Diagnostics) {
 		kind, scope := "value", ctx
 		if i%9 == 8 {
 			kind, scope = "alone", nil
@@ -201,6 +191,6 @@ func writeCollections(w *bufio.Writer, sources []string) error {
 		if ok && len(text) < 3000 {
 			line(kind, position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), diagnostics(diags), text, staticText(e))
 		}
-	}
+	})
 	return nil
 }

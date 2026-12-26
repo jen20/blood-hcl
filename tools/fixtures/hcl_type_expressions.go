@@ -388,24 +388,17 @@ func hclExpressionFunctions(w *bufio.Writer) error {
 		}
 		sources = append(sources, source)
 	}
-	seen := map[string]bool{}
-	for i, source := range sources {
-		if seen[source] || hasInfinity(source) {
-			continue
-		}
-		seen[source] = true
-		start := startPos(i)
-		e, diags := hclsyntax.ParseExpression([]byte(source), "f", start)
-		if hasLostCall(e) || diags.HasErrors() {
-			continue
+	eachExpression(sources, func(_ int, source string, start hcl.Pos, e hclsyntax.Expression, diags hcl.Diagnostics) {
+		if diags.HasErrors() {
+			return
 		}
 		v, diags := e.Value(ctx)
 		// Go gives the errors of all the arguments of a call. The README
 		// describes the difference.
 		if len(diags) > 1 && slices.ContainsFunc(diags, func(d *hcl.Diagnostic) bool { return d.Summary == "Invalid type specification" }) {
-			continue
+			return
 		}
 		line("value", position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), strconv.FormatBool(diags.HasErrors()), diagnostics(diags), programFor(v))
-	}
+	})
 	return nil
 }

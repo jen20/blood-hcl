@@ -228,31 +228,13 @@ func stdlibScalar(path string) error {
 	}
 	w := bufio.NewWriter(out)
 	call := func(name string, f function.Function, programs []string) {
-		args := make([]cty.Value, 0, len(programs))
-		for _, p := range programs {
-			args = append(args, valueOf(p))
-		}
-		ty := settled(func() string {
-			t, err := f.ReturnTypeForValues(args)
-			if err != nil {
-				return callError(err)
-			}
-			return programForType(t)
-		})
-		result := settled(func() string {
-			v, err := f.Call(args)
-			if err != nil {
-				return callError(err)
-			}
+		args := valuesOf(programs)
+		kind, ty, result := callResults(f, args, func(v cty.Value) string {
 			if (name == "log" || name == "pow") && v.IsKnown() {
 				return portableResult(name, args, v)
 			}
 			return programFor(v)
 		})
-		kind := "call"
-		if variadicProblem(f, args) {
-			kind = "variadic"
-		}
 		// The writer keeps the first error, and Flush returns it.
 		_, _ = fmt.Fprintln(w, strings.Join([]string{kind, name, strings.Join(programs, " ; "), ty, result}, "\t"))
 	}

@@ -346,8 +346,9 @@ func hclCalls(w *bufio.Writer) error {
 	return nil
 }
 
-// writeCalls writes a "value" row for each source.
-func writeCalls(line func(fields ...string), ctx *hcl.EvalContext, sources []string) {
+// eachExpression parses each source once, and leaves out those with a result that
+// the tests cannot compare. i is the index of the source.
+func eachExpression(sources []string, visit func(i int, source string, start hcl.Pos, e hclsyntax.Expression, diags hcl.Diagnostics)) {
 	seen := map[string]bool{}
 	for i, source := range sources {
 		if seen[source] || hasInfinity(source) {
@@ -359,8 +360,15 @@ func writeCalls(line func(fields ...string), ctx *hcl.EvalContext, sources []str
 		if hasLostCall(e) {
 			continue
 		}
+		visit(i, source, start, e, diags)
+	}
+}
+
+// writeCalls writes a "value" row for each source.
+func writeCalls(line func(fields ...string), ctx *hcl.EvalContext, sources []string) {
+	eachExpression(sources, func(_ int, source string, start hcl.Pos, e hclsyntax.Expression, diags hcl.Diagnostics) {
 		if text, ok := expressionText(e, ctx); ok {
 			line("value", position(start.Line, start.Column, start.Byte), fmt.Sprintf("%x", source), diagnostics(diags), text, callText(e))
 		}
-	}
+	})
 }

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 )
 
@@ -36,29 +35,9 @@ func newStdlibRows(path string) (*stdlibRows, error) {
 }
 
 func (r *stdlibRows) call(name string, f function.Function, programs ...string) {
-	args := make([]cty.Value, 0, len(programs))
-	for _, p := range programs {
-		args = append(args, valueOf(p))
-	}
-	ty := settled(func() string {
-		t, err := f.ReturnTypeForValues(args)
-		if err != nil {
-			return callError(err)
-		}
-		return programForType(t)
-	})
-	result := settled(func() string {
-		v, err := f.Call(args)
-		if err != nil {
-			return callError(err)
-		}
-		return programFor(v)
-	})
-	kind := "call"
-	switch {
-	case variadicProblem(f, args):
-		kind = "variadic"
-	case name == "setproduct" && canBeEmpty(args) && strings.Contains(result, " len>=1"):
+	args := valuesOf(programs)
+	kind, ty, result := callResults(f, args, programFor)
+	if kind == "call" && name == "setproduct" && canBeEmpty(args) && strings.Contains(result, " len>=1") {
 		// Go gives a wrong bound here.
 		kind = "empty"
 	}

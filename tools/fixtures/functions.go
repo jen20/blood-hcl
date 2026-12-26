@@ -160,6 +160,39 @@ func variadicProblem(f function.Function, args []cty.Value) bool {
 	return false
 }
 
+// valuesOf gives the values that the programs build.
+func valuesOf(programs []string) []cty.Value {
+	values := make([]cty.Value, 0, len(programs))
+	for _, p := range programs {
+		values = append(values, valueOf(p))
+	}
+	return values
+}
+
+// callResults calls a function. It gives the kind of the row, and the texts for
+// the type and the value of the result. show gives the text of a value.
+func callResults(f function.Function, args []cty.Value, show func(cty.Value) string) (kind, ty, result string) {
+	ty = settled(func() string {
+		t, err := f.ReturnTypeForValues(args)
+		if err != nil {
+			return callError(err)
+		}
+		return programForType(t)
+	})
+	result = settled(func() string {
+		v, err := f.Call(args)
+		if err != nil {
+			return callError(err)
+		}
+		return show(v)
+	})
+	kind = "call"
+	if variadicProblem(f, args) {
+		kind = "variadic"
+	}
+	return kind, ty, result
+}
+
 func functions(path string) error {
 	out, err := os.Create(path)
 	if err != nil {
@@ -171,28 +204,7 @@ func functions(path string) error {
 
 	call := func(description string, programs ...string) {
 		f := newFunction(description)
-		args := make([]cty.Value, 0, len(programs))
-		for _, p := range programs {
-			args = append(args, valueOf(p))
-		}
-		ty := settled(func() string {
-			t, err := f.ReturnTypeForValues(args)
-			if err != nil {
-				return callError(err)
-			}
-			return programForType(t)
-		})
-		result := settled(func() string {
-			v, err := f.Call(args)
-			if err != nil {
-				return callError(err)
-			}
-			return programFor(v)
-		})
-		kind := "call"
-		if variadicProblem(f, args) {
-			kind = "variadic"
-		}
+		kind, ty, result := callResults(f, valuesOf(programs), programFor)
 		line(kind, description, strings.Join(programs, " ; "), ty, result)
 	}
 

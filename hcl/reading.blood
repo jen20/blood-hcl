@@ -84,7 +84,7 @@ priv fn answer<F: Functions>(move q: Question, ctx: EvalContext, functions: F) -
     let Question { expression, always_describes, .. } = move q
     let lost = false
     let result = evaluate_noting<F>(expression.as_view(), ctx, functions, mut lost)
-    let budget = DESCRIPTION_BUDGET()
+    let budget = DESCRIPTION_BUDGET
     let evaluated: Option<EvaluatedExpression> = if always_describes || !is_plain(result.value) { .Some(describe_expression(expression, scope_for(expression, ctx), expression.root, mut budget)) } else { .None }
     let shares_marks = always_describes && (lost || result.value.contains_marks())
     let is_hidden = secrecy_of(expression) == .Hidden

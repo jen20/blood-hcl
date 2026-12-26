@@ -59,7 +59,7 @@ priv fn step_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u64, 
         let .Some(condition) = nodes.condition else { return next_in_for(mut ev, mut scope, e, node, nodes, mut steps) }
         let any = cty.Value.unknown(.Dynamic)
         let hidden = ev.fors[ev.fors.len() - 1].hidden
-        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT(), hidden)
+        enter_for(mut scope, e, node, any.clone(), any, ANY_ELEMENT, hidden)
         steps.push(EvalStep.For { node, stage: .TrialCondition })
         steps.push(EvalStep.Prepare(condition))
         return
@@ -164,7 +164,7 @@ priv fn next_in_for(mut ev: Evaluator, mut scope: Scope, e: Expression, node: u6
     let item = value ?? any.clone()
     // This element gives the same results as the check of a condition.
     let is_any = item == any && !has_key_name(e, node)
-    enter_for(mut scope, e, node, move key, move item, if is_any { ANY_ELEMENT() } else { ev.fors[last].first + i }, ev.fors[last].hidden)
+    enter_for(mut scope, e, node, move key, move item, if is_any { ANY_ELEMENT } else { ev.fors[last].first + i }, ev.fors[last].hidden)
     let .Some(condition) = nodes.condition else { return evaluate_element(node, nodes, false, mut steps) }
     steps.push(EvalStep.For { node, stage: .Condition })
     steps.push(EvalStep.Prepare(condition))

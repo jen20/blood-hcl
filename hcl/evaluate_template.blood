@@ -220,7 +220,7 @@ priv fn next_in_directive(mut ev: Evaluator, mut scope: Scope, e: Expression, no
 }
 
 /// Go keeps at most this many bytes of the known start of an unknown text.
-priv fn MOST_PREFIX() -> u64 { 128 }
+priv const MOST_PREFIX: u64 = 128
 
 /// Takes the last text out of the buffer, as a value.
 priv fn take_text(mut ev: Evaluator) -> Found from {} {
@@ -237,7 +237,7 @@ priv fn take_text(mut ev: Evaluator) -> Found from {} {
 }
 
 priv fn unknown_with_prefix(text: [u8]) -> cty.Value from {} {
-    let end = std.num.min(text.len(), MOST_PREFIX())
+    let end = std.num.min(text.len(), MOST_PREFIX)
     // The end must not be in a character.
     while end > 0 && end < text.len() && text[end] & 0xC0 == 0x80 { end = end - 1 }
     let plain = unknown_result(.String)

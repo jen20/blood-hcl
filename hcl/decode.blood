@@ -96,7 +96,7 @@ priv fn definition_of(b: ReadBody) -> Range from {} { b.definition.in_file(b.fil
 
 /// Decodes all the bodies, and gives the result of the first one.
 priv fn decode_bodies<F: Functions, A: SpecActions>(in: DecodeInput, f: F, mut a: A, move problems: Problems) -> Outcome<cty.Value> from {} {
-    let state = DecodeState { problems, of_bodies: [], results: [], types: no_types(), budget: DESCRIPTION_BUDGET(), marked_variables: .new(), mark_budget: MARK_BUDGET, lost_marks: false, any_marks: .None }
+    let state = DecodeState { problems, of_bodies: [], results: [], types: no_types(), budget: DESCRIPTION_BUDGET, marked_variables: .new(), mark_budget: MARK_BUDGET, lost_marks: false, any_marks: .None }
     for _ in 0..in.bodies.len() { state.of_bodies.push(.None) }
     let at = in.bodies.len()
     // The bodies in a body come after it.

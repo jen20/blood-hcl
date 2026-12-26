@@ -78,7 +78,7 @@ priv struct Evaluator {
 
 /// The start of [[Evaluator.budget]]. A node costs 1. Each byte in the source of
 /// a variable, in a string value and in the name of a type also costs 1.
-priv fn DESCRIPTION_BUDGET() -> u64 { 1000000 }
+priv const DESCRIPTION_BUDGET: u64 = 1000000
 
 /// The largest number of bodies of functions that can wait for each other. A
 /// function that calls itself without end must have an error at some point. Until
@@ -121,7 +121,7 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
 /// true at the end.
 priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F, mut lost: bool) -> Outcome<cty.Value> from {} {
     if !fits_context(root.tree, ctx) { return wrong_context(root.tree) }
-    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET(), suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
+    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET, suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
     let no_variables = EvalContext.new()
     let scope = scope_for(root.tree, ctx)
     let callers: Vec<Caller> = []
@@ -337,14 +337,14 @@ priv fn add_problem(mut p: Problems, first: u64, move d: Diagnostic) -> u64 {
 /// The most items that a list gives more than once. A loop that uses a result
 /// again gives its diagnostics again. For loops in loops, the number of times
 /// can grow exponentially.
-priv fn MOST_REPEATS() -> u64 { 100000 }
+priv const MOST_REPEATS: u64 = 100000
 
 /// Takes the diagnostics of a list out, in order.
 priv fn take_problems(mut p: Problems, list: u64) -> Vec<Diagnostic> from {} {
     let out: Vec<Diagnostic> = []
     let work: Vec<u64> = [list]
     let seen: Set<u64> = Set.new()
-    let repeats = MOST_REPEATS()
+    let repeats = MOST_REPEATS
     while (try work.pop()) is .Ok(n) {
         if n == 0 { continue }
         if n <= p.shared {

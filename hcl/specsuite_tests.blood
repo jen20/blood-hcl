@@ -12,7 +12,7 @@
 namespace hcl
 
 /// The tests with an input in the native syntax.
-priv fn NATIVE_TESTS() -> Vec<str> {
+priv fn native_tests() -> Vec<str> {
     [
         "empty", "comments/hash_comment", "comments/multiline_comment", "comments/slash_comment", "expressions/heredoc", "expressions/operators", "expressions/primitive_literals",
         "structure/attributes/expected", "structure/attributes/singleline_bad", "structure/attributes/unexpected", "structure/blocks/single_empty_oneline", "structure/blocks/single_expected",
@@ -21,7 +21,7 @@ priv fn NATIVE_TESTS() -> Vec<str> {
 }
 
 /// The tests with an input in the JSON syntax.
-priv fn JSON_TESTS() -> Vec<str> { ["empty"] }
+priv fn json_tests() -> Vec<str> { ["empty"] }
 
 /// A function that makes a type from types. A type is here a null value of that
 /// type, so the evaluator can read the expression of a type.
@@ -289,7 +289,7 @@ priv fn check_suite_test<B: AnyBody + std.Clone>(test_file: [u8], spec_file: [u8
 test "the native tests of the specification of HCL pass" {
     provide { std.sys.Host } {
         let ran: u64 = 0
-        for name in NATIVE_TESTS() {
+        for name in native_tests() {
             let path = "hcl/testdata/specsuite/tests/$name"
             let wrong = run_suite_test(std.sys.Fs.read("$path.t")?, std.sys.Fs.read("$path.hcldec")?, std.sys.Fs.read("$path.hcl")?)?
             assert "$name: ${std.text.join(wrong, "; ")}" == "$name: "
@@ -302,7 +302,7 @@ test "the native tests of the specification of HCL pass" {
 test "the JSON tests of the specification of HCL pass" {
     provide { std.sys.Host } {
         let ran: u64 = 0
-        for name in JSON_TESTS() {
+        for name in json_tests() {
             let path = "hcl/testdata/specsuite/tests/$name"
             let input = parse_json(std.sys.Fs.read("$path.hcl.json")?, "input.hcl.json")
             let wrong = check_suite_test<JsonBody>(std.sys.Fs.read("$path.t")?, std.sys.Fs.read("$path.hcldec")?, move input)?
@@ -326,10 +326,10 @@ test "all tests of the specification of HCL are in one of the lists" {
             }
         }
         native.sort()
-        let want = NATIVE_TESTS()
+        let want = native_tests()
         want.sort()
         assert std.text.join(native, " ") == std.text.join(want, " ")
-        assert std.text.join(json, " ") == std.text.join(JSON_TESTS(), " ")
+        assert std.text.join(json, " ") == std.text.join(json_tests(), " ")
     }
 }
 

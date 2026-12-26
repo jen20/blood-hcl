@@ -121,7 +121,7 @@ priv enum BlockItem<B> {
 /// A dynamic block of a type that the caller wants.
 priv struct DynamicBlock<B> {
     /// The block itself, without its body. The labels are those of the source.
-    header: BlockHeader,
+    header: hcl.BlockHeader,
     /// The type of the new blocks, and how many labels each one has.
     type_name: str,
     iterator: str,
@@ -139,9 +139,6 @@ priv struct DynamicBlock<B> {
     asked: u64,
     ready: Vec<hcl.Outcome<Option<Vec<hcl.Label>>>>,
 }
-
-/// A block without its body.
-priv struct BlockHeader { labels: Vec<hcl.Label>, filename: str, definition_span: hcl.Span, type_span: hcl.Span, open_brace_span: hcl.Span, close_brace_span: hcl.Span }
 
 /// The result of a read, before the bodies get their final type.
 priv struct ReadyContent<B> {
@@ -214,8 +211,8 @@ priv fn take_ready<B: hcl.AnyBody + std.Clone, C: ForEachCheck + std.Clone>(move
     let ReadyContent { attributes, blocks: found, diagnostics, rest, waiting } = move all
     for one in move found {
         let ReadyBlock { block, place: own } = move one
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
-        blocks.push(hcl.Block { type_name, labels, body: body_in(move body, check.clone(), own), filename, definition_span, type_span, open_brace_span, close_brace_span })
+        let (header, body) = block.split()
+        blocks.push(header.with_body(body_in(move body, check.clone(), own)))
     }
     // As in Go, the attributes that are left do not get the marks.
     let PlaceOfBody { scope, hides_labels, unknown, is_inner, .. } = move place
@@ -342,11 +339,10 @@ priv fn dynamic_arguments(label_count: u64) -> hcl.BodySchema from {} {
 /// Reads the arguments of a dynamic block. The collection is none if there is an
 /// error.
 priv fn read_dynamic<B: hcl.AnyBody>(move block: hcl.Block<B>, label_count: u64) -> (DynamicBlock<B>, Option<hcl.Expression>) from { block } {
-    let hcl.Block { labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span, .. } = move block
-    let type_name = labels[0].text.clone()
+    let (header, body) = block.split()
+    let type_name = header.labels[0].text.clone()
     let missing_content = hcl.AnyBody.missing_item_range<B>(body)
     let hcl.Outcome { value: hcl.Content { attributes, blocks }, diagnostics } = hcl.AnyBody.content<B>(move body, dynamic_arguments(label_count))
-    let header = BlockHeader { labels, filename, definition_span, type_span, open_brace_span, close_brace_span }
     let out: DynamicBlock<B> = DynamicBlock {
         header, iterator: type_name.clone(), type_name, label_list: .None, label_count, labels: [], contents: move blocks, missing_content, diagnostics,
         elements: [], marks: .new(), hides_labels: false, is_unknown: false, asked: 0, ready: [],

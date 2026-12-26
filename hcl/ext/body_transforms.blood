@@ -65,9 +65,9 @@ priv fn transformed_content<B: hcl.AnyBody, T: BodyTransformer<B> + std.Clone>(m
     let hcl.Content { attributes, blocks } = move content
     let out: Vec<hcl.Block<Transformed<B, T>>> = Vec.with_capacity(blocks.len())
     for block in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+        let (header, body) = block.split()
         let inner: Transformed<B, T> = if transformer is .Some(t) { transform_bodies(move body, t.clone()) } else { Transformed { body, transformer: .None } }
-        out.push(hcl.Block { type_name, labels, body: move inner, filename, definition_span, type_span, open_brace_span, close_brace_span })
+        out.push(header.with_body(move inner))
     }
     hcl.Content { attributes, blocks: out }
 }
@@ -112,8 +112,8 @@ priv fn reported_content<B: hcl.AnyBody>(move content: hcl.Content<B>) -> hcl.Co
     let hcl.Content { attributes, blocks } = move content
     let out: Vec<hcl.Block<Reported<B>>> = Vec.with_capacity(blocks.len())
     for block in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
-        out.push(hcl.Block { type_name, labels, body: Reported.new(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
+        let (header, body) = block.split()
+        out.push(header.with_body(Reported.new(move body)))
     }
     hcl.Content { attributes, blocks: out }
 }

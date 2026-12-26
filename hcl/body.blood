@@ -47,6 +47,35 @@ pub struct Block<B> {
 /// not.
 pub struct Label { pub text: str, pub span: Span }
 
+/// A block without its body. A body that wraps another one uses it to change the
+/// bodies of the blocks:
+///
+/// ```blood
+/// let (header, body) = block.split()
+/// let wrapped = header.with_body(MyBody { inner: move body })
+/// ```
+pub struct BlockHeader {
+    pub type_name: str,
+    pub labels: Vec<Label>,
+    pub filename: str,
+    pub definition_span: Span,
+    pub type_span: Span,
+    pub open_brace_span: Span,
+    pub close_brace_span: Span,
+}
+
+/// Takes the body out of the block. [[BlockHeader.with_body]] does the opposite.
+pub fn Block.split<B>(move b: Block<B>) -> (BlockHeader, B) from { b } {
+    let Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
+    (BlockHeader { type_name, labels, filename, definition_span, type_span, open_brace_span, close_brace_span }, move body)
+}
+
+/// The block with this body, which can be of another kind than the first one.
+pub fn BlockHeader.with_body<B>(move h: BlockHeader, move body: B) -> Block<B> from { body } {
+    let BlockHeader { type_name, labels, filename, definition_span, type_span, open_brace_span, close_brace_span } = move h
+    Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span }
+}
+
 /// A body without contents.
 priv fn empty_body(filename: str, span: Span, end: Span) -> Body from {} {
     Body { filename: filename.clone(), attributes: [], names: .new(), blocks: [], span, end }

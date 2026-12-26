@@ -208,8 +208,8 @@ priv fn secret_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<SecretBody>
     let hcl.Content { attributes, blocks } = move c
     let out: Vec<hcl.Block<SecretBody>> = []
     for block in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
-        out.push(hcl.Block { type_name, labels, body: SecretBody { inner: body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+        let (header, body) = block.split()
+        out.push(header.with_body(SecretBody { inner: body }))
     }
     hcl.Content { attributes, blocks: out }
 }

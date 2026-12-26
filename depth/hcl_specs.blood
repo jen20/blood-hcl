@@ -147,8 +147,8 @@ priv fn part_content(move c: hcl.Content<hcl.Body>) -> hcl.Content<PartBody> fro
     let hcl.Content { attributes, blocks } = move c
     let out: Vec<hcl.Block<PartBody>> = Vec.with_capacity(blocks.len())
     for b in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move b
-        out.push(hcl.Block { type_name, labels, body: PartBody { inner: move body }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+        let (header, body) = b.split()
+        out.push(header.with_body(PartBody { inner: move body }))
     }
     hcl.Content { attributes, blocks: out }
 }

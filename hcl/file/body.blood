@@ -61,8 +61,8 @@ priv fn contents_in_file<B: InFile>(move content: hcl.Content<B>) -> hcl.Content
     let hcl.Content { attributes, blocks } = move content
     let out: Vec<hcl.Block<FileBody>> = Vec.with_capacity(blocks.len())
     for block in move blocks {
-        let hcl.Block { type_name, labels, body, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
-        out.push(hcl.Block { type_name, labels, body: InFile.in_file<B>(move body), filename, definition_span, type_span, open_brace_span, close_brace_span })
+        let (header, body) = block.split()
+        out.push(header.with_body(InFile.in_file<B>(move body)))
     }
     hcl.Content { attributes, blocks: out }
 }

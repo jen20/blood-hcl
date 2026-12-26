@@ -6,6 +6,12 @@ priv fn show_labels(labels: [Label]) -> str {
     out
 }
 
+/// All of a block but its body.
+priv fn show_block<B>(b: Block<B>) -> str {
+    let spans = [b.definition_span, b.type_span, b.open_brace_span, b.close_brace_span]
+    "block ${b.type_name} ${show_range(b.range())} ${std.text.join([show_span(s) for s in spans], " ")}${show_labels(b.labels)}"
+}
+
 /// The bodies of a tree, as the fixture program writes them.
 priv fn show_tree(move root: Body) -> str fails { cty.Error, cty.TooManyDigits } {
     let rows: Vec<str> = []
@@ -19,8 +25,7 @@ priv fn show_tree(move root: Body) -> str fails { cty.Error, cty.TooManyDigits }
         }
         let Body { blocks, .. } = move body
         for b in move blocks {
-            let spans = [b.definition_span, b.type_span, b.open_brace_span, b.close_brace_span]
-            rows.push("block ${b.type_name} ${show_range(b.range())} ${std.text.join([show_span(s) for s in spans], " ")}${show_labels(b.labels)}")
+            rows.push(show_block(b))
             let Block { body, .. } = move b
             bodies.push_back(move body)
         }
@@ -71,4 +76,15 @@ test "the blocks, the attribute and the expression at each byte agree with Go" {
         }
         assert rows == 425
     }
+}
+
+test "a block keeps all but its body when a wrapper changes the body" {
+    let Outcome { value: Body { blocks, .. }, .. } = parse(b"a \"b\" {\n}\n", "f")
+    let block = blocks.pop()?
+    let want = show_block(block)
+    let (header, body) = block.split()
+    assert header.type_name == "a"
+    let made = header.with_body(body.range().start.byte)
+    assert made.body == 6
+    assert show_block(made) == want
 }

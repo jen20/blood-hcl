@@ -35,6 +35,9 @@ pub struct Partial<B> { pub content: Content<B>, pub rest: B }
 /// can keep all the bodies that it did not read yet in one `Vec`.
 ///
 /// If there is an error, a read still gives everything without errors.
+///
+/// A body that wraps another one must change the bodies of the blocks that it
+/// gives. See [[BlockHeader]].
 pub trait AnyBody {
     /// Reads all of the body. A part that the schema does not name is an error.
     fn content(move b: Self, schema: BodySchema) -> Outcome<Content<Self>> from { b }

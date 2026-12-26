@@ -103,9 +103,9 @@ priv fn read_bodies<B: AnyBody>(move b: Merged<B>, schema: BodySchema, partial: 
         diagnostics.items.append_move(move found.items)
         add_distinct(mut content.attributes, mut names, move attributes, mut diagnostics)
         for block in move blocks {
-            let Block { type_name, labels, body: inner, filename, definition_span, type_span, open_brace_span, close_brace_span } = move block
+            let (header, inner) = block.split()
             let bodies: Vec<B> = [move inner]
-            content.blocks.push(Block { type_name, labels, body: Merged { bodies }, filename, definition_span, type_span, open_brace_span, close_brace_span })
+            content.blocks.push(header.with_body(Merged { bodies }))
         }
     }
     // As in Go, the error has no place, because each of the bodies could have

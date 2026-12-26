@@ -1,0 +1,165 @@
+/// A digest that stands for a value.
+namespace cty
+
+/// The BLAKE3 digest of all of a value: its type, its marks at each depth, what is
+/// known about it, and its exact contents.
+///
+/// Equal digests stand for equal values. Two different values with one digest are
+/// possible in theory, but nobody can find them, also not on purpose. So a table can
+/// keep the digest in place of a copy of the value.
+///
+/// The digest is only for a comparison in the same program: another version of this
+/// package can give another one. Equal values can have different digests, for
+/// example 0 and -0. A digest of a short secret can help to guess the secret, so
+/// do not show it.
+pub fn Value.digest(v: Value) -> [u8; 32] {
+    let h = std.hash.Blake3.new()
+    digest_type(mut h, v.ty)
+    digest_data(mut h, v.data)
+    h.finish()
+}
+
+// Each part starts with its kind and its length, so different values never give the
+// same bytes.
+
+priv fn digest_kind(mut h: std.hash.Blake3, kind: u8) { h.update([kind]) }
+
+priv fn digest_number(mut h: std.hash.Blake3, n: u64) {
+    let bytes = [0u8; 8]
+    for i in 0..8 { bytes[i] = (n >> (i * 8) & 255).to_u8() }
+    h.update(bytes)
+}
+
+priv fn digest_text(mut h: std.hash.Blake3, s: str) {
+    digest_number(mut h, s.len())
+    h.update(s)
+}
+
+priv fn digest_names(mut h: std.hash.Blake3, names: [str]) {
+    digest_number(mut h, names.len())
+    for name in names { digest_text(mut h, name) }
+}
+
+/// A type or contents with parts that are not in the digest yet. `next` is the place
+/// of the first of these.
+@derive(Copy)
+priv struct TypeFrame { ty: view Type, next: u64 }
+
+@derive(Copy)
+priv struct DataFrame { data: view Data, next: u64 }
+
+priv fn digest_type(mut h: std.hash.Blake3, ty: Type) {
+    digest_type_start(mut h, ty)
+    let frames: Vec<TypeFrame> = [TypeFrame { ty, next: 0 }]
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let f = frames[last]
+        let part = part_of_type(f.ty, f.next) ?? {
+            frames.truncate(last)
+            continue
+        }
+        frames[last].next = f.next + 1
+        digest_type_start(mut h, part)
+        frames.push(TypeFrame { ty: part, next: 0 })
+    }
+}
+
+/// Lends a type directly in another one.
+priv fn part_of_type(ty: Type, i: u64) -> Option<view Type> from { ty } {
+    match ty {
+        .List(e) => if i == 0 { .Some(e) } else { .None },
+        .Map(e) => if i == 0 { .Some(e) } else { .None },
+        .Set(e) => if i == 0 { .Some(e) } else { .None },
+        .Tuple(types) => if i < types.len() { .Some(types[i]) } else { .None },
+        .Object { types, .. } => if i < types.len() { .Some(types[i]) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Adds a type without the types in it.
+priv fn digest_type_start(mut h: std.hash.Blake3, ty: Type) {
+    match ty {
+        .String => digest_kind(mut h, 1),
+        .Number => digest_kind(mut h, 2),
+        .Bool => digest_kind(mut h, 3),
+        .Dynamic => digest_kind(mut h, 4),
+        .Capsule(name) => { digest_kind(mut h, 5); digest_text(mut h, name) },
+        .List(_) => digest_kind(mut h, 6),
+        .Map(_) => digest_kind(mut h, 7),
+        .Set(_) => digest_kind(mut h, 8),
+        .Tuple(types) => { digest_kind(mut h, 9); digest_number(mut h, types.len()) },
+        .Object { names, optional, .. } => { digest_kind(mut h, 10); digest_names(mut h, names); digest_names(mut h, optional) },
+    }
+}
+
+priv fn digest_data(mut h: std.hash.Blake3, data: Data) {
+    digest_data_start(mut h, data)
+    let frames: Vec<DataFrame> = [DataFrame { data, next: 0 }]
+    while frames.len() > 0 {
+        let last = frames.len() - 1
+        let f = frames[last]
+        let part = part_of_data(f.data, f.next) ?? {
+            frames.truncate(last)
+            continue
+        }
+        frames[last].next = f.next + 1
+        digest_data_start(mut h, part)
+        frames.push(DataFrame { data: part, next: 0 })
+    }
+}
+
+/// Lends contents directly in others, also those with marks.
+priv fn part_of_data(d: Data, i: u64) -> Option<view Data> from { d } {
+    if d is .Marked { inner, .. } { return if i == 0 { .Some(inner[0]) } else { .None } }
+    let items = items_of(d) ?? { return .None }
+    if i < items.len() { .Some(items[i]) } else { .None }
+}
+
+/// Adds contents without the ones in them.
+priv fn digest_data_start(mut h: std.hash.Blake3, d: Data) {
+    match d {
+        .Null => digest_kind(mut h, 1),
+        .Unknown(r) => { digest_kind(mut h, 2); digest_refinement(mut h, r) },
+        .Str(s) => { digest_kind(mut h, 3); digest_text(mut h, s) },
+        .Num(n) => { digest_kind(mut h, 4); digest_exact(mut h, n) },
+        .Boolean(b) => digest_kind(mut h, if b { 5 } else { 6 }),
+        .Capsule(id) => { digest_kind(mut h, 7); digest_number(mut h, id) },
+        .Items(items) => { digest_kind(mut h, 8); digest_number(mut h, items.len()) },
+        .Entries { keys, .. } => { digest_kind(mut h, 9); digest_names(mut h, keys) },
+        .Members { items, .. } => { digest_kind(mut h, 10); digest_number(mut h, items.len()) },
+        .Marked { marks, .. } => { digest_kind(mut h, 11); digest_names(mut h, marks.names()) },
+    }
+}
+
+priv fn digest_refinement(mut h: std.hash.Blake3, r: Refinement) {
+    digest_kind(mut h, if r.not_null { 1 } else { 0 })
+    digest_number(mut h, r.limits.len())
+    for limit in r.limits {
+        match limit {
+            .Prefix(s) => { digest_kind(mut h, 1); digest_text(mut h, s) },
+            .Number { from, to } => { digest_kind(mut h, 2); digest_bound(mut h, from); digest_bound(mut h, to) },
+            .Length { min, max } => {
+                digest_kind(mut h, if max.is_some() { 3 } else { 4 })
+                digest_number(mut h, min)
+                if max is .Some(most) { digest_number(mut h, most) }
+            },
+        }
+    }
+}
+
+priv fn digest_bound(mut h: std.hash.Blake3, b: Bound) {
+    match b {
+        .Unbounded => digest_kind(mut h, 1),
+        .Inclusive(n) => { digest_kind(mut h, 2); digest_exact(mut h, n) },
+        .Exclusive(n) => { digest_kind(mut h, 3); digest_exact(mut h, n) },
+    }
+}
+
+/// Uses all bits of the number, and its precision.
+priv fn digest_exact(mut h: std.hash.Blake3, n: Number) {
+    digest_kind(mut h, match n.kind { .Zero => 1, .Finite => 2, .Infinite => 3 })
+    digest_kind(mut h, if n.neg { 1 } else { 0 })
+    digest_number(mut h, n.prec)
+    digest_number(mut h, n.exp.cast_unsigned())
+    digest_text(mut h, n.mant.to_str_radix(16))
+}

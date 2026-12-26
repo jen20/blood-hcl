@@ -8,13 +8,13 @@ priv const KINDS: [str; 9] = ["same", "names", "chain", "unknown", "marked", "st
 /// The kinds that a struct decodes, and those that it refuses.
 priv const STRUCT_KINDS: [str; 8] = ["same", "names", "chain", "static", "mixed", "errors", "unknown", "marked"]
 
-priv const OTHERS: [str; 18] = [
-    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone", "kept_bodies", "partial", "files",
+priv const OTHERS: [str; 19] = [
+    "reading", "iterators", "two_chains", "deep_value", "rest", "wide_elements", "wide_blocks", "wide_labels", "wide_attributes", "wide_names", "wide_waiting", "own_schemas", "invalid_bodies", "pairs", "alone", "kept_bodies", "partial", "files", "digest",
 ]
 
 priv fn all_checks() -> Vec<str> {
     let out: Vec<str> = []
-    for kind in KINDS { for what in ["decode", "variables", "transformed", "copied"] { out.push("${kind}_$what") } }
+    for kind in KINDS { for what in ["decode", "variables", "transformed", "copied", "twice"] { out.push("${kind}_$what") } }
     for kind in STRUCT_KINDS { for what in ["struct", "json", "jsonvariables", "jsonstruct"] { out.push("${kind}_$what") } }
     for name in OTHERS { out.push(name.clone()) }
     out
@@ -176,6 +176,7 @@ priv fn check_nested(kind: str, what: str, n: u64) -> bool {
         let some = hcl.ext.dynamic_variables(body.clone(), spec, .ExpansionOnly).len()
         return some == want && hcl.ext.dynamic_variables(move body, spec, .All).len() == want
     }
+    if what == "twice" { return is_right(kind, spec.decode(hcl.ext.expand(hcl.ext.expand(move body)), ctx)) }
     let expanded = hcl.ext.expand(move body)
     if what == "transformed" { return is_right(kind, spec.decode(hcl.ext.transform_bodies(hcl.ext.Reported.new(move expanded), Same {}), ctx)) }
     // The place is that of the attribute in the first body only.
@@ -231,6 +232,31 @@ priv fn check_two_chains(n: u64) -> bool {
     src.append_move(move again)
     let found = spec.decode(hcl.ext.expand(body_of(src)), context())
     found.diagnostics.items.len() == 0
+}
+
+/// The digest of deep and wide values and types.
+priv fn check_digest(n: u64) -> bool {
+    for kind in ["list", "map", "set", "object", "tuple", "marked"] {
+        let v = number(1)
+        let w = number(2)
+        for _ in 0..n {
+            v = around_value(kind, move v)
+            w = around_value(kind, move w)
+        }
+        if v.digest() == w.digest() || v.digest() != v.clone().digest() { return false }
+    }
+    let all: Vec<cty.Value> = [number(i) for i in 0..n]
+    let wide = cty.Value.tuple(move all)
+    wide.digest() == wide.clone().digest()
+}
+
+priv fn around_value(kind: str, move v: cty.Value) -> cty.Value {
+    if kind == "list" { return cty.Value.list([move v]) ?? number(0) }
+    if kind == "map" { return cty.Value.map([("a", move v)]) ?? number(0) }
+    if kind == "set" { return cty.Value.set([move v]) ?? number(0) }
+    if kind == "object" { return cty.Value.object([("a", move v)]) }
+    let t = cty.Value.tuple([move v])
+    if kind == "marked" { t.with_mark("m") } else { t }
 }
 
 /// One element that is deep in different ways.
@@ -299,6 +325,7 @@ priv fn check(name: str, n: u64) -> bool {
     if parts.len() == 2 && parts[1].starts_with("json") { return check_json(parts[0], parts[1], n) }
     if name == "kept_bodies" { return check_kept(n) }
     if name == "files" { return check_struct<hcl.file.FileBody>("chain", .Native(body_of(source_of("chain", n))), n) && check_struct<hcl.file.FileBody>("mixed", .Json(json_of("mixed", n)), n) }
+    if name == "digest" { return check_digest(n) }
     if name == "partial" { return check_partial(n) }
     for kind in KINDS { if parts.len() == 2 && parts[0] == kind { return check_nested(kind, parts[1], n) } }
     if name.starts_with("wide") { return check_wide(name, n) }

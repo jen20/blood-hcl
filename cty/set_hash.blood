@@ -250,14 +250,6 @@ priv fn data_digest(ty: TypeRef, data: Data) -> Digest {
     out.digest
 }
 
-/// A number that tells values apart without a copy of them. Values with different
-/// numbers are different. Different values can also have the same number, but that
-/// is rare. Marks and most of the type make no difference.
-pub fn Value.fingerprint(v: Value) -> u64 {
-    let digest = data_digest(.Whole(v.ty), v.data)
-    (digest.crc.to_u64() << 32) | (digest.len & 4294967295)
-}
-
 /// The text of contents.
 priv fn data_text(ty: TypeRef, data: Data) -> str {
     let out = new_text(.Order)

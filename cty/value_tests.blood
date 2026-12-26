@@ -76,3 +76,19 @@ test "a value gives its contents, or says why it cannot" {
     assert (try Value.unknown(.Bool).as_bool()) == .Err(Error.Unknown)
     assert (try Value.unknown(.Dynamic).as_bool()) == .Err(Error.Unknown)
 }
+
+test "the digest of a value covers its type, its marks and all of its contents" {
+    let one = Value.number(Number.from_u64(1))
+    let text = Value.string("1")
+    let limited = Value.unknown(.Number).refine().not_null()?.finish()
+    let all: Vec<Value> = [
+        one.clone(), Value.number(Number.from_u64(2)), Value.number(Number.parse("0.12345678901")?), Value.number(Number.parse("0.12345678902")?), text.clone(), Value.string("12"), Value.bool(true), Value.bool(false),
+        Value.null(.String), Value.null(.Number), Value.null(.Dynamic), Value.unknown(.String), Value.unknown(.Number), Value.unknown(.List(.Number)), limited,
+        Value.capsule("door", 1), Value.capsule("door", 2), Value.capsule("key", 1),
+        one.clone().with_mark("a"), one.clone().with_mark("b"), one.clone().with_mark("a").with_mark("b"), one.clone().with_mark("ab"),
+        Value.tuple([]), Value.tuple([one.clone()]), Value.tuple([one.clone().with_mark("a")]), Value.tuple([one.clone()]).with_mark("a"), Value.tuple([one.clone(), text.clone()]), Value.tuple([text.clone(), one.clone()]), Value.tuple([Value.tuple([one.clone()]), Value.tuple([])]), Value.tuple([Value.tuple([]), Value.tuple([one.clone()])]),
+        Value.list([one.clone()])?, Value.set([one.clone()])?, Value.set([one.clone(), Value.number(Number.from_u64(2))])?, Value.map([("a", one.clone())])?, Value.map([("b", one.clone())])?, Value.object([("a", one.clone())]), Value.object([("ab", one.clone())]), Value.object([("a", one.clone()), ("b", one.clone())]),
+    ]
+    for i in 0..all.len() { for j in 0..all.len() { assert "$i $j ${all[i].digest() == all[j].digest()}" == "$i $j ${i == j}" } }
+    for v in all { assert v.clone().digest() == v.digest() }
+}

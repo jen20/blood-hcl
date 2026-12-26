@@ -338,7 +338,8 @@ These are the differences from the package `gocty`.
 - No diagnostic has the contents of a marked collection. The iterator values have no marks, as in Go, but diagnostics hide them, and also the labels that come from them. Go shows them.
 - To read several files, expand each body and merge the results. If you expand a merged body and read it in parts, blocks that the first read left can come in another order than the files.
 - `dynamic_variables` is `VariablesHCLDec`, and `ExpandVariablesHCLDec` with `ExpansionOnly`. `variables_in_blocks` is for `WalkVariables` and `WalkExpandVariables`. It asks the caller for the schema of each body. The list also has the variables of a block that `Spec.block_attributes` reads. Go leaves them out, so a decode with only the listed variables fails.
-- A struct or a caller can keep a body or an expression from a dynamic block for later. It then needs the iterators of the read that gave it. So use `hcl.decode_in` or `Spec.decode_in` with one `Reading` for all of these. With another reading, the result is the error "Missing iterators". In Go, the body has its context.
+- A struct or a caller can keep a body or an expression from a dynamic block for later. It then needs the iterators of the read that gave it. So use `hcl.decode_in` or `Spec.decode_in` with one `Reading` for all of these. With another reading that has other values, the result is the error "Missing iterators". In Go, the body has its context.
+- An expansion of an expansion has the marks of the inner one, is unknown if the inner one is, and also hides its labels. In Go, the outer expansion loses the marks of a block and does not tell that it is unknown.
 - Each element gets a copy of the content, and each iterator has a copy of its element. In Go, the elements share them.
 
 ### Transforms of bodies

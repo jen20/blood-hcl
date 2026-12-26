@@ -113,7 +113,7 @@ pub fn Type.from_json(text: [u8]) -> Type fails { JsonError } {
 priv const EXTRA_IN_TYPE: str = "unexpected extra data in type description"
 
 @derive(Copy)
-priv enum TypeJsonStep { Visit(u64), Close(u64) }
+priv enum TypeJsonStep { Visit(u64), Close { token: u64, kind: CompoundKind } }
 
 /// Reads the type that a token starts, and gives its number. Without `optional`,
 /// the type has no optional attributes.
@@ -128,13 +128,14 @@ priv fn read_type(text: [u8], tree: JsonTree, mut table: TypeTable, root: u64, o
                 if token.kind == .Text { done.push(type_id(mut table, simple_type(json_string(text, token))?)); continue }
                 if token.kind == .Object { fail JsonError { message: "invalid complex type description" } }
                 if token.kind != .Array { fail JsonError { message: "invalid type description" } }
-                steps.push(TypeJsonStep.Close(i))
-                let parts = type_part_tokens(text, tree, i)?
+                let kind = compound_kind(text, tree, i)?
+                steps.push(TypeJsonStep.Close { token: i, kind })
+                let parts = type_part_tokens(tree, i, kind)?
                 parts.reverse()
                 for p in parts { steps.push(TypeJsonStep.Visit(p)) }
             },
-            .Close(i) => {
-                let node = read_type_node(text, tree, i, mut done, optional)?
+            .Close { token, kind } => {
+                let node = read_type_node(text, tree, token, kind, mut done, optional)?
                 done.push(type_id(mut table, move node))
             },
         }
@@ -150,21 +151,35 @@ priv fn simple_type(name: str) -> Node fails { JsonError } {
     fail JsonError { message: "invalid primitive type name ${quoted(name)}" }
 }
 
-/// The tokens of the types in the description of a type that is an array.
-priv fn type_part_tokens(text: [u8], tree: JsonTree, i: u64) -> Vec<u64> fails { JsonError } {
-    let end = tree.tokens[i].next
-    if i + 1 == end || tree.tokens[i + 1].kind != .Text { fail JsonError { message: "invalid complex type kind name" } }
-    let kind = json_string(text, tree.tokens[i + 1])
-    let is_simple = kind == "list" || kind == "map" || kind == "set"
-    if !is_simple && kind != "tuple" && kind != "object" { fail JsonError { message: "invalid complex type kind name" } }
+/// The kind of a type that has other types in it.
+@derive(Copy, Eq)
+priv enum CompoundKind { List, Map, Set, Tuple, Object }
+
+/// The kind that the description of a type names, which is an array.
+priv fn compound_kind(text: [u8], tree: JsonTree, i: u64) -> CompoundKind fails { JsonError } {
+    if i + 1 < tree.tokens[i].next && tree.tokens[i + 1].kind == .Text {
+        match json_string(text, tree.tokens[i + 1]) {
+            "list" => return .List,
+            "map" => return .Map,
+            "set" => return .Set,
+            "tuple" => return .Tuple,
+            "object" => return .Object,
+            _ => (),
+        }
+    }
+    fail JsonError { message: "invalid complex type kind name" }
+}
+
+/// The tokens of the types in the description of a type.
+priv fn type_part_tokens(tree: JsonTree, i: u64, kind: CompoundKind) -> Vec<u64> fails { JsonError } {
     let at = i + 2
-    if at == end { fail JsonError { message: "invalid character ']' looking for beginning of value" } }
-    if is_simple { return [at] }
+    if at == tree.tokens[i].next { fail JsonError { message: "invalid character ']' looking for beginning of value" } }
+    if kind != .Tuple && kind != .Object { return [at] }
     let part = tree.tokens[at]
-    let want: JsonKind = if kind == "tuple" { .Array } else { .Object }
+    let want: JsonKind = if kind == .Tuple { .Array } else { .Object }
     // As in Go, null stands for no parts.
     if part.kind != want && part.kind != .Null {
-        fail JsonError { message: if kind == "tuple" { "an array with the element types is required" } else { "an object with the attribute types is required" } }
+        fail JsonError { message: if kind == .Tuple { "an array with the element types is required" } else { "an object with the attribute types is required" } }
     }
     let parts: Vec<u64> = []
     let next = at + 1
@@ -177,29 +192,31 @@ priv fn type_part_tokens(text: [u8], tree: JsonTree, i: u64) -> Vec<u64> fails {
 }
 
 /// Makes the type from its description, whose parts are the last in `done`.
-priv fn read_type_node(text: [u8], tree: JsonTree, i: u64, mut done: Vec<u64>, optional: bool) -> Node fails { JsonError } {
+priv fn read_type_node(text: [u8], tree: JsonTree, i: u64, kind: CompoundKind, mut done: Vec<u64>, optional: bool) -> Node fails { JsonError } {
     let end = tree.tokens[i].next
-    let kind = json_string(text, tree.tokens[i + 1])
     let at = i + 2
     let after = tree.tokens[at].next
-    let is_object = kind == "object"
-    let more = if is_object && after < end { tree.tokens[after].next } else { after }
-    let node: Node = if kind == "tuple" || is_object {
-        let names = if is_object { member_names(text, tree, at) } else { [] }
-        let n = names.len()
-        if !is_object {
+    let more = after
+    let node: Node = match kind {
+        .List => .List(done.pop() ?? 0),
+        .Map => .Map(done.pop() ?? 0),
+        .Set => .Set(done.pop() ?? 0),
+        .Tuple => {
+            let n: u64 = 0
             let next = at + 1
             while next < after { n = n + 1; next = tree.tokens[next].next }
-        }
-        let types = pop_ids(mut done, n)
-        types.reverse()
-        if is_object {
+            let types = pop_ids(mut done, n)
+            types.reverse()
+            .Tuple(move types)
+        },
+        .Object => {
+            let names = member_names(text, tree, at)
+            let types = pop_ids(mut done, names.len())
+            types.reverse()
             let marked = if after < end { optional_names(text, tree, after)? } else { [] }
+            if after < end { more = tree.tokens[after].next }
             object_node(move names, types, move marked, optional)?
-        } else { .Tuple(move types) }
-    } else {
-        let e = done.pop() ?? 0
-        if kind == "list" { .List(e) } else if kind == "map" { .Map(e) } else { .Set(e) }
+        },
     }
     if more < end { fail JsonError { message: EXTRA_IN_TYPE } }
     node

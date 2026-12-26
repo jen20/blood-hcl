@@ -143,7 +143,7 @@ priv fn check_questions(name: str, n: u64) -> bool {
         let all: Map<str, cty.Value> = Map.new()
         let _ = all.insert("v", move v)
         let e = expression(nested("", "v", "[\"a\"]", n)).value
-        let t = e.as_traversal() ?? { return false }
+        let t = e.to_traversal() ?? { return false }
         return t.steps.len() == n && e.value(hcl.EvalContext.of(move all)).value == number(1)
     }
     if name == "wide" {

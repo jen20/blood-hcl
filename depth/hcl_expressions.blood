@@ -168,10 +168,10 @@ priv fn check_questions(name: str, n: u64) -> bool {
     }
     if name == "keyword" { return parse(nested("(", "one", ")", n)).value.keyword().is_none() && parse(b"one").value.keyword() == .Some("one") }
     if name == "static" {
-        let t = parse(chain("one", ".a[0]", n)).value.as_traversal() ?? { return false }
-        return t.steps.len() == 2 * n && (try parse(nested("(", "one", ")", n)).value.as_traversal()) is .Err(_)
+        let t = parse(chain("one", ".a[0]", n)).value.to_traversal() ?? { return false }
+        return t.steps.len() == 2 * n && (try parse(nested("(", "one", ")", n)).value.to_traversal()) is .Err(_)
     }
-    (parse(chain("one", ".a", n)).value.as_relative_traversal() ?? { return false }).len() == n + 1
+    (parse(chain("one", ".a", n)).value.to_relative_traversal() ?? { return false }).len() == n + 1
 }
 
 /// Runs a check in `n` contexts, each one the child of another.

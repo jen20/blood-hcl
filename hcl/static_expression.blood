@@ -83,7 +83,7 @@ priv fn elements_at(e: Expression, at: u64) -> Vec<ExpressionView> from { e } fa
 /// source. It fails for another expression, and also for a `for` expression.
 ///
 /// The value of a key that is only a name is that name. Use
-/// [[ExpressionView.as_traversal]] to read it as a variable. If a key occurs
+/// [[ExpressionView.to_traversal]] to read it as a variable. If a key occurs
 /// twice, both are here.
 pub fn Expression.pairs(e: view Expression) -> Vec<ExpressionPair> from { e } fails { Diagnostics } { pairs_at(e, e.root)? }
 
@@ -102,29 +102,29 @@ priv fn pairs_at(e: Expression, at: u64) -> Vec<ExpressionPair> from { e } fails
 ///
 /// Here `true`, `false` and `null` are names, and not values. In the JSON syntax, the
 /// traversal is the text of a string, such as `"var.name"`.
-pub fn Expression.as_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().as_traversal()? }
+pub fn Expression.to_traversal(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().to_traversal()? }
 
-/// See [[Expression.as_traversal]].
-pub fn ExpressionView.as_traversal(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+/// See [[Expression.to_traversal]].
+pub fn ExpressionView.to_traversal(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
     if json_traversal(v.tree, v.node, false) is .Some(t) { return t }
     if static_traversal(v.tree.nodes, v.tree.filename, v.node) is .Some(t) { return t }
     fail wrong_form(v.range(), "A static variable reference is necessary here: a name, and then only attributes and literal keys.")
 }
 
 /// The expression as steps from a value that the caller has. The name at the
-/// start is then the name of an attribute. See [[Expression.as_traversal]].
-pub fn Expression.as_relative_traversal(e: Expression) -> Vec<TraversalStep> from {} fails { Diagnostics } { e.as_view().as_relative_traversal()? }
+/// start is then the name of an attribute. See [[Expression.to_traversal]].
+pub fn Expression.to_relative_traversal(e: Expression) -> Vec<TraversalStep> from {} fails { Diagnostics } { e.as_view().to_relative_traversal()? }
 
-/// See [[Expression.as_relative_traversal]].
-pub fn ExpressionView.as_relative_traversal(move v: ExpressionView) -> Vec<TraversalStep> from {} fails { Diagnostics } { v.as_traversal()?.into_relative() }
+/// See [[Expression.to_relative_traversal]].
+pub fn ExpressionView.to_relative_traversal(move v: ExpressionView) -> Vec<TraversalStep> from {} fails { Diagnostics } { v.to_traversal()?.into_relative() }
 
 /// The expression as a traversal that can also have [[TraversalStep.Splat]]
 /// steps, such as `list[*].name`. A splat with a dot, such as `list.*.name`,
-/// does not count. See [[Expression.as_traversal]].
-pub fn Expression.as_traversal_pattern(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().as_traversal_pattern()? }
+/// does not count. See [[Expression.to_traversal]].
+pub fn Expression.to_traversal_pattern(e: Expression) -> Traversal from {} fails { Diagnostics } { e.as_view().to_traversal_pattern()? }
 
-/// See [[Expression.as_traversal_pattern]].
-pub fn ExpressionView.as_traversal_pattern(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
+/// See [[Expression.to_traversal_pattern]].
+pub fn ExpressionView.to_traversal_pattern(move v: ExpressionView) -> Traversal from {} fails { Diagnostics } {
     if json_traversal(v.tree, v.node, true) is .Some(t) { return t }
     if static_pattern(v.tree, unwrapped(v.tree, v.node)) is .Some(t) { return t }
     fail wrong_form(v.range(), "A static variable reference or a pattern is necessary here: a name, and then only attributes, literal keys and [*].")

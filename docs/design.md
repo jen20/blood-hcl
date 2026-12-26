@@ -143,7 +143,7 @@ The table cannot compare the contents themselves. A kept body needs all iterator
 
 The parser of the JSON syntax makes a tree of JSON values. It is not the parser of `cty`, because it goes on after an error and knows the source of each value. A `JsonBody` owns its part of that tree. Only a schema decides whether a property is an attribute or blocks, so a read takes members out of the tree, and the rest is the tree without them.
 
-A value that becomes an attribute becomes nodes of an `Expression`. A string can be three things: a template for an evaluation, a traversal for `as_traversal`, and a call for `as_call`. The template and the call are in the same tree as the string, because the static analysis lends parts of that tree. The traversal is parsed for each question, because it is short and an owned result. The errors of a template are in the expression, and an evaluation reports them, as in Go.
+A value that becomes an attribute becomes nodes of an `Expression`. A string can be three things: a template for an evaluation, a traversal for `to_traversal`, and a call for `to_call`. The template and the call are in the same tree as the string, because the static analysis lends parts of that tree. The traversal is parsed for each question, because it is short and an owned result. The errors of a template are in the expression, and an evaluation reports them, as in Go.
 
 In Go, an evaluation without a context reads a string as text. A context here always exists, so `EvalContext.literal` has that meaning.
 

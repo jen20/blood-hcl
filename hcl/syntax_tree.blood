@@ -52,7 +52,7 @@ pub enum ExpressionKind {
     Item,
     /// A function call. A name in a namespace has `::` between its parts, and
     /// `expands` is for the `...` after the last argument. See
-    /// [[ExpressionView.as_call]].
+    /// [[ExpressionView.to_call]].
     Call { name: view str, name_span: Span, expands: bool },
     /// A template such as `"a${b}"`, also one without an interpolation. Its
     /// parts are its [[SyntaxNode.children]]. Text is a literal, and an `if`

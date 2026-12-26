@@ -117,7 +117,7 @@ priv fn argument_rule(name: str) -> Option<str> from {} {
 
 priv fn read_one(mut r: TypeReader, move e: hcl.ExpressionView, mut steps: Vec<TypeStep>) from { steps, e } {
     if e.keyword() is .Some(word) { return read_keyword(mut r, word, e.range()) }
-    let call = e.as_call() catch {
+    let call = e.to_call() catch {
         hcl.Diagnostics { .. } => {
             refuse(mut r, problem("A type is one of the keywords bool, number and string, or a call such as list(string).", e.range(), .None))
             return
@@ -190,7 +190,7 @@ priv fn read_attribute(mut r: TypeReader, move pair: hcl.ExpressionPair, move ob
         return
     }
     let ty = pair.value
-    if (try pair.value.as_call()) is .Ok(call) {
+    if (try pair.value.to_call()) is .Ok(call) {
         if call.name == "optional" {
             if call.arguments.len() == 0 {
                 r.diagnostics.push(problem("An optional attribute needs a type as its argument.", call.arguments_range.clone(), .Some(pair.value.range())))

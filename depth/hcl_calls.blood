@@ -189,16 +189,16 @@ priv fn passes(name: str, n: u64) -> bool {
 
 priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
     let e = parse(nested("ns::f(", "one", ", one)", n)).value.clone()
-    if e.keyword().is_some() || (try e.as_traversal()) is .Ok(_) || e.start_range().end.byte != 6 { return false }
+    if e.keyword().is_some() || (try e.to_traversal()) is .Ok(_) || e.start_range().end.byte != 6 { return false }
     let at = e.as_view()
     for _ in 0..n {
-        let call = at.as_call() ?? { return false }
+        let call = at.to_call() ?? { return false }
         if call.arguments.len() != 2 || call.name != "ns::f" || call.expands { return false }
         at = call.arguments[0]
     }
     let v = e.as_view()
-    if (try v.as_relative_traversal()) is .Ok(_) || v.start_range() != e.start_range() || (try v.as_traversal()) is .Ok(_) || v.keyword().is_some() { return false }
-    if e.as_call()?.arguments_range.end.byte != e.range().end.byte { return false }
+    if (try v.to_relative_traversal()) is .Ok(_) || v.start_range() != e.start_range() || (try v.to_traversal()) is .Ok(_) || v.keyword().is_some() { return false }
+    if e.to_call()?.arguments_range.end.byte != e.range().end.byte { return false }
     let src: Vec<u8> = []
     src.push_str("a = ")
     src.append_copy(nested("id(", "1", ")", n))
@@ -207,7 +207,7 @@ priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
     let .Some(a) = body.attribute("a") else { return false }
     let none = hcl.EvalContext.new()
     if a.value_with(none, all_functions()).value != number(1) || a.expression().as_view().value_with(none, all_functions()).value != number(1) { return false }
-    at.keyword() == .Some("one") && (try at.as_call()) is .Err(_) && e.as_view().range() == e.range() && at.variables().len() == 1 && at.value(hcl.EvalContext.new()).diagnostics.has_errors()
+    at.keyword() == .Some("one") && (try at.to_call()) is .Err(_) && e.as_view().range() == e.range() && at.variables().len() == 1 && at.value(hcl.EvalContext.new()).diagnostics.has_errors()
 }
 
 priv fn check(name: str, n: u64) -> bool {

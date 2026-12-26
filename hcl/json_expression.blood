@@ -7,7 +7,7 @@ namespace hcl
 /// The text of a JSON string, and what it is in the native syntax.
 ///
 /// The meaning of a string depends on the question. An evaluation takes it as a
-/// template, and [[Expression.as_traversal]] and [[Expression.as_call]] take it as
+/// template, and [[Expression.to_traversal]] and [[Expression.to_call]] take it as
 /// an expression. If the text can be none of these, the parts here are empty.
 priv struct JsonString {
     text: str,

@@ -139,8 +139,8 @@ priv fn check_expression(kind: str, operation: str, n: u64) -> bool {
             used == (match kind { "calls" => 0u64, "objects" => n + 1, "mixed" => n / 2 + 1, _ => 1u64 })
         },
         "static" => {
-            let has_call = (try e.as_call()) is .Ok(_)
-            has_call == (kind == "calls") && (try e.as_traversal()) is .Err(_) && (try e.as_traversal_pattern()) is .Err(_) && e.keyword().is_none() && e.start_range().start.byte == 0
+            let has_call = (try e.to_call()) is .Ok(_)
+            has_call == (kind == "calls") && (try e.to_traversal()) is .Err(_) && (try e.to_traversal_pattern()) is .Err(_) && e.keyword().is_none() && e.start_range().start.byte == 0
         },
         _ => {
             let (count, json) = nodes_in(e)

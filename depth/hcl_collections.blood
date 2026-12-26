@@ -187,8 +187,8 @@ priv fn check_static(name: str, n: u64) -> bool {
         return depth_of(e) == n
     }
     if name == "static_pattern" {
-        let t = parse(chain("one", "[*].a[0]", "", n)).value.as_traversal_pattern() ?? { return false }
-        return t.is_pattern() && t.steps.len() == 3 * n && (try parse(chain("one", "[*]", "[one]", n)).value.as_traversal_pattern()) is .Err(_)
+        let t = parse(chain("one", "[*].a[0]", "", n)).value.to_traversal_pattern() ?? { return false }
+        return t.is_pattern() && t.steps.len() == 3 * n && (try parse(chain("one", "[*]", "[one]", n)).value.to_traversal_pattern()) is .Err(_)
     }
     if name == "static_copy" {
         let e = parse(nested("[one, {a=", "one", "}]", n)).value
@@ -201,7 +201,7 @@ priv fn check_static(name: str, n: u64) -> bool {
     if name == "static_traversal" {
         let e = parse(chain("{one", ".a", " = 1}", n)).value
         let pairs = e.pairs() ?? { return false }
-        return (pairs[0].key.as_traversal() ?? { return false }).steps.len() == n && (pairs[0].key.as_relative_traversal() ?? { return false }).len() == n + 1 && pairs[0].key.keyword().is_none()
+        return (pairs[0].key.to_traversal() ?? { return false }).steps.len() == n && (pairs[0].key.to_relative_traversal() ?? { return false }).len() == n + 1 && pairs[0].key.keyword().is_none()
     }
     let e = parse(chain("one", ". ", "", n)).value
     let copy = e.as_view().to_expression()

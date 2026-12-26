@@ -88,7 +88,7 @@ priv fn show_expression_with<F: Functions>(e: Expression, ctx: EvalContext, func
     let uses: Vec<str> = []
     for t in e.variables() { uses.push(show_traversal(t)?) }
     let variables = if uses.len() == 0 { "none" } else { std.text.join(uses, ";") }
-    let traversal = if (try e.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    let traversal = if (try e.to_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
     "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value_with<F>(ctx, functions))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
 }
 
@@ -256,8 +256,8 @@ test "traversals work without an expression" {
     assert "${t.range()}" == "main.hcl:1,1-8"
     let steps = t.into_relative()
     assert follow_steps(v, steps, "main.hcl").get()? == cty.Value.number(cty.Number.from_i64(6))
-    assert parsed("list[1]")?.as_relative_traversal()?.len() == 2
-    assert (try parsed("(list)")?.as_traversal()) is .Err(_)
+    assert parsed("list[1]")?.to_relative_traversal()?.len() == 2
+    assert (try parsed("(list)")?.to_traversal()) is .Err(_)
     let pattern = parse_traversal_pattern(b"list[*].a", "main.hcl", .initial()).get()? ?? { fail cty.Error.Null }
     assert pattern.is_pattern()
     let all: Map<str, cty.Value> = Map.new()

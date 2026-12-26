@@ -111,7 +111,7 @@ priv fn visit<B: hcl.AnyBody>(mut iterators: hcl.Iterators, mut waiting: Vec<Wai
         let name = made.clone()
         let is_valid = true
         for a in arguments {
-            if a.name() == "iterator" { match try a.expression().as_traversal() { .Ok(t) => { name = t.root.clone() }, .Err(_) => { is_valid = false } } }
+            if a.name() == "iterator" { match try a.expression().to_traversal() { .Ok(t) => { name = t.root.clone() }, .Err(_) => { is_valid = false } } }
         }
         if !is_valid { continue }
         let own = iterators.add(scope, name, cty.Value.bool(true), .Open)

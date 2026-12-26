@@ -15,16 +15,16 @@ priv fn read_parts(e: hcl.ExpressionView) {
     let _ = e.range()
     let _ = e.start_range()
     let _ = e.variables()
-    let _ = try e.as_traversal()
-    let _ = try e.as_relative_traversal()
-    let _ = try e.as_traversal_pattern()
+    let _ = try e.to_traversal()
+    let _ = try e.to_relative_traversal()
+    let _ = try e.to_traversal_pattern()
     let _ = e.keyword()
     let _ = e.literal()
     let _ = e.is_json()
     let _ = e.loop_names()
     for one in e.elements() ?? { [] } { let _ = one.start_range() }
     for one in e.pairs() ?? { [] } { let _ = one.key.keyword() }
-    let call = e.as_call() ?? { return }
+    let call = e.to_call() ?? { return }
     for one in call.arguments { let _ = one.range() }
 }
 

@@ -189,7 +189,7 @@ priv fn defined(name: str, parameters: [str], variadic: str, source: [u8], start
 }
 
 priv fn show_static_call(e: Expression) -> str {
-    let call = e.as_call() catch { err => { return show_diagnostics(err) } }
+    let call = e.to_call() catch { err => { return show_diagnostics(err) } }
     let text = "${call.name}@${show_range(call.name_range)} ${show_range(call.arguments_range)}"
     for a in call.arguments { text.push(" ${show_range(a.range())}") }
     text
@@ -370,17 +370,17 @@ test "a body can have other functions than the expression that calls it" {
 
 test "a caller reads a call without an evaluation" {
     let e = parsed("list(ns::object(a.b), keyword...)")?
-    let call = e.as_call()?
+    let call = e.to_call()?
     assert call.name == "list"
     assert call.expands
     assert call.arguments.len() == 2
     assert call.arguments[1].keyword() == .Some("keyword")
-    assert (try call.arguments[1].as_call()) is .Err(_)
-    let inner = call.arguments[0].as_call()?
+    assert (try call.arguments[1].to_call()) is .Err(_)
+    let inner = call.arguments[0].to_call()?
     assert inner.name == "ns::object"
     assert "${inner.arguments_range}" == "main.hcl:1,16-21"
-    assert inner.arguments[0].as_traversal()?.steps.len() == 1
-    assert inner.arguments[0].as_relative_traversal()?.len() == 2
+    assert inner.arguments[0].to_traversal()?.steps.len() == 1
+    assert inner.arguments[0].to_relative_traversal()?.len() == 2
     assert inner.arguments[0].variables().len() == 1
     assert "${inner.arguments[0].start_range()}" == "main.hcl:1,17-20"
 }

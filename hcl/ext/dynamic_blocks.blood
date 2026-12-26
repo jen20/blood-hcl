@@ -369,7 +369,7 @@ priv fn read_dynamic<B: hcl.AnyBody>(move block: hcl.Block<B>, label_count: u64)
 }
 
 priv fn iterator_name(e: hcl.Expression) -> str from {} fails { hcl.Diagnostics } {
-    let t = e.as_traversal()?
+    let t = e.to_traversal()?
     if t.steps.len() > 0 { fail hcl.Diagnostics { items: [dynamic_problem("Invalid dynamic iterator name", "The iterator must be only a name.", .Some(t.range()), .None)] } }
     t.root.clone()
 }

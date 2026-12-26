@@ -3,7 +3,7 @@ namespace hcl
 /// What static analysis reads from an expression, as the function staticText in
 /// Go writes it.
 priv fn show_static(e: Expression) -> str fails { cty.TooManyDigits, cty.Error } {
-    let pattern = if (try e.as_traversal_pattern()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    let pattern = if (try e.to_traversal_pattern()) is .Ok(t) { show_traversal(t)? } else { "none" }
     "$pattern\t${show_elements(e)}\t${show_pairs(e)?}"
 }
 
@@ -16,7 +16,7 @@ priv fn show_elements(e: Expression) -> str {
 priv fn show_pairs(e: Expression) -> str fails { cty.TooManyDigits, cty.Error } {
     let out = "map"
     for x in e.pairs() ?? { return "none" } {
-        let name = if (try x.key.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+        let name = if (try x.key.to_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
         out.push(";${show_range(x.key.range())} $name=${show_range(x.value.range())}")
     }
     out
@@ -121,12 +121,12 @@ test "static analysis reads the parts of a literal without an evaluation" {
     let e = parsed("[a.b, { c = d[*].e }]")?
     let parts = e.elements()?
     assert parts.len() == 2
-    assert "${parts[0].as_traversal()?.range()}" == "main.hcl:1,2-5"
-    assert parts[0].as_relative_traversal()?.len() == 2
+    assert "${parts[0].to_traversal()?.range()}" == "main.hcl:1,2-5"
+    assert parts[0].to_relative_traversal()?.len() == 2
     let pair = parts[1].pairs()?[0]
     assert pair.key.keyword() == .Some("c")
-    assert pair.value.as_traversal_pattern()?.is_pattern()
-    assert (try pair.value.as_traversal()) is .Err(_)
+    assert pair.value.to_traversal_pattern()?.is_pattern()
+    assert (try pair.value.to_traversal()) is .Err(_)
     let copy = pair.value.to_expression()
     assert "${copy.range()}" == "main.hcl:1,13-19"
     assert copy.variables() == pair.value.variables()
@@ -192,6 +192,6 @@ priv fn show_expression_view(e: ExpressionView, ctx: EvalContext) -> str fails {
     let uses: Vec<str> = []
     for t in e.variables() { uses.push(show_traversal(t)?) }
     let variables = if uses.len() == 0 { "none" } else { std.text.join(uses, ";") }
-    let traversal = if (try e.as_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
+    let traversal = if (try e.to_traversal()) is .Ok(t) { show_traversal(t)? } else { "none" }
     "${show_range(e.range())} ${show_range(e.start_range())}\t${show_outcome(e.value(ctx))?}\t$variables\t$traversal\t${e.keyword() ?? "none"}"
 }

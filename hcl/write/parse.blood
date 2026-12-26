@@ -193,7 +193,7 @@ priv fn build_node(mut b: Builder, move e: hcl.ExpressionView, parent: u64, mut 
     match shape {
         .Other => take_variables(mut b, node, e),
         .Text => (),
-        .Call => if (try e.as_call()) is .Ok(call) { push_parts(call.arguments, node, mut work) },
+        .Call => if (try e.to_call()) is .Ok(call) { push_parts(call.arguments, node, mut work) },
         .Tuple => if (try e.elements()) is .Ok(all) { push_parts(all, node, mut work) },
         .Object { .. } => {
             let open = b.next + 1

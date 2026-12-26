@@ -124,7 +124,7 @@ test "a caller reads the parts of calls and templates" {
     let e = parsed("ns::f(\"a$${b}%{ for x in c }d%{ endfor }\", \"$${g()}\"...)")?
     let v = e.as_view()
     assert v.kind() is .Call { name, expands: true, .. } && name == "ns::f"
-    let arguments = v.as_call()?.arguments
+    let arguments = v.to_call()?.arguments
     assert arguments[0].kind() is .Template
     let parts = SyntaxNode.Expression(arguments[0]).children()
     assert parts.len() == 3

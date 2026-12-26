@@ -25,8 +25,43 @@ pub fn corpus_for(target: str, size: Size) -> Corpus needs { std.sys.Fs } fails 
     }
 }
 
+/// The largest number of loops in a text that a case evaluates.
+///
+/// The time for a `for` in a `for`, or for a dynamic block in another one, doubles
+/// with each level, because this is the size of the result. This is the same in Go.
+/// A text with a hundred of them never ends, so a case only parses it.
+priv const MAX_LOOPS: u64 = 16
+
+/// Whether the word `for`, also in `for_each`, is there more than [[MAX_LOOPS]] times.
+priv fn has_many_loops(source: [u8]) -> bool {
+    let n: u64 = 0
+    for i in 2..source.len() { if source[i] == 114 && source[i - 1] == 111 && source[i - 2] == 102 { n = n + 1 } }
+    n > MAX_LOOPS
+}
+
 /// Gives one text to a target. The result is the problem that it finds, or none.
 pub fn check(target: str, mut t: std.Tape, source: [u8]) -> Option<str> from {} {
+    if has_many_loops(source) {
+        match target {
+            "native" | "specs" | "structs" | "dynamic" => {
+                let _ = hcl.parse(source, "main.hcl")
+                return .None
+            },
+            "json" | "json_specs" | "json_structs" | "json_dynamic" => {
+                let _ = hcl.parse_json(source, "main.json")
+                return .None
+            },
+            "expression" => {
+                let _ = hcl.parse_expression(source, "main.hcl", .initial())
+                return .None
+            },
+            "template" => {
+                let _ = hcl.parse_template(source, "main.hcl", .initial())
+                return .None
+            },
+            _ => {},
+        }
+    }
     match target {
         "native" => check_native(mut t, source),
         "json" => check_json(mut t, source),

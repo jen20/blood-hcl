@@ -43,9 +43,11 @@ priv fn cluster_of(n: u8) -> Cluster {
     }
 }
 
-/// The end of a sequence of bytes that has the form of a UTF-8 character. It
-/// can be one that UTF-8 forbids, such as a longer form than necessary.
-priv fn utf8_form_end(src: [u8], at: u64) -> Option<u64> {
+/// The end of the bytes at `at` that have the form of one UTF-8 character: a first
+/// byte, and as many others as it needs. It is none if the bytes do not have that
+/// form. The character can still be one that UTF-8 forbids, such as a longer form
+/// than necessary. As in Go, [[next_grapheme]] counts it as one character.
+pub fn utf8_form_end(src: [u8], at: u64) -> Option<u64> {
     if at >= src.len() { return .None }
     let first = src[at]
     let length: u64 = if first < 0x80 { 1 } else if first < 0xC0 { return .None } else if first < 0xE0 { 2 } else if first < 0xF0 { 3 } else if first < 0xF8 { 4 } else { return .None }

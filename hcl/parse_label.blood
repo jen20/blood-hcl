@@ -100,7 +100,7 @@ priv fn unescape(mut p: Parser, t: Token, mut out: Vec<u8>) {
 priv fn quoted_part_end(src: [u8], at: u64) -> u64 {
     let first = src[at]
     if first == '\\' {
-        let digits: u64 = match byte_at(src, at + 1) { 'u' => 4, 'U' => 8, _ => return utf8_form_end(src, at + 1) ?? at + 1 }
+        let digits: u64 = match byte_at(src, at + 1) { 'u' => 4, 'U' => 8, _ => return cty.utf8_form_end(src, at + 1) ?? at + 1 }
         let end = at + 2
         while end < at + 2 + digits && std.text.is_ascii_hexdigit(byte_at(src, end)) { end = end + 1 }
         return end

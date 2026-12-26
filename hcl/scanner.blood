@@ -114,7 +114,7 @@ priv fn close_mode(mut s: Scanner) { let _ = s.modes.pop() ?? ScanMode.Bare }
 /// Adds a token for a character that has no meaning in the current mode, or
 /// for one byte if it is not UTF-8.
 priv fn emit_unknown(mut s: Scanner) {
-    if utf8_form_end(s.src, s.at) is .Some(end) { emit(mut s, .Invalid, end) } else { emit(mut s, .BadUTF8, s.at + 1) }
+    if cty.utf8_form_end(s.src, s.at) is .Some(end) { emit(mut s, .Invalid, end) } else { emit(mut s, .BadUTF8, s.at + 1) }
 }
 
 priv fn scan_normal(mut s: Scanner, in_template: bool, braces: i64) {
@@ -345,7 +345,7 @@ priv fn quoted_text_end(src: [u8], at: u64) -> u64 {
             char = end + 1
             if byte_at(src, char) is '\n' | '\r' { break }
         }
-        end = utf8_form_end(src, char) ?? { break }
+        end = cty.utf8_form_end(src, char) ?? { break }
     }
     end
 }
@@ -372,7 +372,7 @@ priv fn template_text(src: [u8], at: u64) -> Option<TemplateText> {
             }
         }
     } else {
-        while end < src.len() && !(src[end] is '$' | '%' | '\n' | '\r') { end = utf8_form_end(src, end) ?? { break } }
+        while end < src.len() && !(src[end] is '$' | '%' | '\n' | '\r') { end = cty.utf8_form_end(src, end) ?? { break } }
     }
     if newline_end(src, end) is .Some(newline) { return .Some(TemplateText { end: newline, ends_line: true }) }
     if end > at { .Some(TemplateText { end, ends_line: false }) } else { .None }

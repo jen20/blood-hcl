@@ -1,0 +1,20 @@
+/// Tests for characters in bytes. `hcl` has more, with its data from Go.
+namespace cty
+
+test "the form of a character does not need to be valid UTF-8" {
+    let src = b"a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"
+    assert [utf8_form_end(src, at) ?? 0 for at in [0u64, 1, 3, 6]] == [1, 3, 6, 10]
+    // A surrogate, and a form that is longer than necessary.
+    assert utf8_form_end([0xED, 0xA0, 0x80], 0) == .Some(3)
+    assert utf8_form_end([0xC0, 0x80], 0) == .Some(2)
+    assert next_grapheme([0xED, 0xA0, 0x80], 0) == 3
+}
+
+test "bytes without the form of a character have no end" {
+    // The end of the source, a byte from the middle, and characters without all their bytes.
+    assert utf8_form_end(b"a", 1).is_none()
+    assert utf8_form_end([0x80], 0).is_none()
+    assert utf8_form_end([0xE2, 0x82], 0).is_none()
+    assert utf8_form_end([0xE2, 0x82, 'a'], 0).is_none()
+    assert utf8_form_end([0xFF], 0).is_none()
+}

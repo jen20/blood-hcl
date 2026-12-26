@@ -133,7 +133,7 @@ priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f:
         let body: Option<u64> = .None
         let call: u64 = 0
         match step {
-            .Prepare(node) => if reuse_result(mut ev, e, top, scope, node, mut steps) { continue } else if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, e, scope, mut steps, f, node, within) } else {
+            .Prepare(node) => if reuse_result(mut ev, e, top, scope, node, mut steps) { continue } else if e.nodes[node].kind is .Call(_) { prepare_call<F>(mut ev, CallSite { of: e, node, within }, scope, mut steps, f) } else {
                 steps.push(step_after(e.nodes[node].kind, node))
                 prepare(e, scope, node, mut steps)
             },
@@ -141,9 +141,9 @@ priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f:
                 let found = apply(mut ev, e, scope, node)
                 ev.results.push(move found)
             },
-            .Expand(node) => apply_expansion<F>(mut ev, e, scope, mut steps, f, node, within),
-            .Call(node) => { call = node; body = apply_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
-            .Resume(node) => { call = node; body = resume_call<F>(mut ev, e, mut scope, mut steps, f, node, within) },
+            .Expand(node) => apply_expansion<F>(mut ev, CallSite { of: e, node, within }, scope, mut steps, f),
+            .Call(node) => { call = node; body = apply_call<F>(mut ev, CallSite { of: e, node, within }, mut scope, mut steps, f) },
+            .Resume(node) => { call = node; body = resume_call<F>(mut ev, CallSite { of: e, node, within }, mut scope, mut steps, f) },
             .Leave(node) => {
                 let Caller { e: e2, root: top2, context, first, first_loop, within: within2, .. } = callers.pop() ?? { break }
                 e = e2
@@ -154,7 +154,7 @@ priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f:
                 scope.around = around_expression(e2, context)
                 scope.first = first
                 scope.first_loop = first_loop
-                leave_body(mut ev, e, mut scope, node)
+                leave_body(mut ev, CallSite { of: e, node, within }, mut scope)
             },
             .For { node, stage } => step_for(mut ev, mut scope, e, node, stage, mut steps),
             .StartSplat { node } => start_splat_loop(mut ev, e, scope, node, mut steps),

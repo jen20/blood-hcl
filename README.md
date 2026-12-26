@@ -100,7 +100,7 @@ A field with a default, such as `port`, is optional in the file. If a required a
 
 The extension of the file selects the syntax: `.hcl` for the native syntax, and `.json` for the JSON syntax. The same struct reads both. If you have the bytes and not a file, use `hcl.file.decode`, or `hcl.parse` and `hcl.decode` without `hcl.file`.
 
-The programs in this document are in the folder `examples`, and `blood test` runs them.
+The programs in this document are in the folder `examples`, and `blood test` runs them. `blood run examples.main` shows the results of most of them.
 
 ## Evaluate expressions
 

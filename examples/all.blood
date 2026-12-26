@@ -1,0 +1,42 @@
+/// A program that runs the examples of the README, and prints their results.
+namespace examples
+
+priv struct Failed { example: str }
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn json_of(v: cty.Value) -> str fails { cty.PathError } { v.to_json(v.type_of())? }
+
+/// The results, with the name of each example before its result.
+fn results() -> str fails { Failed } {
+    let out = "evaluate\n"
+    let greeting = evaluate.evaluate("\"$${upper(user.name)} has $${user.id + 1}\"") ?? { fail Failed { example: "evaluate" } }
+    out.push(json_of(greeting) ?? { fail Failed { example: "evaluate" } })
+    out.push("\n\nspec\n")
+    let rules = spec.read_rules(b"name = \"n\"\nrule \"allow\" {\n  port = 80\n}\n") ?? { fail Failed { example: "spec" } }
+    out.push(json_of(rules) ?? { fail Failed { example: "spec" } })
+    out.push("\n\ndynamic\n")
+    let ports = cty.Value.map([("ssh", cty.Value.number(cty.Number.from_i64(22))), ("web", cty.Value.number(cty.Number.from_i64(443)))]) ?? { fail Failed { example: "dynamic" } }
+    let firewall = dynamic.read_firewall(b"dynamic \"rule\" {\n  for_each = ports\n  labels   = [rule.key]\n  content {\n    port = rule.value\n  }\n}\n", ports) ?? { fail Failed { example: "dynamic" } }
+    for r in firewall.rule { out.push("${r.name} ${r.port}\n") }
+    out.push("\nedit\n")
+    out.push(text_of(edit.update(b"# The front end\nservice {\n  image=\"a\" # old\n}\n") ?? { fail Failed { example: "edit" } }))
+    out.push("\ngenerate\n")
+    let config = generate.Config { service: [generate.Service { name: "web", port: 80 }] }
+    out.push(text_of(generate.write(config, cty.Value.string("a")) ?? { fail Failed { example: "generate" } }))
+    out.push("\nvalues\n")
+    out.push(std.text.to_hex(values.to_msgpack(b"{\"id\": \"7\", \"tags\": [\"b\", \"a\", \"b\"]}") ?? { fail Failed { example: "values" } }))
+    out.push("\n\nextensions\n")
+    let doubled = extensions.result_of(b"function \"twice\" {\n  params = [x]\n  result = x * 2\n}\nresult = twice(4)\n") ?? { fail Failed { example: "extensions" } }
+    out.push(json_of(doubled) ?? { fail Failed { example: "extensions" } })
+    out.push("\n")
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let text = results() catch { Failed { example } => "The example $example does not work.\n" }
+        std.sys.Stdio.write_out(text) ?? { return 1 }
+        0
+    }
+}

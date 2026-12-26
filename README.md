@@ -34,6 +34,8 @@ Dep { name: "hcl", source: .Git { url: "URL", tag: "TAG", path: "hcl" } }
 Dep { name: "hcl.file", source: .Git { url: "URL", tag: "TAG", path: "hcl/file" }, caps: [.Fs] }
 ```
 
+If the compiler says that it cannot verify a dependency, run `blood pkg fetch`. A new copy of this repository needs this once too, before `blood test`.
+
 `caps: [.Fs]` permits `hcl.file` to read files. The compiler refuses the package without it. This version needs Blood 0.0.22.
 
 Here is a file with two services, `examples/services.hcl`:

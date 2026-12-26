@@ -632,7 +632,7 @@ pub fn SpecView.decode_with<B: AnyBody + std.Clone, F: Functions, A: SpecActions
 /// Decodes a body, as [[Spec.decode_in]] does.
 pub fn SpecView.decode_in<B: AnyBody + std.Clone, F: Functions, A: SpecActions>(move v: SpecView, move body: B, mut reading: Reading<F>, mut actions: A) -> Outcome<cty.Value> from {} {
     let plans = valid_plans<A>(v, mut actions) catch { err => { return invalid_spec(err, AnyBody.missing_item_range<B>(body)) } }
-    let problems = Problems { items: [], shared: 0 }
+    let problems = no_problems()
     let AllBodies { bodies, .. } = read_all_bodies<F, B>(plans.plans, move body, mut problems, mut reading)
     let around = reading.context()
     decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, reading.functions, mut actions, move problems)
@@ -652,7 +652,7 @@ pub fn SpecView.decode_partial_in<B: AnyBody + std.Clone, F: Functions, A: SpecA
             return Outcome { value: PartialValue { value, rest: move body }, diagnostics }
         }
     }
-    let problems = Problems { items: [], shared: 0 }
+    let problems = no_problems()
     let (bodies, rest) = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading)
     let around = reading.context()
     let Outcome { value, diagnostics } = decode_bodies<F, A>(DecodeInput { spec: v.of, plans, bodies, context: around }, reading.functions, mut actions, move problems)
@@ -716,7 +716,7 @@ pub fn SpecView.source_range<B: AnyBody + std.Clone>(move v: SpecView, move body
 /// functions, such as one with dynamic blocks.
 pub fn SpecView.source_range_with<B: AnyBody + std.Clone, F: Functions>(move v: SpecView, move body: B, context: EvalContext, functions: F) -> Option<Range> from {} {
     let plans = (try plan_spec(v)).ok() ?? { return .None }
-    let problems = Problems { items: [], shared: 0 }
+    let problems = no_problems()
     let reading = Reading.new(context, functions)
     let bodies = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading).0
     let in = DecodeInput { spec: v.of, plans, bodies, context }
@@ -779,7 +779,7 @@ pub fn SpecView.variables<B: AnyBody + std.Clone>(move v: SpecView, move body: B
 /// functions, such as one with dynamic blocks.
 pub fn SpecView.variables_with<B: AnyBody + std.Clone, F: Functions>(move v: SpecView, move body: B, context: EvalContext, functions: F) -> Vec<Traversal> from {} {
     let plans = (try plan_spec(v)).ok() ?? { return [] }
-    let problems = Problems { items: [], shared: 0 }
+    let problems = no_problems()
     let reading = Reading.new(context, functions)
     let bodies = read_part_of_body<F, B>(plans.plans, move body, mut problems, mut reading).0
     let s = v.of

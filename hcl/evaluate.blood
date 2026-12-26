@@ -121,7 +121,7 @@ priv fn evaluate<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F) -> 
 /// true at the end.
 priv fn evaluate_noting<F: Functions>(root: ExpressionView, ctx: EvalContext, f: F, mut lost: bool) -> Outcome<cty.Value> from {} {
     if !fits_context(root.tree, ctx) { return wrong_context(root.tree) }
-    let ev = Evaluator { results: [], problems: Problems { items: [], shared: 0 }, calls: [], budget: DESCRIPTION_BUDGET, suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
+    let ev = Evaluator { results: [], problems: no_problems(), calls: [], budget: DESCRIPTION_BUDGET, suggestions: SUGGESTION_BUDGET, mark_budget: MARK_BUDGET, lost_marks: false, fors: [], splats: [], items: [], quiet: 0, reuse: no_reuse(), callers_reuse: [], writer: text_writer() }
     let no_variables = EvalContext.new()
     let scope = scope_for(root.tree, ctx)
     let callers: Vec<Caller> = []
@@ -314,6 +314,8 @@ priv struct Problems {
     /// smaller lists in it.
     shared: u64,
 }
+
+priv fn no_problems() -> Problems { Problems { items: [], shared: 0 } }
 
 priv enum ProblemItem { One(Diagnostic), Two { first: u64, second: u64 } }
 

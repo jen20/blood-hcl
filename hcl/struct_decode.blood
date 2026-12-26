@@ -169,7 +169,7 @@ pub fn Expression.decode_with<T: cty.Convertible, F: Functions>(e: Expression, c
 }
 
 priv fn decoded_expression<T: cty.Convertible, F: Functions>(e: Expression, ty: cty.Type, hidden: bool, ctx: EvalContext, f: F, mut marked: Map<str, bool>) -> Outcome<Option<T>> from {} {
-    let p = Problems { items: [], shared: 0 }
+    let p = no_problems()
     let given = evaluated_attribute<F>(e, ty, hidden, ctx, f, mut marked, mut p)
     let made = value_from<T>(mut given, e, mut p)
     let value: Option<T> = if given.failed { .None } else { made }
@@ -192,7 +192,7 @@ priv fn value_from<T: cty.Convertible>(mut given: AttributeValue, e: Expression,
 
 /// Reads the bodies and evaluates their attributes.
 priv fn open_decoder<B: AnyBody + std.Clone, F: Functions>(move planner: DecodePlanner, move body: B, mut reading: Reading<F>) -> (StructDecoder, KeptBodies<B>) from { body } {
-    let problems = Problems { items: [], shared: 0 }
+    let problems = no_problems()
     let AllBodies { bodies, kept } = read_all_bodies<F, B>(planner.plans, move body, mut problems, mut reading)
     let hidden = refuse_bodies(planner, mut bodies, mut problems)
     let values = evaluate_bodies<F>(planner, bodies, hidden, reading.context(), reading.functions, mut problems)

@@ -10,15 +10,6 @@ priv const CHECKS: [str; 34] = [
 
 priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
 
-/// `open` and `close` `n` times around `middle`.
-priv fn nested(open: str, middle: str, close: str, n: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..n { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..n { out.push_str(close) }
-    out
-}
-
 /// `item` `n` times, with the number of each one in the place of `#`.
 priv fn repeated(open: str, item: str, close: str, n: u64) -> Vec<u8> {
     let parts = item.split("#")
@@ -49,7 +40,7 @@ priv fn read(src: [u8]) -> Option<cty.BuiltType> from {} {
 
 /// Reads a type with all of the functions, and writes it again.
 priv fn reads(open: str, close: str, written_open: str, written_close: str, n: u64, is_exact: bool) -> bool {
-    let e = parse(nested(open, "string", close, n))
+    let e = parse(depth.nested(open, "string", close, n))
     let hcl.Outcome { value: ty, diagnostics } = hcl.ext.type_constraint(e.as_view())
     if diagnostics.has_errors() { return false }
     let exact = hcl.ext.exact_type(e.as_view())
@@ -60,7 +51,7 @@ priv fn reads(open: str, close: str, written_open: str, written_close: str, n: u
     let v = all.value(ty)
     if all.value(built.ty) != v || all.value(.String) == v || all.type_of(v) != .Some(ty) { return false }
     let text = hcl.ext.type_text(ty)
-    let want = nested(written_open, "string", written_close, n)
+    let want = depth.nested(written_open, "string", written_close, n)
     text == (want.to_str() ?? "")
 }
 
@@ -75,10 +66,10 @@ priv fn wrap(kind: str, move v: cty.Value) -> cty.Value {
 }
 
 priv fn type_source(kind: str, middle: str, n: u64) -> Vec<u8> {
-    if kind.ends_with("tuple") { return nested("tuple([", middle, "])", n) }
-    if kind.ends_with("object") { return nested("object({a=", middle, "})", n) }
+    if kind.ends_with("tuple") { return depth.nested("tuple([", middle, "])", n) }
+    if kind.ends_with("object") { return depth.nested("object({a=", middle, "})", n) }
     let open = if kind.ends_with("list") { "list(" } else if kind.ends_with("map") { "map(" } else { "set(" }
-    nested(open, middle, ")", n)
+    depth.nested(open, middle, ")", n)
 }
 
 /// Goes down to the innermost defaults.
@@ -108,12 +99,12 @@ priv fn applies(kind: str, n: u64) -> bool {
 
 /// Each level is missing, and has an empty object as its default value.
 priv fn each_level(n: u64) -> bool {
-    let .Some(cty.BuiltType { ty, defaults }) = read(nested("object({a=optional(", "string", ", {})})", 1)) else { return each_level_deep(n) }
+    let .Some(cty.BuiltType { ty, defaults }) = read(depth.nested("object({a=optional(", "string", ", {})})", 1)) else { return each_level_deep(n) }
     ty.is_object() && defaults.is_none()
 }
 
 priv fn each_level_deep(n: u64) -> bool {
-    let .Some(cty.BuiltType { ty, defaults }) = read(nested("object({a=optional(", "object({x=optional(number, 5)})", ", {})})", n)) else { return false }
+    let .Some(cty.BuiltType { ty, defaults }) = read(depth.nested("object({a=optional(", "object({x=optional(number, 5)})", ", {})})", n)) else { return false }
     let .Some(d) = defaults else { return false }
     let want = cty.Value.object([("x", number(5))])
     for _ in 0..n { want = cty.Value.object([("a", move want)]) }
@@ -130,11 +121,11 @@ priv fn each_level_deep(n: u64) -> bool {
 /// Elements of two types at each level, so that the defaults give each level a
 /// type that all its elements convert to.
 priv fn mixes(open: str, close: str, is_map: bool, n: u64) -> bool {
-    let .Some(cty.BuiltType { defaults, .. }) = read(nested(open, "object({x=optional(number, 5)})", close, n)) else { return false }
+    let .Some(cty.BuiltType { defaults, .. }) = read(depth.nested(open, "object({x=optional(number, 5)})", close, n)) else { return false }
     let .Some(d) = defaults else { return false }
     // An object without attributes and one with `x` convert to a map.
-    let v = with_nulls(cty.Value.object([]), nested(open, "object({})", close, n), is_map, n) ?? { return false }
-    let want = with_nulls(cty.Value.object([("x", number(5))]), nested(open, "map(number)", close, n), is_map, n) ?? { return false }
+    let v = with_nulls(cty.Value.object([]), depth.nested(open, "object({})", close, n), is_map, n) ?? { return false }
+    let want = with_nulls(cty.Value.object([("x", number(5))]), depth.nested(open, "map(number)", close, n), is_map, n) ?? { return false }
     d.apply(v) == want
 }
 
@@ -250,11 +241,11 @@ priv fn check(name: str, n: u64) -> bool {
     if name == "deep_default" {
         let src: Vec<u8> = []
         src.push_str("object({ a = optional(any, ")
-        src.append_copy(nested("[", "1", "]", n))
+        src.append_copy(depth.nested("[", "1", "]", n))
         src.push_str("), b = optional(")
-        src.append_copy(nested("list(", "string", ")", n))
+        src.append_copy(depth.nested("list(", "string", ")", n))
         src.push_str(", ")
-        src.append_copy(nested("[", "1", "]", n))
+        src.append_copy(depth.nested("[", "1", "]", n))
         src.push_str(") })")
         let .Some(cty.BuiltType { defaults, .. }) = read(src) else { return false }
         let .Some(d) = defaults else { return false }
@@ -268,27 +259,27 @@ priv fn check(name: str, n: u64) -> bool {
     if name == "mixed_maps" { return mixes("map(", ")", true, n) }
     if name.starts_with("defaults_") { return applies(name, n) }
     if name == "bad_types" {
-        return errors_of(nested("list(", "nope", ")", n)) == 1 && errors_of(nested("nope(", "nope", ")", n)) == 1 && errors_of(nested("tuple([1, ", "[", "])", n)) > 0 && errors_of(nested("list(", "", "", n)) > 0 &&
-            errors_of(nested("object({a=string, a=", "nope", "})", 1)) == 1 && errors_of(nested("object({1=string, a=", "nope", "})", n)) == n + 1
+        return errors_of(depth.nested("list(", "nope", ")", n)) == 1 && errors_of(depth.nested("nope(", "nope", ")", n)) == 1 && errors_of(depth.nested("tuple([1, ", "[", "])", n)) > 0 && errors_of(depth.nested("list(", "", "", n)) > 0 &&
+            errors_of(depth.nested("object({a=string, a=", "nope", "})", 1)) == 1 && errors_of(depth.nested("object({1=string, a=", "nope", "})", n)) == n + 1
     }
-    if name == "bad_defaults" { return errors_of(nested("object({ a = optional(", "nope", ", nope) })", n)) == n + 1 && errors_of(nested("object({ a = optional(", "string", ", 1) })", n)) == n - 1 }
+    if name == "bad_defaults" { return errors_of(depth.nested("object({ a = optional(", "nope", ", nope) })", n)) == n + 1 && errors_of(depth.nested("object({ a = optional(", "string", ", 1) })", n)) == n - 1 }
     if name == "wide_errors" { return errors_of(repeated("object({", "a = nope", "})", n)) == n && errors_of(repeated("tuple([", "nope", "])", n)) == n && errors_of(repeated("list(", "nope", ")", n)) == 1 }
     if name == "wide_values" { return wide_values(n) }
     if name.starts_with("wide_") { return wide(name, n) }
-    if name == "try" { return gives(nested("try(nope, ", "one", ")", n), none, number(1)) && gives(repeated("try(", "nope", ", one)", n), none, number(1)) }
+    if name == "try" { return gives(depth.nested("try(nope, ", "one", ")", n), none, number(1)) && gives(repeated("try(", "nope", ", one)", n), none, number(1)) }
     if name == "try_errors" {
-        let found = evaluate(nested("try(nope, ", "nope", ")", n), none).diagnostics
+        let found = evaluate(depth.nested("try(nope, ", "nope", ")", n), none).diagnostics
         return found == found.clone() && found.items.len() == 1 && "$found".len() > 0
     }
-    if name == "can" { return gives(nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
-    if name == "convert" { return gives(nested("convert(", "one", ", string)", n), none, cty.Value.string("1")) && gives(nested("convert(try(", "one", ", nope), any)", n), none, number(1)) }
+    if name == "can" { return gives(depth.nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
+    if name == "convert" { return gives(depth.nested("convert(", "one", ", string)", n), none, cty.Value.string("1")) && gives(depth.nested("convert(try(", "one", ", nope), any)", n), none, number(1)) }
     if name == "convert_errors" {
-        let deep = evaluate(nested("convert(", "one", ", nope)", n), none).diagnostics
-        return deep.items.len() == 1 && evaluate(nested("[convert(1, nope), ", "one", "]", n), none).diagnostics.items.len() == n
+        let deep = evaluate(depth.nested("convert(", "one", ", nope)", n), none).diagnostics
+        return deep.items.len() == 1 && evaluate(depth.nested("[convert(1, nope), ", "one", "]", n), none).diagnostics.items.len() == n
     }
     if name.starts_with("values_") { return takes_values(name, n) }
     // `names`: an attribute with a long name, and a capsule with one.
-    let long = nested("a", "b", "c", n)
+    let long = depth.nested("a", "b", "c", n)
     let text = long.to_str() ?? ""
     let ty: cty.Type = cty.Type.object([(text.clone(), .Capsule(text.clone()))])
     hcl.ext.type_text(ty).len() == 2 * text.len() + "object({=})".len()

@@ -6,15 +6,6 @@ priv const CHECKS: [str; 18] = [
     "new_expressions", "traversals", "wide",
 ]
 
-/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 /// The source of an attribute with this value.
 priv fn with_value(value: [u8]) -> Vec<u8> {
     let out = b"a = ".to_vec()
@@ -57,7 +48,7 @@ priv fn check_value(value: [u8], uses: u64) -> bool fails { hcl.Diagnostics, hcl
 
 /// Goes to the deepest object, and changes it.
 priv fn check_objects(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError, std.NotFound } {
-    let file = hcl.write.File.parse(with_value(nested("{ a = ", "{}", " }", n)), "")?
+    let file = hcl.write.File.parse(with_value(depth.nested("{ a = ", "{}", " }", n)), "")?
     let at = file.expression(file.attributes(file.body())?[0])?
     let same = true
     for _ in 0..n {
@@ -65,18 +56,18 @@ priv fn check_objects(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditErr
         same = same && file.items(at)?.len() == 1 && file.item_name(item)? == .Some("a")
         at = file.item_value(item)?
     }
-    let new = file.set_item(at, "b", parsed(nested("[", "1", "]", n))?)?
+    let new = file.set_item(at, "b", parsed(depth.nested("[", "1", "]", n))?)?
     let _ = file.set_item(at, "b", parsed(b"2")?)?
     let _ = file.item_key(new)?
     let top = file.expression(file.attributes(file.body())?[0])?
-    let changed = file.to_bytes() == with_value(nested("{ a = ", "{ b = 2 }", " }", n))
+    let changed = file.to_bytes() == with_value(depth.nested("{ a = ", "{ b = 2 }", " }", n))
     let _ = file.set_item(top, "a", parsed(b"1")?)?
     same && changed && file.to_bytes() == b"a = { a = 1 }\n" && (try file.kind(at)) is .Err(.Removed)
 }
 
 /// Objects with a nested key.
 priv fn check_keys(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError } {
-    let key = nested("(", "x", ")", n + 1)
+    let key = depth.nested("(", "x", ")", n + 1)
     let src: Vec<u8> = b"{ ".to_vec()
     src.push_bytes(key)
     src.push_bytes(b" = 1 }")
@@ -87,7 +78,7 @@ priv fn check_keys(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError 
 
 /// Goes to the deepest block, and makes each change there.
 priv fn check_blocks(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError, std.NotFound } {
-    let src = nested("# c\nb l {\n", "a = x.y # d\n", "}\n", n)
+    let src = depth.nested("# c\nb l {\n", "a = x.y # d\n", "}\n", n)
     let file = hcl.write.File.parse(src, "")?
     let copy = file.clone()
     let top = file.body()
@@ -148,18 +139,18 @@ priv fn check_new_objects(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.Edi
         let _ = again.set_item(next, "b", parsed(b"1")?)?
         next = inner
     }
-    src == with_value(nested("{ a = ", "{}", " }", n)) && again.to_bytes() == with_value(nested("{ a = ", "{}", ", b = 1 }", n))
+    src == with_value(depth.nested("{ a = ", "{}", " }", n)) && again.to_bytes() == with_value(depth.nested("{ a = ", "{}", ", b = 1 }", n))
 }
 
 /// A traversal with many steps, and errors with a long text.
 priv fn check_traversals(n: u64) -> bool fails { hcl.write.EditError, std.NotFound } {
-    let src = nested("", "x", ".y[0]", n)
+    let src = depth.nested("", "x", ".y[0]", n)
     let found = hcl.parse_traversal(src, "", .initial()).value
     let t = if move found is .Some(t) { t } else { fail std.NotFound {} }
     let e = hcl.write.NewExpression.from_traversal(t)?
     let good = "$e".len() == src.len() && e.to_tokens().items.len() == 5 * n + 1
     let file = hcl.write.File.new()
-    let name = nested("a", "", "", n).to_str() ?? { fail std.NotFound {} }
+    let name = depth.nested("a", "", "", n).to_str() ?? { fail std.NotFound {} }
     let a = file.set_attribute(file.body(), name, move e)?
     let v = file.variables(file.expression(a)?)?[0]
     let bad = name.clone()
@@ -190,25 +181,25 @@ priv fn check_wide(n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError,
 
 priv fn check_all(name: str, n: u64) -> bool fails { hcl.Diagnostics, hcl.write.EditError, std.NotFound } {
     match name {
-        "brackets" => check_value(nested("[", "x", "]", n), 1)?,
-        "objects" => check_value(nested("{ a = ", "x", " }", n), 1)? && check_objects(n)?,
-        "calls" => check_value(nested("f(x, ", "x", ")", n), n + 1)?,
-        "parentheses" => check_value(nested("(", "x", ")", n), 1)?,
-        "strings" => check_value(nested("\"$${", "x", "}\"", n), 1)?,
+        "brackets" => check_value(depth.nested("[", "x", "]", n), 1)?,
+        "objects" => check_value(depth.nested("{ a = ", "x", " }", n), 1)? && check_objects(n)?,
+        "calls" => check_value(depth.nested("f(x, ", "x", ")", n), n + 1)?,
+        "parentheses" => check_value(depth.nested("(", "x", ")", n), 1)?,
+        "strings" => check_value(depth.nested("\"$${", "x", "}\"", n), 1)?,
         "heredocs" => {
-            let value = nested("<<A\n$${", "x", "}\nA\n", n)
+            let value = depth.nested("<<A\n$${", "x", "}\nA\n", n)
             check_value(value[..value.len() - 1], 1)?
         },
-        "sums" => check_value(nested("", "x", " + x", n), n + 1)?,
-        "conditionals" => check_value(nested("x ? x : ", "x", "", n), 2 * n + 1)?,
-        "indexes" => check_value(nested("x[", "x", "]", n), n + 1)?,
-        "attributes" => check_value(nested("", "f(x)", ".a", n), 1)?,
-        "loops" => check_value(nested("[for v in x : ", "x", "]", n), n + 1)?,
+        "sums" => check_value(depth.nested("", "x", " + x", n), n + 1)?,
+        "conditionals" => check_value(depth.nested("x ? x : ", "x", "", n), 2 * n + 1)?,
+        "indexes" => check_value(depth.nested("x[", "x", "]", n), n + 1)?,
+        "attributes" => check_value(depth.nested("", "f(x)", ".a", n), 1)?,
+        "loops" => check_value(depth.nested("[for v in x : ", "x", "]", n), n + 1)?,
         "keys" => check_keys(n)?,
         "blocks" => check_blocks(n)?,
         "new_blocks" => check_new_blocks(n)?,
         "new_objects" => check_new_objects(n)?,
-        "new_expressions" => check_value(nested("[{ a = ", "x", " }]", n), 1)?,
+        "new_expressions" => check_value(depth.nested("[{ a = ", "x", " }]", n), 1)?,
         "traversals" => check_traversals(n)?,
         _ => check_wide(n)?,
     }

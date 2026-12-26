@@ -5,15 +5,6 @@ priv const CHECKS: [str; 12] = [
     "parentheses", "brackets", "strings", "directives", "heredocs", "unclosed", "unopened", "closed_together", "lines", "many_lines", "tokens", "command",
 ]
 
-/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 /// Whether `src` becomes `want`, and `want` stays as it is.
 priv fn becomes(src: [u8], want: [u8]) -> bool {
     let got = hcl.write.format(src)
@@ -23,7 +14,7 @@ priv fn becomes(src: [u8], want: [u8]) -> bool {
 /// The tokens of `n` brackets, each on its own line. The text of the result
 /// would need memory for the square of `n`, so this looks only at the tokens.
 priv fn check_lines(n: u64) -> bool {
-    let all = hcl.write.Tokens.lex(nested("[\n", "1\n", "]\n", n))
+    let all = hcl.write.Tokens.lex(depth.nested("[\n", "1\n", "]\n", n))
     all.format()
     let items = all.items.view_of()
     // Two tokens on each line.
@@ -32,7 +23,7 @@ priv fn check_lines(n: u64) -> bool {
 
 /// The other operations on the tokens.
 priv fn check_tokens(n: u64) -> bool {
-    let src = nested("[ ", "1", " ]", n)
+    let src = depth.nested("[ ", "1", " ]", n)
     let all = hcl.write.Tokens.lex(src)
     let copy = all.clone()
     copy.format()
@@ -40,26 +31,26 @@ priv fn check_tokens(n: u64) -> bool {
 }
 
 priv fn check(name: str, n: u64) -> bool {
-    if name == "parentheses" { return becomes(nested("( ", "1", " )", n), nested("(", "1", ")", n)) }
-    if name == "brackets" { return becomes(nested("[{a=", "1", "}]", n), nested("[{ a = ", "1", " }]", n)) }
-    if name == "strings" { return becomes(nested("\"$${ ", "1", " }\"", n), nested("\"$${", "1", "}\"", n)) }
-    if name == "directives" { return becomes(nested("\"%{ ", "1", " }\"", n), nested("\"%{", "1", "}\"", n)) }
-    if name == "heredocs" { return becomes(nested("<<A\n$${ ", "1", " }\nA\n", n), nested("<<A\n$${", "1", "}\nA\n", n)) }
-    if name == "unclosed" { return becomes(nested("f (", "", "", n), nested("f(", "", "", n)) }
-    if name == "unopened" { return becomes(nested(" )\n", "", "", n), nested(")\n", "", "", n)) }
+    if name == "parentheses" { return becomes(depth.nested("( ", "1", " )", n), depth.nested("(", "1", ")", n)) }
+    if name == "brackets" { return becomes(depth.nested("[{a=", "1", "}]", n), depth.nested("[{ a = ", "1", " }]", n)) }
+    if name == "strings" { return becomes(depth.nested("\"$${ ", "1", " }\"", n), depth.nested("\"$${", "1", "}\"", n)) }
+    if name == "directives" { return becomes(depth.nested("\"%{ ", "1", " }\"", n), depth.nested("\"%{", "1", "}\"", n)) }
+    if name == "heredocs" { return becomes(depth.nested("<<A\n$${ ", "1", " }\nA\n", n), depth.nested("<<A\n$${", "1", "}\nA\n", n)) }
+    if name == "unclosed" { return becomes(depth.nested("f (", "", "", n), depth.nested("f(", "", "", n)) }
+    if name == "unopened" { return becomes(depth.nested(" )\n", "", "", n), depth.nested(")\n", "", "", n)) }
     // One line closes the brackets of two lines.
     if name == "closed_together" {
         let half = n / 2
-        let src: Vec<u8> = nested("(", "\n", "", half)
-        src.append_copy(nested("(", "\n1\n", "", half))
-        src.append_copy(nested(" )", "\n", "", 2 * half))
-        let want: Vec<u8> = nested("(", "\n  ", "", half)
-        want.append_copy(nested("(", "\n    1\n", "", half))
-        want.append_copy(nested(")", "\n", "", 2 * half))
+        let src: Vec<u8> = depth.nested("(", "\n", "", half)
+        src.append_copy(depth.nested("(", "\n1\n", "", half))
+        src.append_copy(depth.nested(" )", "\n", "", 2 * half))
+        let want: Vec<u8> = depth.nested("(", "\n  ", "", half)
+        want.append_copy(depth.nested("(", "\n    1\n", "", half))
+        want.append_copy(depth.nested(")", "\n", "", 2 * half))
         return becomes(src, want)
     }
     // Many lines instead of deep nesting.
-    if name == "many_lines" { return becomes(nested("a=1 #x\nbcd=2 #y\n", "", "", n), nested("a   = 1 #x\nbcd = 2 #y\n", "", "", n)) }
+    if name == "many_lines" { return becomes(depth.nested("a=1 #x\nbcd=2 #y\n", "", "", n), depth.nested("a   = 1 #x\nbcd = 2 #y\n", "", "", n)) }
     if name == "lines" { check_lines(n) } else { check_tokens(n) }
 }
 
@@ -68,12 +59,12 @@ priv fn check_command(n: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.S
     let dir = std.r#test.TempDir.with_prefix("hclfmt")?
     defer std.r#test.TempDir.close(move dir)?
     let file = dir.join("a.hcl")?
-    let src: Vec<u8> = nested("a=", "", "", 1)
-    src.append_copy(nested("( ", "1", " )", n))
+    let src: Vec<u8> = depth.nested("a=", "", "", 1)
+    src.append_copy(depth.nested("( ", "1", " )", n))
     std.sys.Fs.write(file, src)?
     let status = hclfmt.run(["--write", file.clone()])
-    let want: Vec<u8> = nested("a = ", "", "", 1)
-    want.append_copy(nested("(", "1", ")", n))
+    let want: Vec<u8> = depth.nested("a = ", "", "", 1)
+    want.append_copy(depth.nested("(", "1", ")", n))
     status == .Success && std.sys.Fs.read(file)? == want
 }
 

@@ -3,15 +3,6 @@ namespace depth.hcl_diagnostics
 
 priv const CHECKS: [str; 12] = ["deep_source", "long_traversal", "deep_values", "many", "variables", "wrap", "scan", "block_headers", "deep_blocks", "short_text", "deep_causes", "wide_causes"]
 
-/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 /// The text for the first diagnostics of an evaluation.
 priv fn text_of(src: [u8], move variables: Map<str, cty.Value>) -> str {
     let w = hcl.DiagnosticWriter.new(.Some(78), true)
@@ -35,7 +26,7 @@ priv fn wrapped(kind: str, move v: cty.Value) -> cty.Value from {} {
 priv fn check_values(name: str, n: u64) -> bool {
     let all: Map<str, cty.Value> = Map.new()
     let _ = all.insert("one", number(1))
-    if name == "deep_source" { return text_of(nested("(", "one.a", ")", n), move all).len() > 2 * n }
+    if name == "deep_source" { return text_of(depth.nested("(", "one.a", ")", n), move all).len() > 2 * n }
     if name == "long_traversal" {
         let v = number(1)
         for _ in 0..n { v = wrapped("object", move v) }
@@ -77,7 +68,7 @@ priv fn error_at(byte: u64, line: u64) -> hcl.Diagnostic {
 /// Errors on one line with `n` bytes: each one is the cause of the one before
 /// it, or all are causes of the same one.
 priv fn check_causes(is_deep: bool, n: u64) -> bool {
-    let src = nested("a", "", "", n)
+    let src = depth.nested("a", "", "", n)
     let all: Vec<hcl.Diagnostic> = [error_at(0, 1)]
     for i in 1..n {
         let d = error_at(i, 1)
@@ -102,7 +93,7 @@ priv fn check(name: str, n: u64) -> bool {
         let w = hcl.DiagnosticWriter.new(.Some(20), false)
         let all = hcl.Diagnostics.new()
         for filename in ["f", "g"] {
-            let src = nested("b x {}\n", "", "", n / 2)
+            let src = depth.nested("b x {}\n", "", "", n / 2)
             w.add(filename, hcl.SourceFile.new(src).with_blocks(hcl.parse(src, filename).value))
             for i in 0..n / 2 {
                 let d = error_at(7 * i, i + 1)
@@ -116,22 +107,22 @@ priv fn check(name: str, n: u64) -> bool {
     if name == "wrap" {
         let w = hcl.DiagnosticWriter.new(.Some(10), false)
         let d = error_at(0, 1)
-        d.detail = std.text.from_utf8_lossy(nested("word ", "", " \n", n))
-        d.detail.push(std.text.from_utf8_lossy(nested("w", "", "", n)))
+        d.detail = std.text.from_utf8_lossy(depth.nested("word ", "", " \n", n))
+        d.detail.push(std.text.from_utf8_lossy(depth.nested("w", "", "", n)))
         let out = ""
         w.write(d, mut out)
         return out.contains("(source code not available)\n\nword word\nword word\n") && out.len() > 7 * n
     }
     if name == "scan" {
-        let src = nested("ab\r\n", "", "\n", n)
+        let src = depth.nested("ab\r\n", "", "\n", n)
         let s = hcl.RangeScanner.new(src, .initial())
         let lines: u64 = 0
         while s.next(hcl.split_line) is .Some(_) { lines = lines + 1 }
         return lines == 2 * n && s.position().line == 2 * n + 1
     }
     if name == "block_headers" || name == "deep_blocks" {
-        let src = if name == "deep_blocks" { nested("b x {\n", "a = 1\n", "}\n", n) } else { nested("b", "", "", 1) }
-        if name == "block_headers" { src.append_copy(nested(" \"\\n\"", " {\n}\n", "", n)) }
+        let src = if name == "deep_blocks" { depth.nested("b x {\n", "a = 1\n", "}\n", n) } else { depth.nested("b", "", "", 1) }
+        if name == "block_headers" { src.append_copy(depth.nested(" \"\\n\"", " {\n}\n", "", n)) }
         let body = hcl.parse(src, "f").get() ?? { return false }
         let w = hcl.DiagnosticWriter.new(.None, true)
         w.add("f", hcl.SourceFile.new(src).with_blocks(body))
@@ -142,8 +133,8 @@ priv fn check(name: str, n: u64) -> bool {
         return out.contains(", in b \"") && inner.header().starts_with("b \"")
     }
     if name == "short_text" {
-        let text = std.text.from_utf8_lossy(nested("9", "", "", n))
-        let quoted = cty.quoted(std.text.from_utf8_lossy(nested("\n\"", "", "", n)))
+        let text = std.text.from_utf8_lossy(depth.nested("9", "", "", n))
+        let quoted = cty.quoted(std.text.from_utf8_lossy(depth.nested("\n\"", "", "", n)))
         return (cty.Number.parse(text) ?? { return false }).to_short_text().starts_with("1e+") && quoted.len() == 4 * n + 2
     }
     check_values(name, n)

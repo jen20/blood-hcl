@@ -13,14 +13,6 @@ priv const CHECKS: [str; 68] = [
     "wide_tuple", "wide_object", "wide_for", "wide_groups", "wide_splat", "wide_errors", "wide_parts", "wide_condition", "wide_conditions",
 ]
 
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
 
 priv fn list_of_one(move v: cty.Value) -> cty.Value from {} { cty.Value.list([move v]) ?? cty.Value.null(.Dynamic) }
@@ -83,31 +75,31 @@ priv fn is_bad(src: [u8]) -> bool {
 }
 
 priv fn check_source(name: str, n: u64) -> bool {
-    if name == "source_tuples" { return gives(nested("[", "one", "]", n), deep_value("tuple", n, number(1))) }
-    if name == "source_objects" { return gives(nested("{a=", "one", "}", n), deep_value("object", n, number(1))) && gives(nested("{\na=", "one", "\n}", n), deep_value("object", n, number(1))) }
-    if name == "source_keys" { return gives(nested("{(", "s", ")=s}.text", n), cty.Value.string("text")) }
-    if name == "source_mixed" { return gives(nested("[{a=(-[", "one", "][0])}][0].a", n), number(if n % 2 == 0 { 1 } else { -1 })) }
+    if name == "source_tuples" { return gives(depth.nested("[", "one", "]", n), deep_value("tuple", n, number(1))) }
+    if name == "source_objects" { return gives(depth.nested("{a=", "one", "}", n), deep_value("object", n, number(1))) && gives(depth.nested("{\na=", "one", "\n}", n), deep_value("object", n, number(1))) }
+    if name == "source_keys" { return gives(depth.nested("{(", "s", ")=s}.text", n), cty.Value.string("text")) }
+    if name == "source_mixed" { return gives(depth.nested("[{a=(-[", "one", "][0])}][0].a", n), number(if n % 2 == 0 { 1 } else { -1 })) }
     if name == "source_in_body" {
         let file: Vec<u8> = []
         file.push_str("v = ")
-        file.append_copy(nested("[{\na = ", "one", "\n}]", n))
+        file.append_copy(depth.nested("[{\na = ", "one", "\n}]", n))
         file.push_str("\n")
         let result = hcl.parse(file, "f")
         let .Some(a) = result.value.attribute("v") else { return false }
         return !result.diagnostics.has_errors() && (a.expression().elements() ?? { return false }).len() == 1 && a.value(hcl.EvalContext.of(variables())).diagnostics.items.len() == 0
     }
-    gives(nested("l[[", "0", "][0]]", n), number(0))
+    gives(depth.nested("l[[", "0", "][0]]", n), number(0))
 }
 
 priv fn check_for(name: str, n: u64) -> bool {
     let zero = cty.Value.tuple([number(0)])
-    if name == "for_collection" { return gives(nested("[for x in ", "l", ": x]", n), zero) }
-    if name == "for_value" { return gives(nested("[for x in l: ", "x", "]", n), deep_value("tuple", n, number(0))) }
-    if name == "for_object" { return gives(nested("{for k, x in l: s => ", "x", "}.text", n), number(0)) }
-    if name == "for_key" { return gives(nested("{for x in l: ", "s", " => s}.text", n), cty.Value.string("text")) }
-    if name == "for_condition" { return gives(nested("[for x in te: x if ", "true", " == 1]", n), cty.Value.tuple([])) }
-    if name == "for_group" { return gives(nested("{for x in l: s => ", "x", "...}.text[0]", n), number(0)) }
-    if name == "for_same_name" { return gives(nested("[for x in l: [for x in [x]: ", "x", "]]", n), deep_value("tuple", 2 * n, number(0))) }
+    if name == "for_collection" { return gives(depth.nested("[for x in ", "l", ": x]", n), zero) }
+    if name == "for_value" { return gives(depth.nested("[for x in l: ", "x", "]", n), deep_value("tuple", n, number(0))) }
+    if name == "for_object" { return gives(depth.nested("{for k, x in l: s => ", "x", "}.text", n), number(0)) }
+    if name == "for_key" { return gives(depth.nested("{for x in l: ", "s", " => s}.text", n), cty.Value.string("text")) }
+    if name == "for_condition" { return gives(depth.nested("[for x in te: x if ", "true", " == 1]", n), cty.Value.tuple([])) }
+    if name == "for_group" { return gives(depth.nested("{for x in l: s => ", "x", "...}.text[0]", n), number(0)) }
+    if name == "for_same_name" { return gives(depth.nested("[for x in l: [for x in [x]: ", "x", "]]", n), deep_value("tuple", 2 * n, number(0))) }
     if name == "for_names" || name == "for_lookup" {
         // Each loop has its own name, and the inner one reads the outer one.
         let src: Vec<u8> = []
@@ -126,8 +118,8 @@ priv fn check_for(name: str, n: u64) -> bool {
         // two errors.
         return fails(src, 2 * n - 1)
     }
-    let (v, errors) = value_of(nested("[for x in ul: ", "x", "]", n), variables())
-    let (w, more) = value_of(nested("[for x in ", "ul", ": x if x == 1]", n), variables())
+    let (v, errors) = value_of(depth.nested("[for x in ul: ", "x", "]", n), variables())
+    let (w, more) = value_of(depth.nested("[for x in ", "ul", ": x if x == 1]", n), variables())
     errors + more == 0 && !v.is_known() && !w.is_known()
 }
 
@@ -135,11 +127,11 @@ priv fn check_for(name: str, n: u64) -> bool {
 /// each condition for each evaluation of the outer one would never end.
 priv fn check_condition(name: str, n: u64) -> bool {
     let zero = cty.Value.tuple([number(0)])
-    if name == "condition_alone" { return gives(nested("[for x in l: 0 if ", "[0]", " == [0]]", n), zero) }
-    if name == "condition_dropped" { return gives(nested("[for x in l: 0 if true || ", "nope", " == [0]]", n), zero) }
-    if name == "condition_collection" { return gives(nested("[for x in l: 0 if [0] == [for y in ", "l", ": y]]", n), zero) }
-    if name == "condition_value" { return gives(nested("[for x in l: 0 if [] != ", nested_text("[for y in l: ", "y", "]", n), "]", 1), zero) }
-    if name == "condition_error" { return fails(nested("[for x in l: 0 if ", "nope", "]", n), 1) }
+    if name == "condition_alone" { return gives(depth.nested("[for x in l: 0 if ", "[0]", " == [0]]", n), zero) }
+    if name == "condition_dropped" { return gives(depth.nested("[for x in l: 0 if true || ", "nope", " == [0]]", n), zero) }
+    if name == "condition_collection" { return gives(depth.nested("[for x in l: 0 if [0] == [for y in ", "l", ": y]]", n), zero) }
+    if name == "condition_value" { return gives(depth.nested("[for x in l: 0 if [] != ", nested_text("[for y in l: ", "y", "]", n), "]", 1), zero) }
+    if name == "condition_error" { return fails(depth.nested("[for x in l: 0 if ", "nope", "]", n), 1) }
     // Each condition uses its own variable and that of the loop around it.
     let src: Vec<u8> = []
     for i in 0..n { src.push_str("[for v$i in l: 0 if v$i == ${if i == 0 { "0" } else { "v${i - 1}" }} && ") }
@@ -148,7 +140,7 @@ priv fn check_condition(name: str, n: u64) -> bool {
     gives(src, zero)
 }
 
-priv fn nested_text(open: str, middle: str, close: str, depth: u64) -> str { std.text.from_utf8_lossy(nested(open, middle, close, depth)) }
+priv fn nested_text(open: str, middle: str, close: str, n: u64) -> str { std.text.from_utf8_lossy(depth.nested(open, middle, close, n)) }
 
 priv fn chain(start: str, step: str, end: str, n: u64) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -163,26 +155,26 @@ priv fn check_splat(name: str, n: u64) -> bool {
     if name == "splat_empty" { return gives(chain("te", "[*]", "", n), cty.Value.tuple([])) && gives(chain("null", "[*]", "", n), cty.Value.tuple([])) }
     if name == "splat_error" { return fails(chain("one", "[*]", ".a", n), 1) && fails(chain("l", "[*]", "[nope]", n), 1) && fails(chain("nope", "[*]", "", n), 1) }
     if name == "splat_unknown" { return gives(chain("un", "[*]", "", n), cty.Value.unknown(.Dynamic)) && fails(chain("ul", "[*]", "", n), 0) && fails(chain("un", "[*]", ".a", n), 1) }
-    if name == "splat_attribute" { return gives(nested("(", "one", ".*)[0]", n), number(1)) }
+    if name == "splat_attribute" { return gives(depth.nested("(", "one", ".*)[0]", n), number(1)) }
     if name == "splat_steps" { return gives(chain("ll", "[*]", "", 1), cty.Value.list([list_of_one(number(0))]) ?? number(0)) && fails(chain("[one][*]", "[0]", "", n), 1) && fails(chain("one.*", ".a", "", n), 1) }
-    if name == "splat_key_error" { return fails(nested("ll[*][", "nope", "]", n), n) }
-    if name == "splat_key" { return gives(nested("(ll[*][", "0", "])[0]", n), number(0)) }
+    if name == "splat_key_error" { return fails(depth.nested("ll[*][", "nope", "]", n), n) }
+    if name == "splat_key" { return gives(depth.nested("(ll[*][", "0", "])[0]", n), number(0)) }
     fails(chain("l", "[*]", "", n), 0)
 }
 
 priv fn check_bad(name: str, n: u64) -> bool {
-    if name == "bad_tuples" { return is_bad(nested("[", "", "", n)) && is_bad(nested("[1, ", "", "", n)) && is_bad(nested("[", "1", "}", n)) }
-    if name == "bad_objects" { return is_bad(nested("{", "", "", n)) && is_bad(nested("{a=", "", "", n)) && is_bad(nested("{a={", "1", "", n)) }
-    if name == "bad_for" { return is_bad(nested("[for x in ", "", "", n)) && is_bad(nested("[for ", "", "", n)) && is_bad(nested("[for x in ", "l", "]", n)) }
-    if name == "bad_for_value" { return is_bad(nested("[for x in l: ", "", "", n)) && is_bad(nested("{for x in l: ", "x", "}", n)) && is_bad(nested("[for x in l: x if ", "", "", n)) }
-    if name == "bad_splats" { return is_bad(nested("l[*", "", "", n)) && is_bad(chain("l", "[* 1]", "", n)) && is_bad(chain("l", "[*].", "", n)) && is_bad(chain("l", ".*.*", "", n)) && is_bad(chain("l", ".*.1.2", "", n)) }
-    if name == "bad_separators" { return is_bad(nested("[1 1 ", "", "]", n)) && is_bad(nested("[", "1 2", " 3]", n)) && is_bad(nested("{a=1 ", "", "}", n)) && is_bad(nested("{a=", "1", " b}", n)) }
-    is_bad(nested("{({", "", "})}", n)) && is_bad(nested("{(", "a", ")}", n)) && fails(nested("[{a.b=", "1", "}]", n), n)
+    if name == "bad_tuples" { return is_bad(depth.nested("[", "", "", n)) && is_bad(depth.nested("[1, ", "", "", n)) && is_bad(depth.nested("[", "1", "}", n)) }
+    if name == "bad_objects" { return is_bad(depth.nested("{", "", "", n)) && is_bad(depth.nested("{a=", "", "", n)) && is_bad(depth.nested("{a={", "1", "", n)) }
+    if name == "bad_for" { return is_bad(depth.nested("[for x in ", "", "", n)) && is_bad(depth.nested("[for ", "", "", n)) && is_bad(depth.nested("[for x in ", "l", "]", n)) }
+    if name == "bad_for_value" { return is_bad(depth.nested("[for x in l: ", "", "", n)) && is_bad(depth.nested("{for x in l: ", "x", "}", n)) && is_bad(depth.nested("[for x in l: x if ", "", "", n)) }
+    if name == "bad_splats" { return is_bad(depth.nested("l[*", "", "", n)) && is_bad(chain("l", "[* 1]", "", n)) && is_bad(chain("l", "[*].", "", n)) && is_bad(chain("l", ".*.*", "", n)) && is_bad(chain("l", ".*.1.2", "", n)) }
+    if name == "bad_separators" { return is_bad(depth.nested("[1 1 ", "", "]", n)) && is_bad(depth.nested("[", "1 2", " 3]", n)) && is_bad(depth.nested("{a=1 ", "", "}", n)) && is_bad(depth.nested("{a=", "1", " b}", n)) }
+    is_bad(depth.nested("{({", "", "})}", n)) && is_bad(depth.nested("{(", "a", ")}", n)) && fails(depth.nested("[{a.b=", "1", "}]", n), n)
 }
 
 priv fn check_static(name: str, n: u64) -> bool {
     if name == "static_elements" || name == "static_pairs" {
-        let src = if name == "static_elements" { nested("[", "one", "]", n) } else { nested("{a=", "one", "}", n) }
+        let src = if name == "static_elements" { depth.nested("[", "one", "]", n) } else { depth.nested("{a=", "one", "}", n) }
         let e = parse(src).value
         return depth_of(e) == n
     }
@@ -191,7 +183,7 @@ priv fn check_static(name: str, n: u64) -> bool {
         return t.is_pattern() && t.steps.len() == 3 * n && (try parse(chain("one", "[*]", "[one]", n)).value.to_traversal_pattern()) is .Err(_)
     }
     if name == "static_copy" {
-        let e = parse(nested("[one, {a=", "one", "}]", n)).value
+        let e = parse(depth.nested("[one, {a=", "one", "}]", n)).value
         let part = last_part(e)
         let ctx = hcl.EvalContext.of(variables())
         if part.variables().len() != n || part.range().start.byte != 6 || part.start_range().start.byte != 6 || part.value(ctx).diagnostics.has_errors() || part.keyword().is_some() { return false }

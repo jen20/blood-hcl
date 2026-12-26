@@ -12,7 +12,7 @@ priv fn check(name: str, levels: u64) -> bool {
     if name == "conversions" { return any_argument(cty.stdlib.ConversionFunctions {}, levels) }
     if name == "long_text" { return long_text(levels) ?? false }
     if name == "long_digits" { return long_digits(levels) ?? false }
-    for layers in depth.cty_conversions.ALL {
+    for layers in depth.ALL_LAYERS {
         // A mix has all levels, and each chain a fifth.
         let n = if layers == .Mix { levels } else { levels / 5 }
         if !(deep_calls(name, layers, n) ?? false) { return false }
@@ -23,7 +23,7 @@ priv fn check(name: str, levels: u64) -> bool {
 /// Calls each function of a set with a deep value for each parameter. Most of
 /// them refuse it, with an error about a deep type.
 priv fn any_argument<S: cty.FunctionSet>(set: S, n: u64) -> bool {
-    let v = depth.cty_conversions.deep_value(.Mix, n, cty.Value.string("a").with_mark("m")) ?? { return false }
+    let v = depth.deep_value(.Mix, n, cty.Value.string("a").with_mark("m")) ?? { return false }
     for name in cty.function_names(set) {
         let signature = cty.find_signature(set, name) ?? { return false }
         let args: Vec<cty.Value> = []
@@ -43,10 +43,10 @@ priv fn any_argument<S: cty.FunctionSet>(set: S, n: u64) -> bool {
     true
 }
 
-priv fn deep_calls(name: str, layers: depth.cty_conversions.Layers, n: u64) -> bool fails { cty.ElementsError, cty.CallError, cty.Error } {
-    let v = depth.cty_conversions.deep_value(layers, n, cty.Value.string("1"))?
-    let other = depth.cty_conversions.deep_value(layers, n, cty.Value.string("2"))?
-    let numbers = depth.cty_conversions.deep_type(layers, n, .Number)
+priv fn deep_calls(name: str, layers: depth.Layers, n: u64) -> bool fails { cty.ElementsError, cty.CallError, cty.Error } {
+    let v = depth.deep_value(layers, n, cty.Value.string("1"))?
+    let other = depth.deep_value(layers, n, cty.Value.string("2"))?
+    let numbers = depth.deep_type(layers, n, .Number)
     let unknown = cty.Value.unknown(v.type_of().to_owned())
     if name == "equality" {
         let same = cty.stdlib.equal(v.clone(), v.clone())?.as_bool()? && !cty.stdlib.not_equal(v.clone(), v.clone())?.as_bool()?
@@ -59,16 +59,16 @@ priv fn deep_calls(name: str, layers: depth.cty_conversions.Layers, n: u64) -> b
         return first == v && !cty.stdlib.coalesce([cty.Value.null(.Dynamic), move unknown, v.clone()])?.is_known()
     }
     if name == "convert" {
-        let want = depth.cty_conversions.deep_value(layers, n, cty.Value.number(cty.Number.from_i64(1)))?
+        let want = depth.deep_value(layers, n, cty.Value.number(cty.Number.from_i64(1)))?
         let same = cty.stdlib.convert_to(v.clone(), v.type_of())?
         let ty = cty.call_type(cty.stdlib.ConvertTo { ty: numbers.clone() }, [move unknown])?
         let description = cty.stdlib.ConvertTo { ty: numbers.clone() }.signature().description
         return cty.stdlib.convert_to(v.clone(), numbers)? == want && same == v && ty == numbers && description.len() > 0
     }
     if name == "convert_error" {
-        let bools = depth.cty_conversions.deep_type(layers, n, .Bool)
+        let bools = depth.deep_type(layers, n, .Bool)
         let .Err(value_error) = try cty.stdlib.convert_to(move other, bools) else { return false }
-        let .Err(type_error) = try cty.stdlib.convert_to(v.clone(), depth.cty_conversions.deep_type(layers, n, .Capsule("door"))) else { return false }
+        let .Err(type_error) = try cty.stdlib.convert_to(v.clone(), depth.deep_type(layers, n, .Capsule("door"))) else { return false }
         return "$value_error" != "" && "$type_error" != ""
     }
     let there = cty.stdlib.assert_not_null(move unknown)?

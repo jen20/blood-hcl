@@ -111,15 +111,6 @@ priv fn evaluate_in_turn(move name: str, move state: hcl.CallState) -> hcl.CallA
 
 priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
 
-/// `open` and `close` `n` times around `middle`.
-priv fn nested(open: str, middle: str, close: str, n: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..n { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..n { out.push_str(close) }
-    out
-}
-
 priv fn parse(src: [u8]) -> hcl.Outcome<hcl.Expression> from {} { hcl.parse_expression(src, "f", .initial()) }
 
 priv fn evaluate(src: [u8], v: cty.Value) -> hcl.Outcome<cty.Value> from {} {
@@ -188,7 +179,7 @@ priv fn passes(name: str, n: u64) -> bool {
 }
 
 priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
-    let e = parse(nested("ns::f(", "one", ", one)", n)).value.clone()
+    let e = parse(depth.nested("ns::f(", "one", ", one)", n)).value.clone()
     if e.keyword().is_some() || (try e.to_traversal()) is .Ok(_) || e.start_range().end.byte != 6 { return false }
     let at = e.as_view()
     for _ in 0..n {
@@ -201,7 +192,7 @@ priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
     if e.to_call()?.arguments_range.end.byte != e.range().end.byte { return false }
     let src: Vec<u8> = []
     src.push_str("a = ")
-    src.append_copy(nested("id(", "1", ")", n))
+    src.append_copy(depth.nested("id(", "1", ")", n))
     src.push_str("\n")
     let body = hcl.parse(src, "f").value
     let .Some(a) = body.attribute("a") else { return false }
@@ -213,21 +204,21 @@ priv fn check_questions(n: u64) -> bool fails { hcl.Diagnostics } {
 priv fn check(name: str, n: u64) -> bool {
     let none = number(0)
     if name.starts_with("value_") { return passes(name, n) }
-    if name == "values" { return gives(nested("same(", "one", ")", n), none, number(1)) }
-    if name == "add" { return gives(nested("add(1, ", "one", ")", n), none, number(1 + n.to_i64())) }
-    if name == "bodies" { return gives(nested("id(", "one", ")", n), none, number(1)) }
-    if name == "body_chain" { return gives(nested("chain(try(", "one", "))", n / 4), none, number(1)) }
-    if name == "try_good" { return gives(nested("try(", "one", ")", n), none, number(1)) }
-    if name == "try_next" { return gives(nested("try(nope, ", "one", ")", n), none, number(1)) }
-    if name == "try_bad" { return fails_with(nested("try(", "nope", ")", n), 1) }
-    if name == "can" { return gives(nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
-    if name == "with" { return gives(nested("with(one, it + ", "it", ")", n), none, number(1 + n.to_i64())) }
-    if name == "with_errors" { return fails_with(nested("with(one, itt + ", "it", ")", n), 1) }
-    if name == "conversion_errors" { return fails_with(nested("add(can(1), ", "one", ")", n), n) }
-    if name == "unknown_errors" { return fails_with(nested("nope(", "one", ")", n), 1) && fails_with(nested("add(ad(1), ", "one", ")", n), n) }
-    if name == "expansion" { return gives(nested("same(list(one, ", "one", ")...)", n / 2), none, number(1)) }
+    if name == "values" { return gives(depth.nested("same(", "one", ")", n), none, number(1)) }
+    if name == "add" { return gives(depth.nested("add(1, ", "one", ")", n), none, number(1 + n.to_i64())) }
+    if name == "bodies" { return gives(depth.nested("id(", "one", ")", n), none, number(1)) }
+    if name == "body_chain" { return gives(depth.nested("chain(try(", "one", "))", n / 4), none, number(1)) }
+    if name == "try_good" { return gives(depth.nested("try(", "one", ")", n), none, number(1)) }
+    if name == "try_next" { return gives(depth.nested("try(nope, ", "one", ")", n), none, number(1)) }
+    if name == "try_bad" { return fails_with(depth.nested("try(", "nope", ")", n), 1) }
+    if name == "can" { return gives(depth.nested("can(", "nope", ")", n), none, cty.Value.bool(n > 1)) }
+    if name == "with" { return gives(depth.nested("with(one, it + ", "it", ")", n), none, number(1 + n.to_i64())) }
+    if name == "with_errors" { return fails_with(depth.nested("with(one, itt + ", "it", ")", n), 1) }
+    if name == "conversion_errors" { return fails_with(depth.nested("add(can(1), ", "one", ")", n), n) }
+    if name == "unknown_errors" { return fails_with(depth.nested("nope(", "one", ")", n), 1) && fails_with(depth.nested("add(ad(1), ", "one", ")", n), n) }
+    if name == "expansion" { return gives(depth.nested("same(list(one, ", "one", ")...)", n / 2), none, number(1)) }
     if name == "wide_arguments" {
-        let src = nested("", "add(one", ", one", n)
+        let src = depth.nested("", "add(one", ", one", n)
         src.push_str(")")
         return gives(src, none, number(1 + n.to_i64()))
     }
@@ -237,22 +228,22 @@ priv fn check(name: str, n: u64) -> bool {
         let v = cty.Value.tuple(move all)
         return gives(b"add(v...)", v, number(n.to_i64())) && gives(b"try(nope, v...)", v, number(1)) && gives(b"add(list(v...)...)", v, number(n.to_i64() - 1))
     }
-    if name == "wide_calls" { return gives(nested("", "id(1)", " + id(1)", n), none, number(1 + n.to_i64())) }
-    if name == "unclosed" { return is_bad(nested("f(", "", "", n)) && is_bad(nested("f(", "1", " 1)", n)) && is_bad(nested("f(1, ", "1", ",, )", n)) }
-    if name == "bad_separators" { return is_bad(nested("f(1..., ", "", ")", n)) && is_bad(nested("f(ns::, ", "", ")", n)) && is_bad(nested("ns::", "", "", n)) && is_bad(nested("ns::f 1 (", "", ")", n)) }
-    if name == "long_name" { return fails_with(nested("ns::", "f(1)", "", n), 1) }
+    if name == "wide_calls" { return gives(depth.nested("", "id(1)", " + id(1)", n), none, number(1 + n.to_i64())) }
+    if name == "unclosed" { return is_bad(depth.nested("f(", "", "", n)) && is_bad(depth.nested("f(", "1", " 1)", n)) && is_bad(depth.nested("f(1, ", "1", ",, )", n)) }
+    if name == "bad_separators" { return is_bad(depth.nested("f(1..., ", "", ")", n)) && is_bad(depth.nested("f(ns::, ", "", ")", n)) && is_bad(depth.nested("ns::", "", "", n)) && is_bad(depth.nested("ns::f 1 (", "", ")", n)) }
+    if name == "long_name" { return fails_with(depth.nested("ns::", "f(1)", "", n), 1) }
     // The values are shallow, because each function copies its arguments.
-    if name == "in_tuples" { return gives(nested("same([id({ a = ", "one", " })])[0].a", n), none, number(1)) }
-    if name == "in_loops" { return gives(nested("[for x in [one] : id(", "add(x, one)", ")][0]", n), none, number(2)) && gives(nested("[for x in same([", "one", "]) : try(nope, x)][0]", n), none, number(1)) }
-    if name == "in_splats" { return gives(nested("([[0]][*][id(", "0", ")])[0]", n), none, number(0)) && gives(nested("(same([[", "one", "]])[*][0])[0]", n), none, number(1)) }
-    if name == "in_conditions" { return gives(nested("[for x in [0] : 0 if id(", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) }
+    if name == "in_tuples" { return gives(depth.nested("same([id({ a = ", "one", " })])[0].a", n), none, number(1)) }
+    if name == "in_loops" { return gives(depth.nested("[for x in [one] : id(", "add(x, one)", ")][0]", n), none, number(2)) && gives(depth.nested("[for x in same([", "one", "]) : try(nope, x)][0]", n), none, number(1)) }
+    if name == "in_splats" { return gives(depth.nested("([[0]][*][id(", "0", ")])[0]", n), none, number(0)) && gives(depth.nested("(same([[", "one", "]])[*][0])[0]", n), none, number(1)) }
+    if name == "in_conditions" { return gives(depth.nested("[for x in [0] : 0 if id(", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) }
     // `can` takes the errors of a result that the evaluator keeps.
-    if name == "with_conditions" { return gives(nested("[for x in [0] : 0 if with(one, ", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) && gives(nested("[for x in [0] : 0 if !can(", "nope", ")]", n), none, cty.Value.tuple(if n > 1 { [] } else { [number(0)] })) }
-    if name == "in_templates" { return gives(nested("\"$${id(", "1", ")}\"", n), none, cty.Value.number(cty.Number.from_i64(1))) && gives(nested("try(\"-$${add(", "one", ", 0)}$${nope}\", 1)", n), none, number(1)) }
-    if name == "in_directives" { return gives(nested("\"%{ if can(", "one", ") }%{ for x in [1] }a%{ endfor }%{ endif }\"", n), none, cty.Value.string("a")) && gives(nested("\"%{ for x in same([", "one", "]) }%{ if try(nope, true) }b%{ endif }%{ endfor }\"", n), none, cty.Value.string("b")) }
+    if name == "with_conditions" { return gives(depth.nested("[for x in [0] : 0 if with(one, ", "[0]", ") == [0]]", n), none, cty.Value.tuple([number(0)])) && gives(depth.nested("[for x in [0] : 0 if !can(", "nope", ")]", n), none, cty.Value.tuple(if n > 1 { [] } else { [number(0)] })) }
+    if name == "in_templates" { return gives(depth.nested("\"$${id(", "1", ")}\"", n), none, cty.Value.number(cty.Number.from_i64(1))) && gives(depth.nested("try(\"-$${add(", "one", ", 0)}$${nope}\", 1)", n), none, number(1)) }
+    if name == "in_directives" { return gives(depth.nested("\"%{ if can(", "one", ") }%{ for x in [1] }a%{ endfor }%{ endif }\"", n), none, cty.Value.string("a")) && gives(depth.nested("\"%{ for x in same([", "one", "]) }%{ if try(nope, true) }b%{ endif }%{ endfor }\"", n), none, cty.Value.string("b")) }
     if name == "questions" { return check_questions(n) ?? false }
-    if name == "variables" { return parse(nested("f(one, ", "one", ")", n)).value.variables().len() == n + 1 }
-    let found = evaluate(nested("again(", "one", ")", n), none).diagnostics.items
+    if name == "variables" { return parse(depth.nested("f(one, ", "one", ")", n)).value.variables().len() == n + 1 }
+    let found = evaluate(depth.nested("again(", "one", ")", n), none).diagnostics.items
     found.len() == 1 && found[0].summary == "Too many active function calls"
 }
 

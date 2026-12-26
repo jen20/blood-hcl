@@ -1,4 +1,4 @@
-/// What the programs in this folder share.
+/// What the programs in this folder share, also the deep input that several use.
 ///
 /// Each other file is one program: a namespace `depth.NAME` in `NAME.blood`,
 /// with a `main`. `run.sh` finds the files, so a new area is only a new file.
@@ -19,4 +19,56 @@ pub fn run(names: [str], check: (str, u64) -> bool) -> u8 needs { std.sys.Env, s
     let depth = std.num.parse_u64(args[1]) ?? { return 2 }
     for name in names { if args[0] == name { return if check(name, depth) { 0 } else { 1 } } }
     2
+}
+
+/// `levels` copies of `open`, then `middle`, then as many copies of `close`.
+pub fn nested(open: str, middle: str, close: str, levels: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..levels { out.push_str(open) }
+    out.push_str(middle)
+    for _ in 0..levels { out.push_str(close) }
+    out
+}
+
+/// The layers of a deep type or value. A chain has one kind only, and a mix has
+/// a different kind at each level.
+@derive(Copy, Eq)
+pub enum Layers { List, Map, Set, Tuple, Object, Mix }
+
+pub const ALL_LAYERS: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
+
+/// The kind of the level `i`, counted from the leaf.
+pub fn layer_at(layers: Layers, i: u64) -> Layers {
+    if layers != .Mix { return layers }
+    match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
+}
+
+/// A type with `levels` layers around `leaf`.
+pub fn deep_type(layers: Layers, levels: u64, move leaf: cty.Type) -> cty.Type {
+    let t = move leaf
+    for i in 0..levels {
+        t = match layer_at(layers, i) {
+            .List => cty.Type.List(move t),
+            .Map => cty.Type.Map(move t),
+            .Tuple => cty.Type.Tuple([.Bool, move t]),
+            .Object => cty.Type.object([("a", .Bool), ("b", move t)]),
+            _ => cty.Type.Set(move t),
+        }
+    }
+    t
+}
+
+/// A value of the type that [[deep_type]] gives.
+pub fn deep_value(layers: Layers, levels: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
+    let v = move leaf
+    for i in 0..levels {
+        v = match layer_at(layers, i) {
+            .List => cty.Value.list([move v])?,
+            .Map => cty.Value.map([("k", move v)])?,
+            .Tuple => cty.Value.tuple([cty.Value.bool(true), move v]),
+            .Object => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
+            _ => cty.Value.set([move v])?,
+        }
+    }
+    v
 }

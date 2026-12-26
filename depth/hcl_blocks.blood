@@ -6,17 +6,8 @@ priv const CHECKS: [str; 19] = [
     "partial", "merged_content", "merged_partial", "merged_many", "just_attributes", "expression", "wide_errors",
 ]
 
-/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 /// Blocks in blocks, each with a label and an attribute.
-priv fn blocks(n: u64) -> Vec<u8> { nested("b \"x\" {\na = 1\n", "c = 1\n", "}\n", n) }
+priv fn blocks(n: u64) -> Vec<u8> { depth.nested("b \"x\" {\na = 1\n", "c = 1\n", "}\n", n) }
 
 priv fn schema(attributes: [str], labels: [str]) -> hcl.BodySchema {
     let block = hcl.BlockSchema { type_name: "b", label_names: labels.to_vec() }
@@ -39,29 +30,29 @@ priv fn shape(src: [u8]) -> (u64, u64, bool) {
 
 priv fn check_parse(name: str, n: u64) -> bool {
     if name == "parse" { return shape(blocks(n)) == (0, n, true) }
-    if name == "parse_unclosed" { return shape(nested("b {\n", "c = 1\n", "", n)) == (1, n, true) }
-    if name == "parse_mismatched" { return shape(nested("b {\n", "c = 1\n)\n", "}\n", n)) == (1, n, true) }
+    if name == "parse_unclosed" { return shape(depth.nested("b {\n", "c = 1\n", "", n)) == (1, n, true) }
+    if name == "parse_mismatched" { return shape(depth.nested("b {\n", "c = 1\n)\n", "}\n", n)) == (1, n, true) }
     // Only the first block is read: a block on one line cannot have another.
-    if name == "parse_single_line" { return shape(nested("b { ", "a = 1", " }", n)).1 == 1 }
+    if name == "parse_single_line" { return shape(depth.nested("b { ", "a = 1", " }", n)).1 == 1 }
     if name == "parse_labels" {
-        let src = nested("b", "", "", 1)
-        src.append_copy(nested(" \"\\n\"", "", " x \"y\"", n))
+        let src = depth.nested("b", "", "", 1)
+        src.append_copy(depth.nested(" \"\\n\"", "", " x \"y\"", n))
         let body = hcl.parse(src, "f").value
         return body.blocks()[0].labels.len() == 3 * n
     }
     if name == "parse_label_template" {
-        let src = nested("b ", "", "", 1)
-        src.append_copy(nested("\"$${", "1", "}\"", n))
+        let src = depth.nested("b ", "", "", 1)
+        src.append_copy(depth.nested("\"$${", "1", "}\"", n))
         src.push_str(" {\n}\n")
         let result = hcl.parse(src, "f")
         return result.diagnostics.items.len() == 1 && result.value.blocks()[0].labels[0].text == "$${ ... }"
     }
     if name == "parse_many" {
-        let body = hcl.parse(nested("b {}\nb { a = 1 }\nb x {\n}\n", "", "", n), "f").get() ?? { return false }
+        let body = hcl.parse(depth.nested("b {}\nb { a = 1 }\nb x {\n}\n", "", "", n), "f").get() ?? { return false }
         return body.blocks().len() == 3 * n
     }
     // Each line has an error that is reported also after other errors.
-    let result = hcl.parse(nested("b { c {} }\n}\nb \"\\q\" = 1\nb { a = 1,\n}\n", "", "", n), "f")
+    let result = hcl.parse(depth.nested("b { c {} }\n}\nb \"\\q\" = 1\nb { a = 1,\n}\n", "", "", n), "f")
     result.value.blocks().len() == 3 * n && result.diagnostics.items.len() >= 3 * n
 }
 
@@ -143,8 +134,8 @@ priv fn check(name: str, n: u64) -> bool {
         return result.value.blocks.len() == n && result.value.attributes.len() == 1 && result.diagnostics.items.len() == n - 1
     }
     if name == "expression" {
-        let src = nested("b x {\na = ", "", "", 1)
-        src.append_copy(nested("(", "1", ")", n))
+        let src = depth.nested("b x {\na = ", "", "", 1)
+        src.append_copy(depth.nested("(", "1", ")", n))
         src.push_str("\n}\n")
         let content = hcl.parse(src, "f").value.content(schema([], ["name"])).value
         let inner = content.blocks[0].body.clone().content(schema(["a"], [])).value

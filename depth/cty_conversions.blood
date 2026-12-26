@@ -6,52 +6,11 @@ priv const CHECKS: [str; 15] = [
     "find", "convert", "convert_sets", "convert_error", "convert_unknown", "convert_optional", "convert_structures", "unify", "unify_tuples", "unify_objects", "mismatch", "conformance", "wide", "wide_types", "wide_sets",
 ]
 
-/// The layers of a deep type or value. A chain has one kind only, and a mix has
-/// a different kind at each level.
-@derive(Copy, Eq)
-pub enum Layers { List, Map, Set, Tuple, Object, Mix }
-
-pub const ALL: [Layers; 6] = [.List, .Map, .Set, .Tuple, .Object, .Mix]
-
-priv fn layer_at(layers: Layers, i: u64) -> Layers {
-    if layers != .Mix { return layers }
-    match i % 5 { 0 => .List, 1 => .Map, 2 => .Tuple, 3 => .Object, _ => .Set }
-}
-
-pub fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
-    let t = move leaf
-    for i in 0..depth {
-        t = match layer_at(layers, i) {
-            .List => cty.Type.List(move t),
-            .Map => cty.Type.Map(move t),
-            .Tuple => cty.Type.Tuple([.Bool, move t]),
-            .Object => cty.Type.object([("a", .Bool), ("b", move t)]),
-            _ => cty.Type.Set(move t),
-        }
-    }
-    t
-}
-
-/// A value of the type that [[deep_type]] gives.
-pub fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
-    let v = move leaf
-    for i in 0..depth {
-        v = match layer_at(layers, i) {
-            .List => cty.Value.list([move v])?,
-            .Map => cty.Value.map([("k", move v)])?,
-            .Tuple => cty.Value.tuple([cty.Value.bool(true), move v]),
-            .Object => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
-            _ => cty.Value.set([move v])?,
-        }
-    }
-    v
-}
-
 priv fn check(name: str, levels: u64) -> bool {
     if name == "wide" { return wide() ?? false }
     if name == "wide_types" { return wide_types(levels / 5) }
     if name == "wide_sets" { return wide_sets(levels / 5) ?? false }
-    for layers in ALL {
+    for layers in depth.ALL_LAYERS {
         // A mix has all levels, and each chain a fifth. That is still far too
         // deep for recursion with a small stack.
         if !(check_layers(name, layers, if layers == .Mix { levels } else { levels / 5 }) ?? false) { return false }
@@ -61,21 +20,21 @@ priv fn check(name: str, levels: u64) -> bool {
 
 priv fn number(n: i64) -> cty.Value { cty.Value.number(cty.Number.from_i64(n)) }
 
-priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.RefineError } {
-    let numbers = deep_type(layers, n, .Number)
-    let texts = deep_type(layers, n, .String)
+priv fn check_layers(name: str, layers: depth.Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError, cty.RefineError } {
+    let numbers = depth.deep_type(layers, n, .Number)
+    let texts = depth.deep_type(layers, n, .String)
     if name == "find" { return find(numbers, texts) }
     if name == "mismatch" { return mismatch(layers, n, numbers) }
     if name == "conformance" { return conformance(layers, n, numbers) }
     if name == "unify" { return unify(layers, n, numbers, texts)? }
-    if name == "unify_tuples" { return unify_tuples(numbers, texts, deep_value(layers, n, number(1))?)? }
-    if name == "unify_objects" { return unify_objects(numbers, texts, deep_value(layers, n, number(1))?)? }
+    if name == "unify_tuples" { return unify_tuples(numbers, texts, depth.deep_value(layers, n, number(1))?)? }
+    if name == "unify_objects" { return unify_objects(numbers, texts, depth.deep_value(layers, n, number(1))?)? }
     if name == "convert_optional" { return optional(layers, n)? }
-    let v = deep_value(layers, n, number(1))?
-    let want = deep_value(layers, n, cty.Value.string("1"))?
+    let v = depth.deep_value(layers, n, number(1))?
+    let want = depth.deep_value(layers, n, cty.Value.string("1"))?
     if name == "convert" {
         // The marks in a set go to the set, at each level of a chain of sets.
-        let marked = deep_value(layers, n, number(1).with_mark("a"))?
+        let marked = depth.deep_value(layers, n, number(1).with_mark("a"))?
         let result = marked.convert(texts)?
         if !result.has_mark_deep("a") || result.unmark_deep().0 != want { return false }
         return v.clone().convert(texts)? == want && want.convert(numbers)? == v && v.clone().convert(numbers)? == v
@@ -96,8 +55,8 @@ priv fn find(numbers: cty.Type, texts: cty.Type) -> bool {
 }
 
 /// The leaf at the end does not convert.
-priv fn error(layers: Layers, n: u64, numbers: cty.Type) -> bool fails { cty.ElementsError } {
-    let bad = deep_value(layers, n, cty.Value.string("x"))?
+priv fn error(layers: depth.Layers, n: u64, numbers: cty.Type) -> bool fails { cty.ElementsError } {
+    let bad = depth.deep_value(layers, n, cty.Value.string("x"))?
     let .Err(e) = try bad.clone().convert(numbers) else { return false }
     if e.path.steps().len() != n || e.message != "a number is required" || e != e.clone() || "$e" != e.message { return false }
     let .Err(other) = try bad.convert(.Bool) else { return false }
@@ -143,7 +102,7 @@ priv fn structures(texts: cty.Type, v: cty.Value, want: cty.Value) -> bool fails
 }
 
 /// Each object of the target has an optional attribute, which is absent.
-priv fn optional(layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
+priv fn optional(layers: depth.Layers, n: u64) -> bool fails { cty.ElementsError, cty.PathError } {
     if layers != .Object { return true }
     let ty: cty.Type = .Number
     let plain: cty.Type = .Number
@@ -160,13 +119,13 @@ priv fn optional(layers: Layers, n: u64) -> bool fails { cty.ElementsError, cty.
     list.convert(.List(ty.clone()))? == cty.Value.list([move want, cty.Value.null(move plain)])?
 }
 
-priv fn unify(layers: Layers, n: u64, numbers: cty.Type, texts: cty.Type) -> bool fails { cty.ElementsError, cty.PathError } {
-    let bools = deep_type(layers, n, .Bool)
+priv fn unify(layers: depth.Layers, n: u64, numbers: cty.Type, texts: cty.Type) -> bool fails { cty.ElementsError, cty.PathError } {
+    let bools = depth.deep_type(layers, n, .Bool)
     let u = cty.Type.unify([numbers.clone(), texts.clone(), bools.clone()], .Safe) ?? { return false }
     if u.ty != texts || u.needs_conversion(1) || u != u.clone() { return false }
     let .Some(c) = u.conversion(0) else { return false }
-    let want = deep_value(layers, n, cty.Value.string("1"))?
-    if c.convert(deep_value(layers, n, number(1))?)? != want || u.convert(0, deep_value(layers, n, number(1))?)? != want { return false }
+    let want = depth.deep_value(layers, n, cty.Value.string("1"))?
+    if c.convert(depth.deep_value(layers, n, number(1))?)? != want || u.convert(0, depth.deep_value(layers, n, number(1))?)? != want { return false }
     if cty.Type.unify([numbers.clone(), bools.clone()], .Unsafe).is_some() || cty.Type.unify([numbers.clone(), .Bool], .Unsafe).is_some() { return false }
     let same = cty.Type.unify([numbers.clone(), numbers.clone()], .Safe) ?? { return false }
     let late = cty.Type.unify([numbers.clone(), .Dynamic], .Unsafe) ?? { return false }
@@ -190,8 +149,8 @@ priv fn unify_objects(numbers: cty.Type, texts: cty.Type, v: cty.Value) -> bool 
     m.ty == map && d.convert(cty.Value.object([("x", v.clone())]))? == cty.Value.map([("x", v.clone().convert(texts)?)])?
 }
 
-priv fn mismatch(layers: Layers, n: u64, numbers: cty.Type) -> bool {
-    let bools = deep_type(layers, n, .Bool)
+priv fn mismatch(layers: depth.Layers, n: u64, numbers: cty.Type) -> bool {
+    let bools = depth.deep_type(layers, n, .Bool)
     if !numbers.mismatch(.Bool).starts_with("bool required, but have ") { return false }
     if !cty.Type.Tuple([numbers.clone()]).mismatch(.List(bools.clone())).starts_with("element 0: ") { return false }
     let text = numbers.mismatch(bools)
@@ -200,10 +159,10 @@ priv fn mismatch(layers: Layers, n: u64, numbers: cty.Type) -> bool {
     text.ends_with("bool required, but have number") && text.len() > n
 }
 
-priv fn conformance(layers: Layers, n: u64, numbers: cty.Type) -> bool {
-    let errors = numbers.conformance_errors(deep_type(layers, n, .Bool))
+priv fn conformance(layers: depth.Layers, n: u64, numbers: cty.Type) -> bool {
+    let errors = numbers.conformance_errors(depth.deep_type(layers, n, .Bool))
     if errors.len() != 1 || errors[0].path.steps().len() != n || errors[0].message != "bool required, but received number" { return false }
-    numbers.conformance_errors(numbers).len() == 0 && numbers.conformance_errors(deep_type(layers, n, .Dynamic)).len() == 0 && numbers.conformance_errors(.Bool).len() == 1
+    numbers.conformance_errors(numbers).len() == 0 && numbers.conformance_errors(depth.deep_type(layers, n, .Dynamic)).len() == 0 && numbers.conformance_errors(.Bool).len() == 1
 }
 
 /// Values with many parts take no time for the square of their number.

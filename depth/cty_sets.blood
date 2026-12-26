@@ -6,46 +6,12 @@ priv const CHECKS: [str; 14] = [
     "set_refine", "set_unknown_as_null", "set_same_hash", "wide_set",
 ]
 
-/// The layers of a deep value. A chain is only sets, and a mix has a set at
-/// each fifth level, and a list, a map, a tuple and an object between them.
-@derive(Copy, Eq)
-priv enum Layers { Chain, Mix }
-
-priv fn deep_type(layers: Layers, depth: u64, move leaf: cty.Type) -> cty.Type {
-    let t = move leaf
-    for i in 0..depth {
-        t = match if layers == .Chain { 4 } else { i % 5 } {
-            0 => cty.Type.List(move t),
-            1 => cty.Type.Map(move t),
-            2 => cty.Type.Tuple([.Bool, move t]),
-            3 => cty.Type.object([("a", .Bool), ("b", move t)]),
-            _ => cty.Type.Set(move t),
-        }
-    }
-    t
-}
-
-/// A value of the type that [[deep_type]] gives.
-priv fn deep_value(layers: Layers, depth: u64, move leaf: cty.Value) -> cty.Value fails { cty.ElementsError } {
-    let v = move leaf
-    for i in 0..depth {
-        v = match if layers == .Chain { 4 } else { i % 5 } {
-            0 => cty.Value.list([move v])?,
-            1 => cty.Value.map([("k", move v)])?,
-            2 => cty.Value.tuple([cty.Value.bool(true), move v]),
-            3 => cty.Value.object([("a", cty.Value.bool(true)), ("b", move v)]),
-            _ => cty.Value.set([move v])?,
-        }
-    }
-    v
-}
-
 /// Runs a check on a chain, and on a mix with each kind of layer outside. A fifth
 /// of the levels is still far too deep for recursion with a small stack, so only
 /// the chain and one mix have all levels. The outer layer of that one is a set.
 priv fn check(name: str, levels: u64) -> bool {
     if name == "wide_set" { return wide() ?? false }
-    if !(check_layers(name, .Chain, levels) ?? false) { return false }
+    if !(check_layers(name, .Set, levels) ?? false) { return false }
     if !(check_layers(name, .Mix, levels - levels % 5 + 5) ?? false) { return false }
     for kind in 1..5 { if !(check_layers(name, .Mix, levels / 25 * 5 + kind) ?? false) { return false } }
     true
@@ -53,17 +19,17 @@ priv fn check(name: str, levels: u64) -> bool {
 
 priv fn text(s: str) -> cty.Value { cty.Value.string(s) }
 
-priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
+priv fn check_layers(name: str, layers: depth.Layers, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
     if name == "set_type" { return check_type(layers, n) }
-    let v = deep_value(layers, n, text("a"))?
-    if name == "set_build" { return v.clone() == v && v.type_of() == deep_type(layers, n, .String) }
-    let other = deep_value(layers, n, text("b"))?
-    if name == "set_equal" { return compare(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
-    if name == "set_read" { return read(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
-    if name == "set_element" { return search(v, other, deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    let v = depth.deep_value(layers, n, text("a"))?
+    if name == "set_build" { return v.clone() == v && v.type_of() == depth.deep_type(layers, n, .String) }
+    let other = depth.deep_value(layers, n, text("b"))?
+    if name == "set_equal" { return compare(v, other, depth.deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    if name == "set_read" { return read(v, other, depth.deep_value(layers, n, cty.Value.unknown(.String))?)? }
+    if name == "set_element" { return search(v, other, depth.deep_value(layers, n, cty.Value.unknown(.String))?)? }
     if name == "set_marks" { return use_marks(layers, v, n)? }
     if name == "set_paths" { return use_paths(v, other)? }
-    if name == "set_refine" { return refine(v, other, deep_value(layers, n, cty.Value.unknown(.String))?) ?? false }
+    if name == "set_refine" { return refine(v, other, depth.deep_value(layers, n, cty.Value.unknown(.String))?) ?? false }
     if name == "set_unknown_as_null" { return remove_unknown(layers, n)? }
     if name == "set_same_hash" { return same_hash(v, other)? }
     if name == "path_set" { return paths(v, other) }
@@ -72,9 +38,9 @@ priv fn check_layers(name: str, layers: Layers, n: u64) -> bool fails { cty.Erro
     false
 }
 
-priv fn check_type(layers: Layers, n: u64) -> bool {
-    let t = cty.Type.Set(deep_type(layers, n, .String))
-    if t != t.clone() || t == cty.Type.Set(deep_type(layers, n, .Bool)) { return false }
+priv fn check_type(layers: depth.Layers, n: u64) -> bool {
+    let t = cty.Type.Set(depth.deep_type(layers, n, .String))
+    if t != t.clone() || t == cty.Type.Set(depth.deep_type(layers, n, .Bool)) { return false }
     if !t.name().starts_with("set of ") || !t.constraint_name().starts_with("set of ") || !"$t".starts_with("set of ") { return false }
     if t.element_type().is_none() || t.is_object() || t.attribute_names().is_some() { return false }
     let unknown = cty.Value.unknown(t.clone())
@@ -118,9 +84,9 @@ priv fn search(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails
     is_true(open.has_element(v)?) && !open.has_element(other)?.is_known()
 }
 
-priv fn use_marks(layers: Layers, v: cty.Value, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
+priv fn use_marks(layers: depth.Layers, v: cty.Value, n: u64) -> bool fails { cty.Error, cty.ElementsError } {
     // The sets take the mark of the leaf, so it is on the first set around it.
-    let marked = deep_value(layers, n, text("a").with_mark("leaf"))?
+    let marked = depth.deep_value(layers, n, text("a").with_mark("leaf"))?
     if !marked.contains_marks() || !marked.has_mark_deep("leaf") || marked == v { return false }
     let set = cty.Value.set([marked.clone(), v.clone()])?
     if set.marks() != cty.Marks.of(["leaf"]) || (try set.count()) is .Ok(_) { return false }
@@ -187,10 +153,10 @@ priv fn refine(v: cty.Value, other: cty.Value, unknown: cty.Value) -> bool fails
 }
 
 /// The two elements become equal, at the deepest level and in each set above.
-priv fn remove_unknown(layers: Layers, n: u64) -> bool fails { cty.ElementsError } {
+priv fn remove_unknown(layers: depth.Layers, n: u64) -> bool fails { cty.ElementsError } {
     let leaf = cty.Value.set([cty.Value.unknown(.String), cty.Value.null(.String)])?
-    let some = deep_value(layers, n, move leaf)?
-    let null = deep_value(layers, n, cty.Value.set([cty.Value.null(.String)])?)?
+    let some = depth.deep_value(layers, n, move leaf)?
+    let null = depth.deep_value(layers, n, cty.Value.set([cty.Value.null(.String)])?)?
     let both = cty.Value.set([move some, null.clone()])?
     both.with_mark("a").unknown_as_null() == cty.Value.set([move null])?.with_mark("a")
 }

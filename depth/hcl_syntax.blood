@@ -7,15 +7,6 @@ priv const CHECKS: [str; 22] = [
     "expression_copy", "expression_error", "body_read", "graphemes",
 ]
 
-/// `depth` copies of `open`, then `middle`, then as many copies of `close`.
-priv fn nested(open: str, middle: str, close: str, depth: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for _ in 0..depth { out.push_str(open) }
-    out.push_str(middle)
-    for _ in 0..depth { out.push_str(close) }
-    out
-}
-
 /// Whether the scanner finds this number of tokens, the last one at the end of
 /// the source, and an error only if `bad`.
 priv fn scans(src: [u8], tokens: u64, bad: bool) -> bool {
@@ -25,15 +16,15 @@ priv fn scans(src: [u8], tokens: u64, bad: bool) -> bool {
 }
 
 priv fn check_lex(name: str, n: u64) -> bool {
-    if name == "lex_parentheses" { return scans(nested("(", "1", ")", n), 2 * n + 2, false) }
-    if name == "lex_brackets" { return scans(nested("[{", "1", "}]", n), 4 * n + 2, false) }
-    if name == "lex_strings" { return scans(nested("\"$${", "1", "}\"", n), 4 * n + 2, false) }
-    if name == "lex_directives" { return scans(nested("\"%{", "1", "}\"", n), 4 * n + 2, false) }
-    if name == "lex_heredocs" { return scans(nested("<<A\n$${", "1", "}\nA\n", n), 6 * n + 2, false) }
-    if name == "lex_unclosed" { return scans(nested("\"$${", "", "", n), 2 * n + 1, false) }
+    if name == "lex_parentheses" { return scans(depth.nested("(", "1", ")", n), 2 * n + 2, false) }
+    if name == "lex_brackets" { return scans(depth.nested("[{", "1", "}]", n), 4 * n + 2, false) }
+    if name == "lex_strings" { return scans(depth.nested("\"$${", "1", "}\"", n), 4 * n + 2, false) }
+    if name == "lex_directives" { return scans(depth.nested("\"%{", "1", "}\"", n), 4 * n + 2, false) }
+    if name == "lex_heredocs" { return scans(depth.nested("<<A\n$${", "1", "}\nA\n", n), 6 * n + 2, false) }
+    if name == "lex_unclosed" { return scans(depth.nested("\"$${", "", "", n), 2 * n + 1, false) }
     // None of these comments ends.
-    if name == "lex_comments" { return scans(nested("/* ", "", "", n), 2 * n + 1, false) }
-    let src = nested("$${\"", "x", "\"}", n)
+    if name == "lex_comments" { return scans(depth.nested("/* ", "", "", n), 2 * n + 1, false) }
+    let src = depth.nested("$${\"", "x", "\"}", n)
     hcl.lex_template(src, "f", .initial()).value.len() == 4 * n + 2
 }
 
@@ -49,20 +40,20 @@ priv fn counts(src: [u8]) -> (u64, u64) {
 }
 
 priv fn check_parse(name: str, n: u64) -> bool {
-    if name == "parse_value" { return counts(nested("(", "1", ")", n)) == (2, 0) }
+    if name == "parse_value" { return counts(depth.nested("(", "1", ")", n)) == (2, 0) }
     if name == "parse_at" {
         let start = hcl.Pos { line: 5, column: 3, byte: 70 }
-        let src = nested("a = (\n", "", "", 1)
-        src.append_copy(nested("(", "1", ")", n))
+        let src = depth.nested("a = (\n", "", "", 1)
+        src.append_copy(depth.nested("(", "1", ")", n))
         src.push_str(")")
         let result = hcl.parse_at(src, "f", start)
         return !result.diagnostics.has_errors() && result.value.end_range().start.byte == 70 + src.len()
     }
-    if name == "parse_unclosed" { return counts(nested("(", "1", "", n)) == (1, 1) }
-    if name == "parse_mismatched" { return counts(nested("(", "1 1", ")", n)) == (2, 1) }
-    if name == "parse_brackets" { return counts(nested("[{", "1", "}]", n)) == (2, 1) }
-    if name == "parse_strings" { return counts(nested("\"$${", "1", "}\"", n)) == (2, 0) }
-    if name == "parse_heredocs" { return counts(nested("<<A\n$${", "1", "}\nA\n", n)) == (2, 0) }
+    if name == "parse_unclosed" { return counts(depth.nested("(", "1", "", n)) == (1, 1) }
+    if name == "parse_mismatched" { return counts(depth.nested("(", "1 1", ")", n)) == (2, 1) }
+    if name == "parse_brackets" { return counts(depth.nested("[{", "1", "}]", n)) == (2, 1) }
+    if name == "parse_strings" { return counts(depth.nested("\"$${", "1", "}\"", n)) == (2, 0) }
+    if name == "parse_heredocs" { return counts(depth.nested("<<A\n$${", "1", "}\nA\n", n)) == (2, 0) }
     // Long input instead of deep input.
     if name == "parse_many" {
         let src: Vec<u8> = []
@@ -70,7 +61,7 @@ priv fn check_parse(name: str, n: u64) -> bool {
         let body = hcl.parse(src, "f").get() ?? { return false }
         return body.attributes().len() == n && body.attribute("a${n - 1}").is_some()
     }
-    let result = hcl.parse(nested("a = )\na =\n", "", "", n), "f")
+    let result = hcl.parse(depth.nested("a = )\na =\n", "", "", n), "f")
     result.diagnostics.items.len() >= n && "${result.diagnostics}".len() > 0
 }
 
@@ -82,10 +73,10 @@ priv fn is_one(e: hcl.Expression, n: u64) -> bool {
 
 priv fn check_expression(name: str, n: u64) -> bool {
     if name == "expression_error" {
-        let result = hcl.parse_expression(nested("(", "", ")", n), "f", .initial())
+        let result = hcl.parse_expression(depth.nested("(", "", ")", n), "f", .initial())
         return result.diagnostics.has_errors() && !result.value.value(hcl.EvalContext.new()).value.is_known()
     }
-    let e = hcl.parse_expression(nested("(", "1", ")", n), "f", .initial()).get() ?? { return false }
+    let e = hcl.parse_expression(depth.nested("(", "1", ")", n), "f", .initial()).get() ?? { return false }
     if name == "expression_value" { return is_one(e, n) }
     let copy = e.clone()
     is_one(copy, n) && is_one(e, n)
@@ -95,7 +86,7 @@ priv fn check_expression(name: str, n: u64) -> bool {
 priv fn read_body(n: u64) -> bool {
     let src: Vec<u8> = []
     src.push_str("a = ")
-    src.append_copy(nested("(", "1", ")", n))
+    src.append_copy(depth.nested("(", "1", ")", n))
     let body = hcl.parse(src, "f").get() ?? { return false }
     let copy = body.clone()
     let end = 2 * n + 5
@@ -105,14 +96,14 @@ priv fn read_body(n: u64) -> bool {
     known && a.name() == "a" && a.range().end.byte == end && a.name_range().end.byte == 1 && a.equals_range().end.byte == 3
 }
 
-priv fn check(name: str, depth: u64) -> bool {
-    if name.starts_with("lex_") { return check_lex(name, depth) }
-    if name.starts_with("parse_") { return check_parse(name, depth) }
-    if name.starts_with("expression_") { return check_expression(name, depth) }
-    if name == "body_read" { return read_body(depth) }
+priv fn check(name: str, n: u64) -> bool {
+    if name.starts_with("lex_") { return check_lex(name, n) }
+    if name.starts_with("parse_") { return check_parse(name, n) }
+    if name.starts_with("expression_") { return check_expression(name, n) }
+    if name == "body_read" { return read_body(n) }
     // One long cluster, and one long identifier.
-    let marks = nested("\u{301}", "", "", depth)
-    let word = nested("a", "", "", depth).to_str() ?? { return false }
+    let marks = depth.nested("\u{301}", "", "", n)
+    let word = depth.nested("a", "", "", n).to_str() ?? { return false }
     hcl.next_grapheme(marks, 0) == marks.len() && hcl.is_identifier(word)
 }
 

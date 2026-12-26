@@ -314,9 +314,9 @@ priv fn check_maps<A: SpecActions>(s: Spec, top: u64, mut found: FoundTypes, mut
     let dynamic: Vec<bool> = Vec.with_capacity(end + 1)
     for i in 0..=end {
         let own = match s.nodes[i] {
-            .Attribute { ty, .. } => has_dynamic_type(ty),
-            .Constant { value } => has_dynamic_type(value.type_of()),
-            .BlockAttributes { element, .. } => has_dynamic_type(element),
+            .Attribute { ty, .. } => ty.has_dynamic(),
+            .Constant { value } => value.type_of().has_dynamic(),
+            .BlockAttributes { element, .. } => element.has_dynamic(),
             .Expression { .. } => true,
             .Label { .. } => false,
             .Object { parts, .. } | .Tuple { parts } => any_of(dynamic, parts),
@@ -328,7 +328,7 @@ priv fn check_maps<A: SpecActions>(s: Spec, top: u64, mut found: FoundTypes, mut
             },
             .Default { primary, .. } => dynamic[primary],
             .Refine { wrapped, .. } | .Validate { wrapped, .. } => dynamic[wrapped],
-            .Evaluate { .. } | .Call { .. } => has_dynamic_type(implied_type_at<A>(s, i, mut found, mut a)),
+            .Evaluate { .. } | .Call { .. } => implied_type_at<A>(s, i, mut found, mut a).has_dynamic(),
         }
         dynamic.push(own)
     }
@@ -337,25 +337,6 @@ priv fn check_maps<A: SpecActions>(s: Spec, top: u64, mut found: FoundTypes, mut
 priv fn any_of(all: [bool], places: [u64]) -> bool {
     for i in places { if all[i] { return true } }
     false
-}
-
-@derive(Copy)
-priv struct TypePart { ty: view cty.Type }
-
-/// Whether a part of the type is dynamic.
-priv fn has_dynamic_type(ty: cty.Type) -> bool {
-    let work: Vec<TypePart> = [TypePart { ty }]
-    while (try work.pop()) is .Ok(part) {
-        if part.ty is .Dynamic { return true }
-        push_parts(part.ty, mut work)
-    }
-    false
-}
-
-priv fn push_parts(ty: cty.Type, mut work: Vec<TypePart>) from { work, ty } {
-    if ty.element_type() is .Some(e) { work.push(TypePart { ty: e }) }
-    if ty is .Tuple(all) { for e in all { work.push(TypePart { ty: e }) } }
-    if ty.attribute_types() is .Some(all) { for e in all { work.push(TypePart { ty: e }) } }
 }
 
 /// Checks the specification, if it needs no [[SpecActions]]. A decode with a

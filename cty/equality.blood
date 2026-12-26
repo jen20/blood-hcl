@@ -140,11 +140,11 @@ priv fn push_elements(ty: Type, data: Data, mut elements: Vec<Element>) from { e
 /// can change if an unknown value in it has a type that contains the dynamic
 /// type.
 priv fn has_final_type(ty: Type, data: Data) -> bool {
-    if !has_dynamic(ty) { return true }
+    if !ty.has_dynamic() { return true }
     let elements: Vec<Element> = [Element { ty, data }]
     while elements.len() > 0 {
         let e = elements.pop() ?? { break }
-        if bare(e.data) is .Unknown(_) && has_dynamic(e.ty) { return false }
+        if bare(e.data) is .Unknown(_) && e.ty.has_dynamic() { return false }
         push_elements(e.ty, e.data, mut elements)
     }
     true

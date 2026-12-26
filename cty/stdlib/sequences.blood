@@ -69,7 +69,7 @@ priv fn common_list_type(args: [cty.Value]) -> Option<cty.Type> {
 /// A list of all the arguments after their conversion to `ty`, which is a type of
 /// lists or of sets. It has the type only once, also for many arguments.
 priv fn same_collections(move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError } {
-    if !has_dynamic(ty) { return cty.Value.tuple(move args).convert(.List(ty.clone())) catch { e => fail argument_error(e) } }
+    if !ty.has_dynamic() { return cty.Value.tuple(move args).convert(.List(ty.clone())) catch { e => fail argument_error(e) } }
     // The conversion to a type with a dynamic part does not have to change a value.
     // As in Go, there can be a result only if the values then have the same type.
     let all = Vec.with_capacity<cty.Value>(args.len())

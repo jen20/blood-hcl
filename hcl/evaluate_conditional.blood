@@ -36,24 +36,12 @@ priv fn agree(yes: cty.Value, no: cty.Value) -> Option<Agreement> from {} {
     .Some(.Unified(found))
 }
 
-@derive(Copy)
-priv struct TypeAt { ty: view cty.Type }
-
 /// Whether an attribute in the type is optional.
 priv fn has_optional(ty: cty.Type) -> bool {
-    let work: Vec<TypeAt> = [TypeAt { ty }]
-    while work.len() > 0 {
-        let at = work.pop() ?? { break }
-        if at.ty.attribute_names() is .Some(names) { for name in names { if at.ty.is_optional(name) { return true } } }
-        push_types_in(at.ty, mut work)
+    ty.any_part { at =>
+        if at.attribute_names() is .Some(names) { for name in names { if at.is_optional(name) { return true } } }
+        false
     }
-    false
-}
-
-priv fn push_types_in(ty: cty.Type, mut work: Vec<TypeAt>) from { work, ty } {
-    if ty.element_type() is .Some(e) { work.push(TypeAt { ty: e }) }
-    if ty is .Tuple(types) { for e in types { work.push(TypeAt { ty: e }) } }
-    if ty.attribute_types() is .Some(types) { for e in types { work.push(TypeAt { ty: e }) } }
 }
 
 /// The type of the result of the conditional.

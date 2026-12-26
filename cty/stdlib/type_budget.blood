@@ -1,4 +1,4 @@
-/// Questions about types, and a limit for the size of a type.
+/// A limit for the size of a type.
 namespace cty.stdlib
 
 /// How many more parts the type of a result can have.
@@ -19,36 +19,10 @@ priv const SMALL_TYPE: u64 = 16
 
 priv fn new_budget() -> Budget { Budget { left: MAX_TYPES } }
 
-@derive(Copy)
-priv struct TypeStep { ty: view cty.Type }
-
-/// Adds the types directly in a type.
-priv fn push_inner_types(t: cty.Type, mut steps: Vec<TypeStep>) from { steps, t } {
-    if t.element_type() is .Some(e) { steps.push(TypeStep { ty: e }) }
-    if t is .Tuple(types) { for e in types { steps.push(TypeStep { ty: e }) } }
-    if t.attribute_types() is .Some(types) { for e in types { steps.push(TypeStep { ty: e }) } }
-}
-
-/// Whether the type is the dynamic type or contains it.
-priv fn has_dynamic(ty: cty.Type) -> bool {
-    let steps: Vec<TypeStep> = [TypeStep { ty }]
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        if step.ty is .Dynamic { return true }
-        push_inner_types(step.ty, mut steps)
-    }
-    false
-}
-
 /// The number of parts of a type, but at most `limit`.
 priv fn count_types(root: cty.Type, limit: u64) -> u64 {
     let parts: u64 = 0
-    let steps: Vec<TypeStep> = [TypeStep { ty: root }]
-    while steps.len() > 0 && parts < limit {
-        let step = steps.pop() ?? { break }
-        parts = parts + 1
-        push_inner_types(step.ty, mut steps)
-    }
+    let _ = root.any_part { _ => parts = parts + 1; parts >= limit }
     parts
 }
 

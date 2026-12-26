@@ -1,8 +1,8 @@
 /// Types and values of cty: build, read, compare, copy and release.
 namespace depth.cty_values
 
-priv const CHECKS: [str; 22] = [
-    "type_build", "type_copy", "type_equal", "type_name", "type_parts", "type_optional", "value_build", "value_copy", "value_equal",
+priv const CHECKS: [str; 23] = [
+    "type_build", "type_copy", "type_equal", "type_name", "type_parts", "type_search", "type_optional", "value_build", "value_copy", "value_equal",
     "value_different", "value_unknown", "value_read", "value_root", "value_null", "value_has_index", "value_contents", "value_collection",
     "value_mixed", "value_keys", "value_take", "value_take_end", "value_take_all",
 ]
@@ -68,6 +68,11 @@ priv fn check_type(name: str, depth: u64) -> bool {
         for i in 0..depth { nested = if i % 2 == 0 { .List(move nested) } else { .Map(move nested) } }
         let len = depth / 2 * 15 + depth % 2 * 8 + 4
         return nested.name().len() == len && nested.constraint_name().len() == len && "$nested".len() == len && t.name() == "$t"
+    }
+    if name == "type_search" {
+        let parts: u64 = 0
+        let _ = t.any_part { _ => parts = parts + 1; false }
+        return parts > depth && t.any_part { at => at is .String } && !t.has_dynamic() && deep_type(depth, .Dynamic).has_dynamic()
     }
     if name == "type_parts" { return type_parts(depth) ?? false }
     let optional = cty.Type.object_with_optional([("x", .Bool)], ["x"]) ?? { return false }

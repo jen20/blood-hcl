@@ -193,16 +193,20 @@ priv fn push_types(t: Type, mut steps: Vec<TypeStep>) from { steps, t } {
     }
 }
 
-/// Whether the type is the dynamic type or contains it.
-priv fn has_dynamic(t: Type) -> bool {
+/// Whether `fits` is true for the type or for a type in it, at any depth. The
+/// search stops at the first such type. A type comes before the types in it.
+pub fn Type.any_part(t: Type, fits: |view Type| -> bool) -> bool {
     let steps: Vec<TypeStep> = [TypeStep { ty: t }]
     while steps.len() > 0 {
         let step = steps.pop() ?? { break }
-        if step.ty is .Dynamic { return true }
+        if fits(step.ty) { return true }
         push_types(step.ty, mut steps)
     }
     false
 }
+
+/// Whether the type is the dynamic type or contains it.
+pub fn Type.has_dynamic(t: Type) -> bool { t.any_part { at => at is .Dynamic } }
 
 @derive(Copy)
 priv struct TypePair { given: view Type, want: view Type }

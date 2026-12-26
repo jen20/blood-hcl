@@ -284,7 +284,7 @@ priv fn types_fit(x: ValueView, element: Option<view Type>) -> TypesFit {
     let .Some(given) = x.ty else { return TypesFit { same: false, can_match: false, alike: false, is_final: false } }
     let .Some(ty) = element else { return TypesFit { same: false, can_match: true, alike: true, is_final: false } }
     let can_match = conforms(given, ty)
-    TypesFit { same: can_match && given == ty, can_match, alike: can_match || conforms(ty, given), is_final: !has_dynamic(ty) }
+    TypesFit { same: can_match && given == ty, can_match, alike: can_match || conforms(ty, given), is_final: !ty.has_dynamic() }
 }
 
 /// The same as [[equals_bare]] for a known value, but looks at the types only

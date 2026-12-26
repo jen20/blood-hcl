@@ -1,0 +1,23 @@
+/// Tests for questions about types.
+namespace cty
+
+test "a search looks at the type and at all the types in it" {
+    let ty = Type.Map(.Tuple([.Bool, Type.object([("a", .List(.Number)), ("b", .Set(.Capsule("file")))])]))
+    let seen: Vec<str> = []
+    assert !ty.any_part { t => seen.push(t.name()); false }
+    seen.sort()
+    assert std.text.join(seen, ", ") == "bool, file, list of number, map of tuple, number, object, set of file, tuple"
+}
+
+test "a search stops at the first type that fits" {
+    let ty = Type.List(.List(.List(.String)))
+    let seen: u64 = 0
+    assert ty.any_part { t => seen = seen + 1; t is .List(e) && e is .List(_) }
+    assert seen == 1
+    assert !ty.any_part { t => t is .Set(_) }
+}
+
+test "a type has a dynamic part at any depth" {
+    for ty in [Type.Dynamic, .List(.Dynamic), .Map(.Set(.Dynamic)), .Tuple([.Bool, .Dynamic, .Bool]), Type.object([("a", .Bool), ("b", .List(.Dynamic))])] { assert ty.has_dynamic() }
+    for ty in [Type.String, .Capsule("dynamic"), .Tuple([]), .List(.Tuple([.Bool, .Number])), Type.object([("dynamic", .Bool)])] { assert !ty.has_dynamic() }
+}

@@ -247,7 +247,7 @@ priv fn attribute_value<F: Functions, A: SpecActions>(in: DecodeInput, place: Pl
         }
     }
     // A part of the dynamic type takes the type of the value.
-    if has_dynamic_type(how.ty) { out.exact = false }
+    if how.ty.has_dynamic() { out.exact = false }
     out
 }
 

@@ -108,23 +108,7 @@ priv fn program_of(move words: Vec<str>) -> str {
     std.text.join(words, " ")
 }
 
-@derive(Copy)
-priv struct TypeAt { ty: view Type }
-
-priv fn push_type_words(root: Type, mut words: Vec<str>) {
-    let steps: Vec<TypeAt> = [TypeAt { ty: root }]
-    while steps.len() > 0 {
-        let step = steps.pop() ?? { break }
-        words.push(type_word(step.ty))
-        push_types_at(step.ty, mut steps)
-    }
-}
-
-priv fn push_types_at(t: Type, mut steps: Vec<TypeAt>) from { steps, t } {
-    if t.element_type() is .Some(e) { steps.push(TypeAt { ty: e }) }
-    if t is .Tuple(types) { for e in types { steps.push(TypeAt { ty: e }) } }
-    if t.attribute_types() is .Some(types) { for e in types { steps.push(TypeAt { ty: e }) } }
-}
+priv fn push_type_words(root: Type, mut words: Vec<str>) { let _ = root.any_part { t => words.push(type_word(t)); false } }
 
 priv fn type_word(t: Type) -> str {
     if t is .List(_) { return "list" }

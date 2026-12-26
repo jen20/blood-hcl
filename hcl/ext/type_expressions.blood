@@ -236,7 +236,9 @@ priv fn set_default(mut r: TypeReader, move e: hcl.ExpressionView) fails { cty.T
         cty.TypeBuildError.Missing => fail cty.TypeBuildError.Missing,
         cty.TypeBuildError.Incomplete => fail cty.TypeBuildError.Incomplete,
         err => {
-            let detail = "This default value does not convert to the type of the attribute: $err."
+            // A default value has no variables, so it has no marks.
+            let reason = hcl.conversion_reason(err, false)
+            let detail = "This default value does not convert to the type of the attribute: $reason."
             r.diagnostics.push(hcl.Diagnostic { severity: .Error, summary: "Invalid default value for optional attribute", detail, subject: .Some(e.range()), context: .None })
         },
     }

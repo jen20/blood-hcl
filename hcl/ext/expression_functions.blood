@@ -101,28 +101,22 @@ priv fn convert(site: hcl.CallSite, move state: hcl.CallState) -> hcl.CallAnswer
     if diagnostics.has_errors() { return hcl.CallAnswer.BadArgument(move diagnostics) }
     let args = std.mem.take(mut state.args)
     args.truncate(1)
-    // The error can name the attributes of the value, which can be secret.
     let is_secret = args.len() > 0 && args[0].contains_marks()
-    let converted = cty.call(Conversion { ty: move ty }, move args) catch {
-        err => {
-            if is_secret { fail cty.CallError.argument(0, "it does not convert to the type") }
-            fail err
-        }
-    }
-    hcl.CallAnswer.Value(move converted)
+    hcl.CallAnswer.Value(cty.call(Conversion { ty: move ty, is_secret }, move args)?)
 }
 
-/// The function `convert` after its type is known.
-priv struct Conversion { ty: cty.Type }
+/// The function `convert` after its type is known. `is_secret` says if the value
+/// has marks, because [[cty.call]] takes them off.
+priv struct Conversion { ty: cty.Type, is_secret: bool }
 
 impl cty.Function for Conversion {
     fn signature(_f: Conversion) -> cty.Signature { cty.Signature { parameters: [value_parameter()] } }
     fn return_type(f: Conversion, args: [cty.Value]) -> cty.Type fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
-        let v = args[0].clone().convert(f.ty) catch { err => fail cty.CallError.argument(0, "$err") }
+        let v = args[0].clone().convert(f.ty) catch { err => fail cty.CallError.argument(0, hcl.conversion_reason(err, f.is_secret)) }
         v.into_type()
     }
-    fn run(_f: Conversion, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
+    fn run(f: Conversion, move args: Vec<cty.Value>, ty: cty.Type) -> cty.Value fails { cty.CallError, cty.Error, cty.ElementsError, cty.PathError } {
         let v = args.pop() ?? { fail cty.CallError.failed("there is no value") }
-        v.convert(ty) catch { err => fail cty.CallError.argument(0, "$err") }
+        v.convert(ty) catch { err => fail cty.CallError.argument(0, hcl.conversion_reason(err, f.is_secret)) }
     }
 }
